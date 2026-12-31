@@ -143,7 +143,8 @@ def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
         )
         for language in ("hlsl", "slang", "wgsl")
     } | {
-        "tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result"
+        "tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result",
+        "tests/coverage/test_comparison_masks.py::test_hlsl_wrong_operator_requires_a_good_reference",
     }
 
 
@@ -437,6 +438,8 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/coverage/test_vulkan_geometry.py::test_geometry_positions_match_a_verified_reference",
         "tests/conformance/test_vulkan_patches.py::test_each_patch_has_one_observable_triangle",
         "tests/coverage/test_vulkan_tessellation.py::test_compare_positions_before_clipping",
+        "tests/conformance/test_vulkan_mesh.py::test_mesh_triangle_observes_only_three_front_pixels",
+        "tests/coverage/test_vulkan_mesh.py::test_mesh_triangle_requires_verified_pixels",
         "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",

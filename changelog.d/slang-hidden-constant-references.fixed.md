@@ -1,0 +1,1 @@
+- Slang output keeps the type of a local that hides a kernel's constant: beside `constant uint& scale`, the values of a `float scale` in a block were converted to integers, without an error.

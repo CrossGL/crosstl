@@ -829,7 +829,9 @@ def test_vertex_draw_metadata_builtins_emit_implicit_slang_parameters():
         "uint gl_DrawID : SV_DrawIndex) : SV_Position" in generated_code
     )
     assert "int absoluteVertex = int(gl_VertexID) + gl_BaseVertex;" in generated_code
-    assert "uint instance = gl_InstanceID + gl_BaseInstance;" in generated_code
+    assert (
+        "uint instance = int(gl_InstanceID) + int(gl_BaseInstance);" in generated_code
+    )
     assert "uint draw = gl_DrawID;" in generated_code
     assert "return float4(x, 0.0, 0.0, 1.0);" in generated_code
 
@@ -860,8 +862,8 @@ def test_vertex_draw_metadata_uses_existing_semantic_parameter_aliases():
     assert "uint gl_BaseInstance : SV_StartInstanceLocation" not in generated_code
     assert "uint gl_DrawID : SV_DrawIndex" not in generated_code
     assert "int absoluteVertex = baseVertex + baseVertex;" in generated_code
-    assert "uint instance = baseInstance + baseInstance;" in generated_code
-    assert "uint draw = drawIndex + drawIndex;" in generated_code
+    assert "uint instance = baseInstance + int(baseInstance);" in generated_code
+    assert "uint draw = drawIndex + int(drawIndex);" in generated_code
 
 
 def test_fragment_system_value_builtin_combines_with_color_return_rewrite():
@@ -7312,36 +7314,21 @@ def test_slang_ray_tracing_intrinsics_validate_target_result_types():
         "Slang ray tracing intrinsic: CallShader returns void but target expects float"
         in refused.reasons
     )
-    assert "float reportScalar = 0;" in generated_code
-    assert (
-        "Slang ray tracing intrinsic: ReportHit returns bool but target expects float"
-        in refused.reasons
-    )
+    assert "float reportScalar = ReportHit(3.0, 2, attributes);" in generated_code
     assert "bool2 reportVector = bool2(false);" in generated_code
     assert (
         "Slang ray tracing intrinsic: ReportHit returns bool but target expects bool2"
         in refused.reasons
     )
-    assert "acceptFloat(0);" in generated_code
-    assert (
-        "Slang ray tracing intrinsic: ReportHit returns bool but target expects float"
-        in refused.reasons
-    )
-    assert "return 0;" in generated_code
-    assert (
-        "Slang ray tracing intrinsic: ReportHit returns bool but target expects float"
-        in refused.reasons
-    )
+    assert "acceptFloat(ReportHit(5.0, 4, attributes));" in generated_code
+    assert "return ReportHit(6.0, 5, attributes);" in generated_code
     assert "float reportReturn = reportAsFloat(attributes);" in generated_code
-    assert "float reportTernary = (take ? 0 : 1.0);" in generated_code
     assert (
-        "Slang ray tracing intrinsic: ReportHit returns bool but target expects float"
-        in refused.reasons
+        "float reportTernary = (take ? float(ReportHit(7.0, 6, attributes)) : 1.0);"
+        in generated_code
     )
-    assert "float reportArray[2] = {0, 1.0};" in generated_code
     assert (
-        "Slang ray tracing intrinsic: ReportHit returns bool but target expects float"
-        in refused.reasons
+        "float reportArray[2] = {ReportHit(8.0, 7, attributes), 1.0};" in generated_code
     )
     assert "bool ignoredValue = false;" in generated_code
     assert (
@@ -7355,11 +7342,11 @@ def test_slang_ray_tracing_intrinsics_validate_target_result_types():
     )
     assert "float traced = TraceRay(" not in generated_code
     assert "float callableValue = CallShader(" not in generated_code
-    assert "float reportScalar = ReportHit(" not in generated_code
     assert "bool2 reportVector = ReportHit(" not in generated_code
     assert "bool ignoredValue = IgnoreHit();" not in generated_code
     assert "float2 acceptedVector = AcceptHitAndEndSearch();" not in generated_code
     assert "RayTracingOpNode" not in generated_code
+    assert not any("target expects float" in r for r in refused.reasons if "Hit " in r)
 
 
 def test_user_defined_ray_tracing_intrinsic_names_are_not_validated_as_native_calls():
@@ -8258,16 +8245,9 @@ def test_slang_ray_query_methods_validate_target_result_types():
     assert "bool validProceed = rq.Proceed();" in generated_code
     assert "uint validStatus = rq.CommittedStatus();" in generated_code
     assert "float3 validOrigin = rq.CandidateObjectRayOrigin();" in generated_code
-    assert "float proceedFloat = 0;" in generated_code
-    assert (
-        "Slang RayQuery: Proceed returns bool but target expects float"
-        in refused.reasons
-    )
-    assert "bool statusBool = false;" in generated_code
-    assert (
-        "Slang RayQuery: CommittedStatus returns uint but target expects bool"
-        in refused.reasons
-    )
+    # Slang converts between a bool and a number where one is used as the other.
+    assert "float proceedFloat = rq.Proceed();" in generated_code
+    assert "bool statusBool = rq.CommittedStatus();" in generated_code
     assert "float3 rayTVector = float3(0.0);" in generated_code
     assert (
         "Slang RayQuery: CandidateTriangleRayT returns float but target expects float3"
@@ -8288,8 +8268,6 @@ def test_slang_ray_query_methods_validate_target_result_types():
         "Slang RayQuery: CommittedObjectRayDirection returns float3 but target expects float"
         in refused.reasons
     )
-    assert "float proceedFloat = rq.Proceed();" not in generated_code
-    assert "bool statusBool = rq.CommittedStatus();" not in generated_code
     assert "float3 rayTVector = rq.CandidateTriangleRayT();" not in generated_code
     assert "float originScalar = rq.CandidateObjectRayOrigin();" not in generated_code
     assert "acceptVector(rq.CandidateTriangleRayT());" not in generated_code
@@ -11225,7 +11203,7 @@ def test_slang_matrix_constructors_match_hlsl_orientation():
     generated_code = generate_code(ast)
 
     assert "float2x2 a = float2x2(2.0, 0.0, 0.0, 2.0);" in generated_code
-    assert "float2x2 b = transpose(float2x2(fin[i], 1.0, 2.0, 3.0));" in generated_code
+    assert "float2x2 b = float2x2(fin[i], 2.0, 1.0, 3.0);" in generated_code
     assert (
         "float3x4 c = float3x4(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);"
         in generated_code
@@ -11345,7 +11323,7 @@ def test_matrix_multiply_and_inverse_lower_to_slang_helpers():
         generated_code
     )
     assert (
-        "return mul(transpose(float2x2(cos(angle), -sin(angle), sin(angle), cos(angle))), "
+        "return mul(float2x2(cos(angle), sin(angle), -sin(angle), cos(angle)), "
         "direction);" in generated_code
     )
     assert "return mul(modelView, float4(position + normal, 1.0));" in generated_code

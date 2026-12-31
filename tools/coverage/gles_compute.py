@@ -440,7 +440,7 @@ def compare(
         # three-component vectors per invocation.
         if atomic:
             count = 2 * execution.THREADS
-        elif feature == "unsigned-wraparound":
+        elif feature in scalar_operators.FOUR_BLOCKS:
             count = 4 * execution.THREADS
         elif bit_reference is not None:
             count = bit_reference.size

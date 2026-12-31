@@ -1,15 +1,17 @@
-"""Independent integer results for the scalar operator probes."""
+"""Independent exact results for the scalar operator probes."""
 
 import hashlib
 import re
 
-NAMES = frozenset(
+FOUR_BLOCKS = frozenset({"bitwise-logic", "unsigned-negation", "unsigned-wraparound"})
+NAMES = FOUR_BLOCKS | frozenset(
     {
         "signed-comparison",
         "unsigned-comparison",
         "float-comparison",
+        "integer-to-float",
         "unsigned-division",
-        "unsigned-wraparound",
+        "unsigned-shift",
     }
 )
 TIE_LANE = 3
@@ -41,9 +43,39 @@ def seed(name, values, threads):
         k = int(values[TIE_LANE])
         if 0 <= k < 16 and (values[:threads] == k).sum() > 1:
             values[TIE_LANE] = k - 256
+    elif name in ("unsigned-shift", "integer-to-float", "bitwise-logic"):
+        active = values[:threads]
+        if name == "bitwise-logic":
+            # Separately exercise sign extension and truncation. Every
+            # intermediate and the original sum remain exact in binary32.
+            witnesses = (1 << 23, -(1 << 23), (1 << 23) - 1, 6 - (1 << 23))
+        elif name == "integer-to-float":
+            # Negative samples set bit 31 in the unsigned cast. The shader
+            # drops the usual bias of 8 here, keeping both operands and
+            # their sums exact multiples of the binary32 spacing below 2**32.
+            witnesses = (-512, -(1 << 30))
+        else:
+            # Bits 29 and 30 disappear on the left shift but reach the low
+            # result bits on the right. The last input carries up to 2**24,
+            # still exactly representable as a float.
+            witnesses = (1 << 29, 1 << 30, (3 << 29) + 15, (1 << 21) - 1)
+        for lane, sample in enumerate(witnesses, TIE_LANE):
+            if lane >= len(active):
+                break
+            k = int(active[lane])
+            if 0 <= k < 16 and (active == k).sum() > 1:
+                active[lane] = sample
 
 
 def _rule(name):
+    if name == "bitwise-logic":
+        return "bitwise intermediates"
+    if name == "integer-to-float":
+        return "signed and unsigned integer conversions"
+    if name == "unsigned-shift":
+        return "unsigned shifts"
+    if name == "unsigned-negation":
+        return "unsigned negations"
     if name == "unsigned-wraparound":
         return "wrapped sum, product and difference"
     return (
@@ -54,7 +86,13 @@ def _rule(name):
 
 
 def value(name, sample):
-    """The original quotient sum or the four predicate bits, starting with the low bit."""
+    """Compute a scalar result independently of the shader's operations."""
+    if name == "integer-to-float":
+        n = int(sample)
+        return 1.5 * n + (2**32 if n < 0 else -4)
+    if name == "unsigned-shift":
+        n = int(sample)
+        return 8 + (n // 2**28) % 8 + 8 * (n % 2**29)
     if name == "unsigned-division":
         # Recover the original small argument independently of the shader's
         # offset calculation. 2**32 - 256 is a multiple of both 3 and 5.
@@ -76,11 +114,22 @@ def value(name, sample):
     return sum(int(bit) << index for index, bit in enumerate(flags))
 
 
-def block_stores(body, name, output="outp"):
+def block_stores(body, name, output="outp", *, unsuffixed=False):
     """Recognize only the extra direct stores before checking the remaining indices."""
-    if name != "unsigned-wraparound":
+    if name not in FOUR_BLOCKS:
         return body
-    index = r"i \+ (?:64|128|192)u"
+    from .execution import THREADS
+
+    if THREADS != 64:
+        # The three literal offsets are only valid for the 64-lane grid.
+        return body
+    offset = r"(?:64|128|192)"
+    # Rust uses unsuffixed usize offsets. Its OpenCL C translation and the
+    # one from SPIR-V cast each literal to uint. Other probes require a suffix.
+    if unsuffixed:
+        index = rf"i \+ (?:{offset}|\(\(uint\)\({offset}\)\))"
+    else:
+        index = rf"i \+ {offset}u"
     return re.sub(
         rf"(?m)^    {output}\[(?:{index}|\({index}\))\] = ",
         f"    {output}[i] = ",
@@ -101,11 +150,38 @@ def wrap_values(sample):
     return summary + (lower // 16) * 4096, low_product, low_difference, high
 
 
+def bitwise_values(sample):
+    """Recover each operation from the integer's binary digits."""
+    n = int(sample)
+    bit0, bit2 = n % 2, n // 4 % 2
+    masked = n // 2 % 4 * 2
+    flipped = n + 5 - 2 * bit0 - 8 * bit2
+    # OR restores bit two if the XOR cleared it.
+    combined = flipped + 4 * bit2
+    return combined - n - 1, masked, flipped, combined
+
+
+def negation_values(sample):
+    """Compute the two negations in Python integers before splitting into bytes."""
+    b = -int(sample) % 2**32
+    c = (4 - int(sample)) % 2**32
+    # The third expression, complement plus one, must always equal b.
+    summary = b // 2**28 + (c // 2**28) * 16 + 256 + c % 16 * 512
+    upper_b, low_b = divmod(b, 2**24)
+    upper_c, low_c = divmod(c, 2**24)
+    return summary, low_b, low_c, upper_b + upper_c * 256
+
+
 def expected(name, inputs, threads):
     import numpy as np
 
-    if name == "unsigned-wraparound":
-        values = [wrap_values(k) for k in inputs[:threads]]
+    if name in FOUR_BLOCKS:
+        operation = {
+            "bitwise-logic": bitwise_values,
+            "unsigned-negation": negation_values,
+            "unsigned-wraparound": wrap_values,
+        }[name]
+        values = [operation(k) for k in inputs[:threads]]
         return np.array(values, np.float32).T.flatten().view(np.uint32)
     values = np.fromiter(
         (value(name, k) for k in inputs[:threads]), np.float32, count=threads
@@ -141,7 +217,7 @@ def mismatch(name, inputs, output, threads):
     """Only a complete native readback can establish a translated defect."""
     import numpy as np
 
-    count = 4 * threads if name == "unsigned-wraparound" else threads
+    count = 4 * threads if name in FOUR_BLOCKS else threads
     if output.shape != (count,) or output.dtype != np.uint32:
         return "unexpected native scalar output storage"
     words = expected(name, inputs, threads)

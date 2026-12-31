@@ -31,6 +31,7 @@ A program that uses such a pointer in another way keeps it, for the generators t
 from __future__ import annotations
 
 import copy
+from itertools import pairwise
 from typing import NamedTuple
 
 from .. import ast as A
@@ -153,6 +154,51 @@ class _Function:
         self.calls = [
             node for node in self.nodes if isinstance(node, A.FunctionCallNode)
         ]
+        if self.assigned:
+            self._forget_overwritten()
+
+    def _forget_overwritten(self):
+        """After inlining, ``T* p = &a; p = &b.x;`` needs only the address of the member.
+
+        Only drop a plain address that the next statement replaces unconditionally.
+        A branch, an intervening use, a subscript or a dereference may observe the old pointer.
+        """
+        for block in self.nodes:
+            if not isinstance(block, A.BlockNode):
+                continue
+            for local, stmt in pairwise(block.statements or ()):
+                if not (
+                    isinstance(local, A.VariableNode)
+                    and local.name in self.assigned
+                    and pointee_type(local, "var_type") is not None
+                    and not set(local.qualifiers or ()) - _OWN_QUALIFIERS
+                    and _is_address(local.initial_value)
+                    and isinstance(local.initial_value.operand, A.IdentifierNode)
+                ):
+                    continue
+                store = (
+                    stmt.expression
+                    if isinstance(stmt, A.ExpressionStatementNode)
+                    else stmt
+                )
+                if not (
+                    isinstance(store, A.AssignmentNode)
+                    and store.operator == "="
+                    and isinstance(store.target, A.IdentifierNode)
+                    and store.target.name == local.name
+                    and _is_address(store.value)
+                ):
+                    continue
+                base = store.value.operand
+                while isinstance(base, A.MemberAccessNode):
+                    base = base.object_expr
+                if isinstance(base, A.IdentifierNode) and base.name != local.name:
+                    self.given[local.name] = [
+                        expr
+                        for expr in self.given[local.name]
+                        if expr is not local.initial_value
+                    ]
+                    local.initial_value = None
 
     def _add_array(self, node):
         """Add ``node``, a local array of pointers."""

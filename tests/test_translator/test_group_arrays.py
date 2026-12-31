@@ -153,3 +153,47 @@ kernel void k(const device uint* in [[buffer(0)]], device uint* out [[buffer(1)]
     code = crosstl.translate(str(path), backend="directx", format_output=False)
     assert "groupshared uint a[8];" in code
     assert "groupshared uint b[4];" in code
+
+
+# A variable that is no array is one of the choices.
+WITH_ONE_VARIABLE = """
+#include <metal_stdlib>
+using namespace metal;
+
+struct Pair { float a; float b; };
+
+kernel void run(device float* o [[buffer(0)]], uint lid [[thread_index_in_threadgroup]]) {
+  threadgroup float3 left;
+  threadgroup float3 right[8];
+  left = float3(o[0], o[1], o[2]);
+  right[0] = float3(4, 5, 6);
+  threadgroup float3* selected = (o[3] > 0.0f) ? &left : right;
+  selected[0] += float3(1.0f);
+
+  threadgroup Pair one;
+  threadgroup Pair many[2];
+  one.a = 10.0f; one.b = 20.0f;
+  many[1].a = 30.0f; many[1].b = 40.0f;
+  threadgroup Pair* pair = &one;
+  if (o[3] > 0.0f) { pair = many + 1; }
+  pair->b += 5.0f;
+
+  o[0] = left.x;
+  o[1] = left.y + right[0].x;
+  o[2] = selected->z;
+  o[3] = pair->a + many[1].b;
+  o[4] = one.b;
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "chosen, expected",
+    [(1.0, [2.0, 7.0, 4.0, 75.0, 20.0]), (0.0, [1.0, 7.0, 7.0, 50.0, 25.0])],
+)
+def test_a_pointer_chooses_a_variable_or_an_array(tmp_path, target, chosen, expected):
+    buffers = [("f", (1.0, 2.0, 3.0, chosen, 0.0))]
+    values = kernel_values(tmp_path, WITH_ONE_VARIABLE, target, buffers, 1)
+
+    assert values[0] == expected

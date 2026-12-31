@@ -16,7 +16,6 @@ from crosstl.backend.DirectX.DirectxLexer import HLSLLexer
 from crosstl.backend.DirectX.DirectxParser import HLSLParser
 from crosstl.translator.codegen.metal_codegen import (
     MetalCodeGen,
-    UnsupportedMetalFeatureError,
 )
 from crosstl.translator.lexer import Lexer as CrossGLLexer
 from crosstl.translator.parser import Parser as CrossGLParser
@@ -363,20 +362,21 @@ def test_metal_packs_members_into_the_last_register_of_a_cbuffer_array(tmp_path)
     )
 
 
-def test_metal_rejects_hlsl_layouts_it_cannot_reproduce():
-    # The next member packs into the last register of an array of matrices,
-    # whose Metal elements are padded to whole registers.
-    with pytest.raises(
-        UnsupportedMetalFeatureError, match="overlaps the Metal storage"
-    ):
-        generate_metal("""
-            cbuffer _ : register(b0) { float2x2 a[2]; float b; }
-            RWStructuredBuffer<float> o : register(u0);
-            [numthreads(1, 1, 1)]
-            void main(uint3 id : SV_DispatchThreadID) { o[id.x] = a[id.x][0].x + b; }
-            """)
+def test_metal_holds_a_matrix_array_whose_last_register_another_member_shares():
+    metal = generate_metal("""
+        cbuffer _ : register(b0) { float2x2 a[2]; float b; }
+        RWStructuredBuffer<float> o : register(u0);
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID) { o[id.x] = a[id.x][0].x + b; }
+        """)
+    # Two columns of 16 bytes, one of 16 and one of 8 for the last matrix; ``b`` follows at byte 56.
+    assert (
+        "struct crosstl_hlsl_cbuffer_float2x2_array2 {\n    float v[14];\n};" in metal
+    )
+    assert "    crosstl_hlsl_cbuffer_float2x2_array2 a;\n    float b;\n" in metal
 
-    # An element store writes the element's word of the matrix in place.
+
+def test_metal_stores_a_matrix_element_of_a_structured_buffer_in_place():
     metal = generate_metal("""
         RWStructuredBuffer<float2x2> m : register(u0);
         [numthreads(1, 1, 1)]
@@ -384,6 +384,10 @@ def test_metal_rejects_hlsl_layouts_it_cannot_reproduce():
         """)
     assert "m[id.x].v[3] = 2.0;" in metal
 
+
+def test_metal_declares_a_structure_of_two_kinds_of_buffers_once():
+    # A translation stores one of the buffers as words before it comes to this generator
+    # (``semantics/metal_shared_records.py``).
     with pytest.raises(ValueError, match="different layouts"):
         generate_metal("""
             struct Pair { float3 a; float2 b; };

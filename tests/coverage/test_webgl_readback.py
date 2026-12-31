@@ -469,6 +469,11 @@ def test_structure_branches_are_only_the_webgl_output_reference():
     crossgl = runner._row_probe(feature, "crossgl-es")
     reference = runner._output_reference(feature, "webgl")
     assert native.source.count("?") == crossgl.source.count("?") == 2
+    assert "? (r = p).a : (r = q).a" in native.source
+    assert "? (s = q).b : (s = p).b" in native.source
+    original = probes.build(feature, "webgl")
+    for probe in (original, crossgl):
+        assert "? p : q" in probe.source and "? q : p" in probe.source
     assert "Pair r = q;" in reference.source and "Pair s = p;" in reference.source
     assert reference.source.count("if (") == 2 and "?" not in reference.source
     for probe in (native, crossgl, reference):
@@ -507,18 +512,7 @@ def _check_uniform_mutations(category, mutations, *, output_mutations=()):
     results, used = execution.run(cases, webgl.RUNTIME)
     assert used == [webgl.RUNTIME], results[0].unrun
     for row in results[: -len(mutations)]:
-        if (
-            row.direction == "input"
-            and row.feature.name == "struct-conditional"
-            and not row.runtime
-        ):
-            # ANGLE can reject the native ESSL probe even when glslang accepts it.
-            assert row.unrun.startswith(
-                f"on {webgl.RUNTIME}, its native probe did not run (invalid)\n"
-            )
-            assert "ternary operator is not allowed for structures" in row.unrun
-        else:
-            assert row.runtime == webgl.RUNTIME and row.outcome == "supported", row
+        assert row.runtime == webgl.RUNTIME and row.outcome == "supported", row
     for result, (_, _, _, slot) in zip(results[-len(mutations) :], mutations):
         assert (
             result.outcome == "wrong"
@@ -549,15 +543,14 @@ def test_webgl_checks_control_flow_and_writebacks():
             2,
         ),
     ]
+    selections = [
+        ("struct-conditional", "iin[i] > 7", "iin[i] > 8", 32),
+        ("struct-conditional", "iin[i] & 1", "iin[i] & 0", 4),
+        ("struct-conditional", "s.b + 4.0", "s.b + 3.0", 0),
+        ("struct-conditional", "r.a, s.b, q.b", "r.a, s.b, q.b + 1.0", 3),
+    ]
     _check_uniform_mutations(
-        "control-flow",
-        mutations,
-        output_mutations=[
-            ("struct-conditional", "iin[i] > 7", "iin[i] > 8", 32),
-            ("struct-conditional", "iin[i] & 1", "iin[i] & 0", 4),
-            ("struct-conditional", "s.b + 4.0", "s.b + 3.0", 0),
-            ("struct-conditional", "r.a, s.b, q.b", "r.a, s.b, q.b + 1.0", 3),
-        ],
+        "control-flow", [*mutations, *selections], output_mutations=selections
     )
 
 

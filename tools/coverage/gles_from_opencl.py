@@ -199,7 +199,7 @@ def _per_invocation(body):
 
 
 def _interface(source, name, *, wide=False):
-    if name == "unsigned-wraparound":
+    if name in scalar_operators.FOUR_BLOCKS:
         return opencl_compute._interface(_entry(source), name=name)
     if name in uniforms.GROUPS:
         return uniforms.inputs(name), "float"
@@ -271,7 +271,7 @@ def _interface(source, name, *, wide=False):
 def _count(name):
     from .execution import THREADS
 
-    if name == "unsigned-wraparound":
+    if name in scalar_operators.FOUR_BLOCKS:
         return 4 * THREADS
     if name in uniforms.GROUPS:
         return uniforms.UPLOADS * THREADS
@@ -322,7 +322,13 @@ def _inputs(names, name, *, wide=False, from_es=False):
     else:
         k = np.resize(np.arange(16, dtype=np.int32), execution.THREADS + execution.SPAN)
         f = (k * 5 % 16).astype(np.float32) * 0.5 - 3.75
-        if name in {"unsigned-comparison", "unsigned-division"}:
+        if name in {
+            "bitwise-logic",
+            "unsigned-comparison",
+            "unsigned-division",
+            "unsigned-shift",
+            "integer-to-float",
+        }:
             scalar_operators.seed(name, k, execution.THREADS)
         buffers = [{"iin": k, "fin": f}[n] for n in names]
     return buffers, initial
@@ -365,7 +371,11 @@ def scalar_words(feature):
 
     from . import execution
 
-    if feature.name in ("unsigned-division", "unsigned-wraparound"):
+    if feature.name in scalar_operators.FOUR_BLOCKS or feature.name in (
+        "unsigned-division",
+        "unsigned-shift",
+        "integer-to-float",
+    ):
         (samples,), _ = _inputs(("iin",), feature.name)
         return scalar_operators.expected(feature.name, samples, execution.THREADS)
 

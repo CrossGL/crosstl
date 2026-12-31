@@ -141,14 +141,22 @@ def explicit_location(node):
     return None
 
 
-def location_span(type_node):
-    """Locations a varying of ``type_node`` occupies, counted as the SPIR-V emitter counts them."""
+def location_span(type_node, structs=None):
+    """Locations a varying of ``type_node`` occupies, counted as the SPIR-V emitter counts them.
+
+    One of the ``structs``, a structure by its name, takes those of its members.
+    """
     if isinstance(type_node, A.ArrayType):
         return max(literal_int(type_node.size) or 1, 1) * location_span(
-            type_node.element_type
+            type_node.element_type, structs
         )
     if isinstance(type_node, A.MatrixType):
         return int(type_node.cols)
+    struct = structs.get(type_name(type_node)) if structs else None
+    if struct is not None:
+        return sum(
+            location_span(member_type(member), structs) for member in struct.members
+        )
     return 1
 
 

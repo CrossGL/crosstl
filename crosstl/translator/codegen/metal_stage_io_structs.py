@@ -53,6 +53,7 @@ from .metal_wave_extended import (
     metal_subgroup_lane_mask_expression,
     metal_wave_extension_lane_requirements,
 )
+from .signed_input_reads import SIGNED_INPUTS, signed_input_read
 
 
 class MetalStageIOStructMixin:
@@ -1088,10 +1089,7 @@ class MetalStageIOStructMixin:
         parameter = self.current_metal_graphics_builtin_parameter_names.get(name)
         if parameter is None:
             return None
-        if name == "gl_ViewIndex":
-            # GLSL's view index is an int; Metal's amplification_id is a uint.
-            return f"int({parameter})"
-        return parameter
+        return signed_input_read(parameter) if name in SIGNED_INPUTS else parameter
 
     def metal_builtin_expression_name(self, name):
         graphics_name = self.metal_graphics_builtin_expression_name(name)
@@ -1115,9 +1113,7 @@ class MetalStageIOStructMixin:
             or name not in self.current_metal_graphics_builtin_parameter_names
         ):
             return None
-        if name in ("gl_VertexIndex", "gl_InstanceIndex"):
-            return "uint"
-        if name == "gl_ViewIndex":
+        if name in SIGNED_INPUTS:
             return "int"
         if name == "gl_FragCoord":
             return "float4"

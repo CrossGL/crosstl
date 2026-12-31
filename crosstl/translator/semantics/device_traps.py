@@ -18,12 +18,18 @@ _TARGETS = frozenset({"directx", "opengl", "vulkan", "slang", "metal", "wgsl"})
 class DeviceTrapUnsupportedError(TranslationDiagnostic):
     """A compute entry whose first action, optionally after a print, is a device trap."""
 
-    def __init__(self, target, kernel, call):
+    def __init__(self, target, kernel, call, *, other_entry=None):
         self.source_location = getattr(call, "source_location", None)
         self.missing_capabilities = (f"{target}.device-trap",)
         self.kernel = kernel
+        self.other_entry = other_entry
+        reason = f"kernel '{kernel}' unconditionally calls __trap(), which {target} cannot express"
+        if other_entry is not None:
+            reason += f". To translate one entry independently, try entry_point={other_entry!r}"
+        else:
+            reason += ". Choose a source configuration or specialization that avoids this trap"
         super().__init__(
-            f"kernel '{kernel}' unconditionally calls __trap(), which {target} cannot express",
+            reason,
             target=target,
             code=f"{CODE_PREFIX}{target}-device-trap-unsupported",
         )
@@ -79,10 +85,20 @@ def refuse_trapping_kernels(target, declarations, entries, calls, parameter_name
             return
         # A call to an overloaded name needs the full overload resolver.
         functions[name] = None if name in functions else function
+    # Keep the first refusal, even when another kernel can be selected by
+    # name. An example selector does not guarantee the other entry compiles.
+    first, other = None, None
     for entry in entries:
         call = _trap(entry, functions, calls, parameter_names)
         if call is not None:
-            raise DeviceTrapUnsupportedError(target, entry.name, call)
+            if first is None:
+                first = entry.name, call
+        elif other is None and functions.get(entry.name) is entry:
+            other = entry.name
+        if first is not None and other is not None:
+            break
+    if first is not None:
+        raise DeviceTrapUnsupportedError(target, *first, other_entry=other)
 
 
 def refuse_device_traps(program, report, entry_point):

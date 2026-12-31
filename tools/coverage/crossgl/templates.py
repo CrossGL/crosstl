@@ -7,7 +7,7 @@ ray-tracing constructs.
 
 from __future__ import annotations
 
-from ..templates import C_FAMILY, Template, wraparound
+from ..templates import C_FAMILY, Template, integer_outputs
 from ..templates.abstractions import ENUM
 from ..templates.abstractions import FAMILY as ABSTRACTIONS
 from ..templates.abstractions import GENERIC, SPAN, TWICE, WEIGH, scoped_enum
@@ -57,7 +57,9 @@ from ..templates.interlocks import CROSSGL as INTERLOCKS
 from ..templates.layouts import CROSSGL as LAYOUTS_CROSSGL
 from ..templates.lexical import CROSSGL_NAMES
 from ..templates.lexical import FAMILY as LEXICAL
-from ..templates.lexical import FILL, SPREAD4, reserved
+from ..templates.lexical import FILL, SPREAD4
+from ..templates.lexical import WEBGL as LEXICAL_WEBGL
+from ..templates.lexical import reserved
 from ..templates.memory import CROSSGL as MEMORY
 from ..templates.meshes import CROSSGL as MESHES
 from ..templates.meshes import METAL_CROSSGL as METAL_MESHES
@@ -409,8 +411,13 @@ CONSTRUCTS |= builtin_probes(CONSTRUCTS, "crossgl")
 # template}}``. Direct3D rounds a float converted to a 16-bit float toward zero, where CrossGL rounds it to nearest, so
 # HLSL's half probe converts a value binary16 holds exactly (:data:`..templates.hlsl.HALF`).
 FOR_LANGUAGE: dict[str, dict[str, Template]] = {
-    "webgl": {"unsigned-wraparound": wraparound.probe("webgl")},
+    "webgl": {
+        "bitwise-logic": integer_outputs.bitwise("webgl"),
+        "unsigned-negation": LEXICAL_WEBGL["unsigned-negation"],
+        "unsigned-wraparound": integer_outputs.wraparound("webgl"),
+    },
     "hlsl": {
+        "array": GLSL["array"],
         "half": Template(
             "half v = half(float(int(fin[i] * 256.0)) * 0.00390625);\noutp[i] = float(v * v);"
         ),
@@ -428,7 +435,10 @@ FOR_LANGUAGE: dict[str, dict[str, Template]] = {
             "        }\n    }\n}\n"
         ),
     },
-    # These output rows use a GLSL array probe as the native reference.
-    # Give the CrossGL program the same explicit sign rule for zero products.
-    **{language: {"array": GLSL["array"]} for language in ("glsl", "gles", "spirv")},
+    # Like HLSL above, these native arrays preserve the sign of zero products.
+    # Check the same rule in the corresponding CrossGL output programs.
+    **{
+        language: {"array": GLSL["array"]}
+        for language in ("glsl", "gles", "spirv", "slang", "wgsl")
+    },
 }

@@ -175,7 +175,7 @@ def _uses_base(name: str, language: str, origin: str) -> bool:
     return relative and language in ("rust", "spirv")
 
 
-def _annotations(text, *, patches=None):
+def _annotations(text, *, patches=None, per_primitive=None):
     """Read canonical disassembly, rejecting duplicate and indirect decorations."""
     from tests.conformance.interface import InterfaceChanged
 
@@ -185,6 +185,16 @@ def _annotations(text, *, patches=None):
     for line in text.splitlines():
         words = line.split()
         if not words:
+            continue
+        if (
+            per_primitive is not None
+            and words[0] in ("OpDecorate", "OpMemberDecorate")
+            and words[-1] == "PerPrimitiveEXT"
+        ):
+            target = tuple(words[1:-1])
+            if target in per_primitive:
+                raise InterfaceChanged("Duplicate per-primitive decoration")
+            per_primitive.add(target)
             continue
         if words[0] == "OpDecorate":
             if patches is not None and words[2:] == ["Patch"]:

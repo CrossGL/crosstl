@@ -146,7 +146,7 @@ class MetalPostfixParsingMixin:
         if (
             self.current_token[0] == "IDENTIFIER"
             and self.current_token[1] == "template"
-            and self.peek(1)[0] in {"IDENTIFIER", "READ", "WRITE", "READ_WRITE"}
+            and self.peek(1)[0] == "IDENTIFIER"
         ):
             self.eat("IDENTIFIER")
 

@@ -125,14 +125,17 @@ class HLSLMatrixOrientation:
         return f"{scalar}{columns}" if width == rows else None
 
     def arithmetic_type(self, operator, left_type, right_type):
-        """The type of a componentwise CrossGL ``+``, ``-`` or ``/`` with a matrix operand.
+        """The type of a componentwise CrossGL operation with a matrix operand.
 
-        A matrix and a scalar, or two matrices of one shape, give that matrix type (GLSL 4.60 section 5.9).
+        A matrix and a scalar, or two matrices of one shape, give that matrix type (GLSL 4.60 section 5.9). The
+        operators of integers come from HLSL's integer matrices; a shift has the type of its left operand.
         ``None`` for every other operation, which keeps the caller's typing.
         """
-        if operator not in {"+", "-", "/"}:
-            return None
         left = self.dimensions(left_type)
+        if operator in {"<<", ">>"} and left is not None:
+            return self.generator.map_type(left_type)
+        if operator not in {"+", "-", "/", "%", "&", "|", "^", "<<", ">>"}:
+            return None
         right = self.dimensions(right_type)
         if left is None and right is None:
             return None

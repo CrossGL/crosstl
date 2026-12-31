@@ -116,7 +116,10 @@ WGSL = {
         "fn bump(a: ptr<function, f32>) {\n    *a = *a + 1.0;\n}",
     ),
     "array": Template(
-        "var values: array<f32, 4>;\nfor (var k = 0; k < 4; k++) {\n    values[k] = fin[i] * f32(k);\n}\n"
+        "var values: array<f32, 4>;\nlet signBit = bitcast<u32>(fin[i]) & 0x80000000u;\n"
+        "for (var k = 0; k < 4; k++) {\n"
+        "    let product = bitcast<u32>(fin[i] * f32(k));\n"
+        "    values[k] = bitcast<f32>(select(product, signBit, (product & 0x7fffffffu) == 0u));\n}\n"
         "outp[i] = values[iin[i] & 3];"
     ),
     "struct": Template(

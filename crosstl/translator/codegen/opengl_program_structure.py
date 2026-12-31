@@ -46,7 +46,7 @@ from .array_utils import (
     format_c_style_array_declaration,
     split_array_type_suffix,
 )
-from .call_graph import end_guarded_recursion
+from .call_graph import CallGraph, end_guarded_recursion
 from .counter_loops import (
     any_start_counter_loop_terminates,
     any_start_counter_loops,
@@ -68,6 +68,7 @@ from .generic_function_utils import (
 )
 from .generic_pointer_spaces import (
     assign_generic_pointer_spaces,
+    program_function_nodes,
     refuse_written_generic_pointers,
 )
 from .generic_struct_utils import (
@@ -1240,6 +1241,36 @@ class OpenGLProgramStructureMixin:
         """Name read-only storage parameters that no writable binding aliases."""
         self.immutable_storage = checked_immutable_storage(records)
 
+    def glsl_index_self_calls(self, ast):
+        # The resource and address-space passes can replace whole functions.
+        # Resolve recursive overloads on the nodes this attempt will render.
+        self.glsl_self_calls = {}
+        if self.glsl_has_self_calls:
+            graph = CallGraph(ast)
+            self.glsl_self_calls = {
+                id(graph.functions[index]): frozenset(map(id, sites[index]))
+                for index, sites in enumerate(graph.call_sites)
+                if index in sites
+            }
+
+    def glsl_copy_control_flow(self, source_func, clone, copied_nodes):
+        # Resource specialization keeps control flow. Transfer the proofs and
+        # recursive calls only to copies of their original nodes.
+        if self_calls := self.glsl_self_calls.get(id(source_func)):
+            self.glsl_self_calls[id(clone)] = frozenset(
+                id(copied_nodes[key]) for key in self_calls if key in copied_nodes
+            )
+        for proven in (
+            self.glsl_software_subgroup_uniform_for_node_ids,
+            self.glsl_software_subgroup_uniform_if_node_ids,
+            self.glsl_software_subgroup_zero_trip_for_node_ids,
+        ):
+            proven.update(
+                id(copied_nodes[node_id])
+                for node_id in tuple(proven)
+                if node_id in copied_nodes
+            )
+
     def generate_program(self, ast, target_stage=None):
         """Render an AST to GLSL, optionally filtering stage entry points.
 
@@ -1247,7 +1278,7 @@ class OpenGLProgramStructureMixin:
         """
         refuse_left_addresses(ast, "opengl")
         graph = end_guarded_recursion(ast)
-        self.glsl_self_calls = graph.self_call_nodes() if graph else {}
+        self.glsl_has_self_calls = bool(graph and graph.self_call_nodes())
         self.glsl_overloaded_names = (
             {name for name, group in graph.by_name.items() if len(group) > 1}
             if graph
@@ -1459,15 +1490,49 @@ class OpenGLProgramStructureMixin:
             return False
 
         name = getattr(func, "name", None)
-        if not name or name in reachable_names or "__" not in name:
+        if not name or name in reachable_names or function_stage_name(func):
             return False
-        if function_stage_name(func):
-            return False
+        return id(func) in self.glsl_skipped_function_ids()
 
+    def glsl_skipped_function_ids(self):
+        """The member helpers that no stage reaches, and the unreached functions that call one of them.
+
+        A caller of a function that is left out would not compile, so it is left out too.
+        """
+        if self.glsl_skipped_functions is not None:
+            return self.glsl_skipped_functions
+        reachable = self.glsl_stage_reachable_function_names
+        unreached = [
+            function
+            for function in program_function_nodes(self.glsl_lowered_program.root)
+            if function.name not in reachable and not function_stage_name(function)
+        ]
+        pending = [f for f in unreached if self.is_lowered_member_helper(f)]
+        skipped = set()
+        if pending:
+            # Calls identify a name, but each overload has its own body. Keep
+            # independent callers even when they share a name with a removed one.
+            callers = {}
+            for function in unreached:
+                for name in self.collect_called_function_names(function):
+                    callers.setdefault(name, []).append(function)
+            while pending:
+                function = pending.pop()
+                skipped.add(id(function))
+                pending.extend(callers.pop(function.name, ()))
+        self.glsl_skipped_functions = skipped
+        return skipped
+
+    @staticmethod
+    def is_lowered_member_helper(func):
         parameters = list(
             getattr(func, "parameters", getattr(func, "params", [])) or []
         )
-        return bool(parameters and getattr(parameters[0], "name", None) == "self")
+        return bool(
+            "__" in func.name
+            and parameters
+            and getattr(parameters[0], "name", None) == "self"
+        )
 
     def refuse_stageless_glsl_entry(self, func):
         reason = stageless_entry_refusal_reason(

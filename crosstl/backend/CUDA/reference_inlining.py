@@ -111,6 +111,8 @@ def _store_index(index, local, declarations, shadowed):
         return promoted_type(scalar) in (
             "int",
             "unsigned int",
+            "long",
+            "unsigned long",
             "long long",
             "unsigned long long",
         )

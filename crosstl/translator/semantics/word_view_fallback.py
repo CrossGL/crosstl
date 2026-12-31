@@ -51,6 +51,7 @@ from ..codegen.spirv_values import UnsupportedSPIRVFeatureError
 from .builtin_input_reads import stage_entries
 from .hub_types import call_name, element_type_node
 from .memory_pointers import WORD_VIEWS
+from .narrow_buffer_writes import writes_wide_numbers
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 from .structured_layouts import StructuredLayoutUnsupportedError
 
@@ -97,6 +98,7 @@ _SPIRV_POINTER_REFUSAL = re.compile(
     r"|^cannot point SPIR-V pointer \S+ into another resource"
     r"|^Pointer-bearing aggregate member|^runtime-array aggregate values cannot be loaded"
 )
+_WORKGROUP = frozenset({"threadgroup", "workgroup", "groupshared"})
 _POINTER_CONSTRUCTS = (
     "generic pointer:",
     "comparison of buffer pointer",
@@ -260,10 +262,92 @@ def _record_views(program, stages, target):
     )
 
 
-def needs_word_views(program, target) -> bool:
-    """Whether an entry point's call requires a word view in HLSL or GLSL."""
-    if target not in ("directx", "opengl") or not isinstance(program, A.ShaderNode):
+def _passes_shared_number(entry, functions, target):
+    """Whether ``entry`` passes the address of a number in workgroup memory to a function: ``count(&total)``.
+
+    HLSL, GLSL and SPIR-V have no pointer for the parameter. Their generators write one into a shared array as an index,
+    and refuse a number or a vector, which only the second form gives to the function by its name. SPIR-V's refuses a
+    structure too.
+    """
+    kinds = (A.PrimitiveType, A.VectorType)
+    if target == "vulkan":
+        kinds += (A.NamedType,)
+    body = getattr(entry, "body", None)
+    if not isinstance(body, A.BlockNode):
         return False
+    numbers = {
+        node.name
+        for node in body.walk()
+        if isinstance(node, A.VariableNode)
+        and isinstance(node.var_type, kinds)
+        and _WORKGROUP & {str(word).lower() for word in node.qualifiers or []}
+    }
+    if not numbers:
+        return False
+    for node in body.walk():
+        callee = (
+            functions.get(call_name(node))
+            if isinstance(node, A.FunctionCallNode)
+            else None
+        )
+        if callee is None or callee.body is None:
+            continue
+        for argument, parameter in zip(node.arguments or (), callee.parameters or ()):
+            if (
+                isinstance(argument, A.UnaryOpNode)
+                and argument.operator == "&"
+                and isinstance(argument.operand, A.IdentifierNode)
+                and argument.operand.name in numbers
+                and isinstance(parameter_type(parameter), A.PointerType)
+                and (target != "vulkan" or _reads(callee, parameter.name))
+            ):
+                return True
+    return False
+
+
+def _reads(function, name):
+    return any(
+        isinstance(node, A.IdentifierNode) and node.name == name
+        for node in function.body.walk()
+    )
+
+
+def _refused_entries(program, stages, target, entry_points):
+    """Whether every output of ``program`` has a kernel that is refused for a pointer in its own statements.
+
+    :func:`_passes_shared_number` and :func:`.narrow_buffer_writes.writes_wide_numbers` find them.
+
+    ``entry_points`` has an output for each of its names; ``None`` stands for one output with all entry points.
+    """
+    functions = {}
+    for function in _functions(program):
+        # An overloaded helper needs resolution before its parameter type is known.
+        functions[function.name] = function if function.name not in functions else None
+    names = [entry_points] if isinstance(entry_points, str) else entry_points
+    entries = [entry for _kind, entry, _helpers, _stage in stages if entry is not None]
+    if names:
+        entries = [entry for entry in entries if entry.name in names]
+    found = (
+        _passes_shared_number(entry, functions, target)
+        or (target != "vulkan" and writes_wide_numbers(entry))
+        for entry in entries
+    )
+    return bool(entries) and (all(found) if names else any(found))
+
+
+def needs_word_views(program, target, entry_points=None) -> bool:
+    """Whether the generator of ``target`` always refuses the first form of ``program``."""
+    if not isinstance(program, A.ShaderNode):
+        return False
+    if target in ("directx", "opengl", "vulkan") and _refused_entries(
+        program, stage_entries(program), target, entry_points
+    ):
+        return True
+    return target in ("directx", "opengl") and _needs_typed_views(program, target)
+
+
+def _needs_typed_views(program, target) -> bool:
+    """Whether an entry point's call requires a word view in HLSL or GLSL."""
     calls = _UntypedArguments(program)
     moved_buffers = target == "directx" and program.structs and program.global_variables
     if not calls.untyped and not moved_buffers:

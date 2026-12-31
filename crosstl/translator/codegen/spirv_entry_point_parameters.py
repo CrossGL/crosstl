@@ -284,7 +284,7 @@ class SpirvEntryPointParameterMixin:
             return texture_info
 
         image_match = re.fullmatch(
-            r"([iu]?image)(1D|2D|3D|Cube)(MS)?(Array)?", type_str
+            r"((?:[iu]64|[iu])?image)(1D|2D|3D|Cube)(MS)?(Array)?", type_str
         )
         if image_match:
             prefix, dim, ms_suffix, array_suffix = image_match.groups()
@@ -294,8 +294,10 @@ class SpirvEntryPointParameterMixin:
                 "image": "float",
                 "iimage": "int",
                 "uimage": "uint",
+                "i64image": "int64_t",
+                "u64image": "uint64_t",
             }[prefix]
-            return {
+            info = {
                 "kind": "storage_image",
                 "component_type": component_type,
                 "dim": "Cube" if dim == "Cube" else dim,
@@ -305,6 +307,9 @@ class SpirvEntryPointParameterMixin:
                 "sampled": 2,
                 "format": "Unknown",
             }
+            if component_type.endswith("64_t"):
+                info["format"] = "R64i" if prefix == "i64image" else "R64ui"
+            return info
 
         return None
 
@@ -418,6 +423,8 @@ class SpirvEntryPointParameterMixin:
             "r32f": "R32f",
             "r32i": "R32i",
             "r32ui": "R32ui",
+            "r64i": "R64i",
+            "r64ui": "R64ui",
             "rg8": "Rg8",
             "rg8_snorm": "Rg8Snorm",
             "rg8i": "Rg8i",
@@ -454,6 +461,8 @@ class SpirvEntryPointParameterMixin:
 
     def image_format_component_type(self, image_format: str) -> str:
         image_format = str(image_format).lower()
+        if image_format in ("r64i", "r64ui"):
+            return "int64_t" if image_format == "r64i" else "uint64_t"
         if image_format.endswith("ui"):
             return "uint"
         if image_format.endswith("i") and not image_format.endswith("_snorm"):

@@ -49,6 +49,7 @@ from .atomic_handle_parameters import (
 from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
+from .chained_self_methods import separate_chained_calls
 from .class_scope_calls import definitions_with_calls, with_class_scope_spans
 from .computed_constants import finish_computed_calls, fold_computed_calls
 from .concrete_free_operators import operator_helper_calls_members
@@ -69,6 +70,7 @@ from .constrained_template_retention import (
     orphaned_specializations,
     removable_constrained_templates,
 )
+from .deduced_tags import spell_deduced_tags, tag_deducing_template_names
 from .defaulted_template_arguments import (
     StructArgumentSpellings,
     canonical_struct_template_arguments,
@@ -76,6 +78,7 @@ from .defaulted_template_arguments import (
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
+from .elaborated_types import name_elaborated_types
 from .elided_static_members import (
     has_dependent_member,
     name_elided_static_members,
@@ -150,6 +153,7 @@ from .numeric_limits_constants import (
     fold_numeric_limits_constants,
     numeric_limits_constant_template_names,
 )
+from .omitted_call_arguments import overload_defaulted_templates
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
 from .overload_partial_order import most_specialized_templates
 from .parameter_packs import expand_parameter_packs
@@ -237,16 +241,18 @@ from .preprocessing.type_inference import MetalTypeInferenceMixin
 from .preprocessing.type_traits import MetalTypeTraitMixin
 from .preprocessing.variable_type_views import MetalVariableTypeViewMixin
 from .raytracing_library import lower_raytracing_library
+from .redeclared_template_defaults import merge_redeclared_defaults
 from .reference_binding import member_call_result
 from .reference_locals import replace_reference_locals
-from .return_type_enablers import fold_concrete_enablers
+from .return_type_enablers import fold_concrete_enablers, spell_enablers_as_aliases
+from .selecting_alias_templates import expand_selecting_alias_templates
 from .simd_aliases import expand_simd_type_aliases
 from .simd_group_template_overloads import (
     canonicalize_struct_template_ids,
     only_simd_group_overloads,
     overloads_simd_group_function,
 )
-from .source_analysis_cache import SourceAnalysisCache
+from .source_analysis_cache import SourceAnalysisCache, memoized
 from .specialization_arguments import spell_specialization_arguments
 from .specialized_member_types import specialized_member_type_template_names
 from .static_assertion_sources import asserting_template_names
@@ -266,6 +272,7 @@ from .template_template_parameters import (
     flatten_template_template_parameters,
     template_argument_user_names,
 )
+from .trailing_result_types import leading_result_types
 from .trait_base_values import declare_inherited_values
 from .typedef_declarators import normalize_typedef_declarators
 from .unnamed_array_parameters import name_array_parameters
@@ -499,9 +506,12 @@ class MetalPreprocessor(
         )
         # The Metal compiler always defines these, and shared host/shader headers test them to hide host-only
         # code (#ifndef __METAL_VERSION__) or choose language features (#if __METAL_VERSION__ >= 230). The
-        # importer reads sources as MSL 3.1 unless the caller defines another version.
+        # importer reads sources as MSL 3.1 for macOS unless the caller defines another version or __METAL_IOS__.
         for name, value in METAL_PREDEFINED_MACROS.items():
             self.macros.setdefault(name, Macro(name=name, replacement=value))
+        if "__METAL_IOS__" not in self.macros:
+            name = "__METAL_MACOS__"
+            self.macros.setdefault(name, Macro(name=name, replacement="1"))
         version = self.macros["__METAL_VERSION__"].replacement
         for name, value in language_feature_macros(version).items():
             self.macros.setdefault(name, Macro(name=name, replacement=value))
@@ -512,17 +522,19 @@ class MetalPreprocessor(
 
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
+        code = leading_result_types(code)
         code = literal_template_arguments(code)
         code = self._canonicalize_metal_library_matrix_typedefs(code)
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
         code = declare_application_types(read_c_linkage(code))
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
-        code = name_array_parameters(normalize_typedef_declarators(code))
+        code = name_elaborated_types(normalize_typedef_declarators(code))
+        code = name_array_parameters(code)
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
         code = lift_member_types(code)
-        code = declare_inherited_values(code)
+        code = declare_inherited_values(separate_chained_calls(self, code))
         return unqualified_enumerations(code)
 
     def name_function_specializations(self, code: str) -> str:
@@ -533,6 +545,8 @@ class MetalPreprocessor(
 
     def lower_template_spellings(self, code: str) -> str:
         """Name the functions, arguments, packs and library aliases of an expanded unit's templates before any is instantiated."""
+        code = spell_enablers_as_aliases(self, code)
+        code = merge_redeclared_defaults(self, code)
         code = expand_function_names(self, code)
         code = function_references_as_pointers(self, code)
         code = replace_reference_locals(self, code)
@@ -540,6 +554,9 @@ class MetalPreprocessor(
         code, self._expanded_pack_names = expand_parameter_packs(self, code)
         # `lib::array<T, N>` declared as `using array = ::metal::array<T, N>` (library_alias_templates.py).
         code = expand_library_alias_templates(self, code)
+        code = expand_selecting_alias_templates(self, code)
+        code = overload_defaulted_templates(self, code)
+        code = spell_deduced_tags(self, code)
         # `result_of<F, T>` as a call operator's result (instantiated_alias_types.py), here in concrete code and in
         # each instantiation as it is materialized.
         self._instantiated_aliases = InstantiatedAliasTypes(self, code)
@@ -803,6 +820,7 @@ class MetalPreprocessor(
             | asserting_template_names(self, code, templates)
             | value_argument_caller_names(self, code, templates)
             | array_reference_template_names(self, code, templates)
+            | tag_deducing_template_names(self, code, templates)
             | template_argument_user_names(self, code, templates)
             # A pack takes whatever a call passes, also the pointers no generic function carries.
             | self._expanded_pack_names.intersection(
@@ -3916,6 +3934,23 @@ class MetalPreprocessor(
         return instantiations, selected_partial_specializations
 
     def _reachable_function_spans(
+        self,
+        code: str,
+        excluded_spans: List[Tuple[int, int]],
+    ) -> Optional[List[Tuple[int, int]]]:
+        """The functions of ``code`` that an entry point calls, or ``None`` without any entry point.
+
+        Several steps in a row ask this about the same text, and the answer takes a scan of every declaration.
+        """
+        roots = self._additional_reachability_roots
+        spans = memoized(
+            self._source_analysis(code).values,
+            ("reachable functions", tuple(excluded_spans), roots),
+            lambda: self._find_reachable_function_spans(code, excluded_spans),
+        )
+        return None if spans is None else list(spans)
+
+    def _find_reachable_function_spans(
         self,
         code: str,
         excluded_spans: List[Tuple[int, int]],

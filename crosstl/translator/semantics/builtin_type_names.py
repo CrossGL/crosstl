@@ -8,6 +8,7 @@ declare. The set is built from families so that every width, component count and
 
 from __future__ import annotations
 
+from ..wide_image_types import WIDE_IMAGE_TYPES
 from .work_graph_nodes import EMPTY_NODE_TYPES
 
 __all__ = [
@@ -388,7 +389,7 @@ def _build():
         "RasterizerOrderedStructuredBuffer",
     ):
         names.add(prefix)
-    names |= EMPTY_NODE_TYPES
+    names |= EMPTY_NODE_TYPES | WIDE_IMAGE_TYPES
     return frozenset(names)
 
 

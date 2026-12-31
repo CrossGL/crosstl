@@ -302,8 +302,6 @@ class MetalTypeParsingMixin:
         return idx
 
     def is_type_qualifier_start(self):
-        if self.is_contextual_access_identifier_at(self.pos):
-            return False
         if self.current_token[0] in QUALIFIER_TOKENS:
             return True
         if (

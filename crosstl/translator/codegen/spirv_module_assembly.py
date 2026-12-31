@@ -47,7 +47,7 @@ from .spirv_geometry_streams import (
     stream_decorations,
 )
 from .spirv_library_linkage import library_function_exports
-from .spirv_per_vertex_builtins import lower_per_vertex_builtin_arrays
+from .spirv_per_vertex_builtins import VertexInputs, lower_per_vertex_builtin_arrays
 from .spirv_ray_builtins import volatile_ray_input_decorations
 from .spirv_specialized_workgroup_size import declare_specialized_workgroup_size
 from .spirv_union_storage import lower_union_storage
@@ -438,9 +438,11 @@ class SpirvModuleAssemblyMixin:
         validate_recursion_free(ast, "vulkan")
         separate_builtin_overloads(ast)
         lower_relational_builtins(ast)
-        lower_per_vertex_builtin_arrays(ast, self)
+        inputs = VertexInputs(ast)
+        lower_per_vertex_builtin_arrays(ast, self, inputs)
         self.reset_generation_state()
-        self.geometry_output_streams = geometry_output_streams(ast)
+        if inputs.may_have_streams:
+            self.geometry_output_streams = geometry_output_streams(ast)
         self.quad_execution_models = {
             self.spirv_execution_model(self.stage_key(stage_type))
             for stage_type, stage in (getattr(ast, "stages", None) or {}).items()

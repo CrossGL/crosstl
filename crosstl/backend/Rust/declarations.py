@@ -2,6 +2,7 @@
 
 import re
 
+from crosstl.translator.entry_names import stage_entry_attribute
 from crosstl.translator.renames import renamed
 
 from .import_tables import BLOCK_EXPRESSION_NODE_TYPES
@@ -305,7 +306,12 @@ class RustDeclarationMixin:
         for mode_line in self.stage_execution_mode_lines(func, shader_type):
             code += f"        {mode_line}\n"
         code += "".join(f"        {line}\n" for line in stage_declarations)
-        code += f"        {self.entry_attributes}{return_type} main({params_str}){numthreads_suffix} {{\n"
+        attributes = self.entry_attributes
+        # The name of the stage block is the entry's name.
+        source_name = entry_point_name or getattr(func.name, "source", func.name)
+        if stage_name != source_name:
+            attributes += f"@{stage_entry_attribute(source_name, stage_name)} "
+        code += f"        {attributes}{return_type} main({params_str}){numthreads_suffix} {{\n"
         code += "".join(f"            {line}\n" for line in prologue)
         code += pattern_binding_code
         code += body_code

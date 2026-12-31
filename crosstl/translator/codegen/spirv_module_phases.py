@@ -5,6 +5,7 @@ their metadata, declare the globals, and emit the helper and entry functions in 
 """
 
 from ..ast import ConstantNode, EnumNode, IdentifierNode, StructNode
+from ..entry_names import output_entry_name
 from ..host_workgroup_size import function_entry_execution_config
 from .array_utils import collect_literal_int_constants
 from .ast_walk import WalkedProgram, walk_ast_values
@@ -486,7 +487,12 @@ class SpirvModulePhaseMixin:
                 stage_name = self.stage_key(stage_type)
                 execution_model = self.spirv_execution_model(stage_name)
                 entry_points.append(
-                    (execution_model, function_id, entry_function.name, stage)
+                    (
+                        execution_model,
+                        function_id,
+                        output_entry_name(entry_function),
+                        stage,
+                    )
                 )
         else:
             self.entry_point_resource_binding_baseline = self.resource_binding_state()

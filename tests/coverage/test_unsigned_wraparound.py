@@ -1,6 +1,7 @@
 """Read all 96 unsigned result bits through four exact binary32 values."""
 
 import numpy as np
+import pytest
 
 from tools.coverage import (
     execution,
@@ -72,24 +73,25 @@ def test_opposite_errors_cannot_cancel_even_when_both_shaders_agree():
         )
 
 
-def test_only_the_four_disjoint_blocks_can_be_launched_on_pocl():
-    native = probes.build(construct_feature("opencl", NAME), "opencl").source
-    assert opencl_compute._interface(native, name=NAME) == (("iin",), "float")
+@pytest.mark.parametrize("name", [NAME, "bitwise-logic", "unsigned-negation"])
+def test_only_the_four_disjoint_blocks_can_be_launched_on_pocl(name):
+    native = probes.build(construct_feature("opencl", name), "opencl").source
+    assert opencl_compute._interface(native, name=name) == (("iin",), "float")
     assert not opencl_compute._interface(native)
-    es = probes.build(construct_feature("gles", NAME), "gles")
+    es = probes.build(construct_feature("gles", name), "gles")
     translated = runner.translate(
         es.source, es.suffix, "opencl", runner.INPUT_BACKENDS["gles"]
     )
-    assert opencl_from_gles._bounded(translated, ["iin"], NAME)
+    assert opencl_from_gles._bounded(translated, ["iin"], name)
     assert not opencl_from_gles._bounded(translated, ["iin"])
     for invalid in ("1u", "63u", "65u", "256u", "i"):
         for source, output in ((native, "outp"), (translated, "b1")):
             bad = source.replace("i + 64u", f"i + {invalid}")
             assert bad != source
             if output == "outp":
-                assert not opencl_compute._interface(bad, name=NAME)
+                assert not opencl_compute._interface(bad, name=name)
             else:
-                assert not opencl_from_gles._bounded(bad, ["iin"], NAME)
+                assert not opencl_from_gles._bounded(bad, ["iin"], name)
     for bad in ("iin[i + 64u]", "&outp[i + 64u]", "outp[i + 65u]"):
-        body = scalar_operators.block_stores(f"    {bad} = 1.0;", NAME)
+        body = scalar_operators.block_stores(f"    {bad} = 1.0;", name)
         assert not gles_from_opencl._per_invocation(body)
