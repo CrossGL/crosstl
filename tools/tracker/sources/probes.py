@@ -1113,6 +1113,12 @@ _OPERATOR_REFERENCES = {
     "vector-truncation": "truncated vector components",
     "swizzle": "swizzled vector components",
     "matrix-resize": "resized matrix components",
+    "matrix-negation": "negated matrix components",
+    "vector-scalar-arithmetic": "vector-scalar arithmetic",
+    "vector-scalar-product": "vector-scalar products",
+    "matrix-compound-assignment": "compound matrix assignments",
+    "matrix-product": "matrix products",
+    "vector-matrix-product": "vector-matrix products",
     "vector-conditional": "selected vector components",
     "integer-vector-comparison": "integer vector comparisons",
     "vector-shift": "shifted vector components",
@@ -1154,7 +1160,7 @@ def _operator_reference(probe: _Probe) -> bool:
     )
     if (
         probe.name in scalar_operators.NAMED_VECTOR_GROUPS
-        and probe.source not in scalar_operators.NAMED_VECTOR_SOURCES
+        and not scalar_operators.named_source(probe.name, probe.source)
     ):
         return False
     words = (
