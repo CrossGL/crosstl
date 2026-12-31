@@ -1663,9 +1663,11 @@ class TypeReader:
     def argument_type(self, node, caller):
         """The type of ``node`` in ``caller``, where a parameter ``short x[3]`` is the pointer that it stands for."""
         text = self.type_of(node, caller)
-        if text and isinstance(node, str):
+        if text and "[" in text and isinstance(node, str):
             declaration = self.declaration(node.strip(), caller)
-            if any(declaration is item for item in caller.params or []):
+            if any(
+                declaration is item for item in getattr(caller, "params", None) or []
+            ):
                 return adjusted_parameter(text)
         return text
 
