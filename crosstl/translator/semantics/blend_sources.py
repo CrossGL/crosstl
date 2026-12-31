@@ -27,17 +27,21 @@ from .hub_types import iter_structs
 
 __all__ = [
     "BLEND_SOURCE",
+    "SHARED_BLEND_SOURCE",
     "BlendSourceUnsupportedError",
     "colour_attachment",
     "place_blend_sources",
 ]
 
 BLEND_SOURCE = "blend_source"
+# An output that is the second source in some variants and colour attachment 1 in others (:mod:`.optional_outputs`).
+SHARED_BLEND_SOURCE = "shared_blend_source"
 
 _COLOUR = re.compile(
     r"(?:gl_FragColor|gl_FragData\[?|SV_Target)(\d*)\]?", re.IGNORECASE
 )
 _HLSL = frozenset({"directx", "hlsl"})
+_WGSL = frozenset({"wgsl"})
 _CROSSGL = frozenset({"", "cgl", "crossgl"})
 
 
@@ -139,6 +143,21 @@ def place_blend_sources(program, target):
             _place(node, attachment)
         if target in _HLSL:
             _number_render_targets(outputs, sources, target)
+        elif target in _WGSL and any(source for _, _, source in sources):
+            _refuse_other_attachments(outputs, sources, target)
+
+
+def _refuse_other_attachments(outputs, sources, target):
+    """WGSL: a structure with ``@blend_src`` has no other ``@location``."""
+    placed = {id(node) for node, _, _ in sources}
+    second = next(node for node, _, source in sources if source)
+    for other in outputs:
+        if id(other) not in placed and colour_attachment(other) is not None:
+            raise BlendSourceUnsupportedError(
+                second.name,
+                f"WGSL has only without an output for another attachment, as '{other.name}' is",
+                target,
+            )
 
 
 def _number_render_targets(outputs, sources, target):
