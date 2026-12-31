@@ -339,7 +339,27 @@ class _CheckedValues(ShapeWalker):
                 if result
                 else declared_shape(function.return_type)
             )
-            super().run(function, stage)
+            try:
+                super().run(function, stage)
+            except InvalidSwizzleError:
+                # A malformed stage input can make a valid component look
+                # missing. Report the interface error first, for example a
+                # float2 SV_DomainLocation on a triangular patch.
+                if (
+                    self.target == "slang"
+                    and stage is not None
+                    and stage.entry_point is function
+                    and function.parameters
+                ):
+                    from ..codegen.slang_codegen import SlangCodeGen
+
+                    validator = SlangCodeGen()
+                    validator.validate_slang_stage_parameter_semantics(
+                        validator.get_stage_name(stage.stage),
+                        function.parameters,
+                        function=function,
+                    )
+                raise
 
     def _vector(self, value):
         source = self._operand(value)
