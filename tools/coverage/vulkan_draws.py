@@ -616,8 +616,18 @@ def _supported_module(
         if "SPV_EXT_mesh_shader" not in extensions:
             return False
         extensions.remove("SPV_EXT_mesh_shader")
-        if name == "mesh-primitive-id" and language == "hlsl":
-            required.add("Geometry")
+        # Slang declares the Vulkan 1.2 output capabilities. DXC uses
+        # Geometry or MultiViewport for the same per-primitive writes.
+        if language == "hlsl":
+            if name in ("mesh-primitive-id", "mesh-layer"):
+                required.add("Geometry")
+            elif name == "mesh-viewport-index":
+                required.add("MultiViewport")
+        elif language == "slang":
+            if name == "mesh-layer":
+                required.add("ShaderLayer")
+            elif name == "mesh-viewport-index":
+                required.add("ShaderViewportIndex")
         if profile:
             # SPIR-V 1.5 has the Vulkan memory model in core.
             required.add("VulkanMemoryModel")
@@ -829,7 +839,7 @@ def _module(
     retained = True
     try:
         if mesh:
-            symbol = vulkan_mesh.entry(assembly, name, uv_location)
+            symbol = vulkan_mesh.entry(assembly, name, uv_location, language=language)
         elif evaluation:
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
         elif geometry_probe:
@@ -1180,7 +1190,7 @@ def run(items, selection, root: Path):
                 options["geometry"] = module.binary
                 route = topology
             elif mesh:
-                vertex, fragment, route = None, helper, "mesh"
+                vertex, fragment, route = None, helper, mesh_reader.route(name)
                 options["mesh"] = module.binary
             elif capture:
                 vertex, fragment = module.binary, helper
