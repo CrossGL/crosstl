@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 __all__ = [
+    "ASSIGNMENT_OPERATORS",
     "COMPOUND_OPERATORS",
     "OPERATOR_HELPER_PREFIX",
     "OPERATOR_LABELS",
@@ -41,14 +42,17 @@ OPERATOR_LABELS = {
     "^=": "bit_xor_assign",
     "<<=": "shift_left_assign",
     ">>=": "shift_right_assign",
+    "=": "assign",
 }
 COMPOUND_OPERATORS = frozenset(
     operator for operator, label in OPERATOR_LABELS.items() if label.endswith("_assign")
 )
+# The operators that change their left operand: ``=`` too, which only a member can define.
+ASSIGNMENT_OPERATORS = COMPOUND_OPERATORS | {"="}
 # The operators that may take one operand, or none beside the object they are a member of.
 UNARY_OPERATORS = frozenset("+-!~")
 # A pattern for the operator after the word ``operator``.
-OPERATOR_TOKEN = r"(?:<<=|>>=|<<|>>|[=!<>+\-*/%&|^]=|[+\-*/%<>&|^!~](?![&|+\-]))"
+OPERATOR_TOKEN = r"(?:<<=|>>=|<<|>>|[=!<>+\-*/%&|^]=|=|[+\-*/%<>&|^!~](?![&|+\-]))"
 
 
 def operator_label(operator: str, arity: int) -> str | None:

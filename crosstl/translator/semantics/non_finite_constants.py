@@ -20,10 +20,15 @@ from .hub_types import FLOAT32, call_name, type_from_node
 from .rewrite import call as make_call
 from .rewrite import child_slot_list, clone, get_child, iter_subtree_nodes, set_child
 
-__all__ = ["is_non_finite_call", "write_non_finite_constants"]
+__all__ = [
+    "FLOAT_BIT_CASTS",
+    "float_from_bits",
+    "is_non_finite_call",
+    "write_non_finite_constants",
+]
 
 _TARGETS = frozenset({"wgsl", "webgpu"})
-_BIT_CASTS = frozenset({"uintBitsToFloat", "intBitsToFloat", "asfloat"})
+FLOAT_BIT_CASTS = frozenset({"uintBitsToFloat", "intBitsToFloat", "asfloat"})
 _EXPONENT = 0x7F800000
 
 
@@ -50,9 +55,18 @@ _OPERATIONS = {
 }
 
 
+def float_from_bits(bits):
+    """The binary32 value formed at run time from a constant bit pattern."""
+    literal = A.LiteralNode(bits, A.PrimitiveType("uint"))
+    return make_call("uintBitsToFloat", [literal])
+
+
 def _constant_bits(node):
     """The bits that ``node``, a bit cast of a literal to ``float``, gives the value, else ``None``."""
-    if not isinstance(node, A.FunctionCallNode) or call_name(node) not in _BIT_CASTS:
+    if (
+        not isinstance(node, A.FunctionCallNode)
+        or call_name(node) not in FLOAT_BIT_CASTS
+    ):
         return None
     argument, *more = node.arguments or [None]
     if more or not isinstance(argument, A.LiteralNode):
@@ -165,8 +179,7 @@ class _Writer(ConstantWalker):
         if number is None or math.isfinite(number):
             return None
         bits = struct.unpack("<I", struct.pack("<f", number))[0]
-        literal = A.LiteralNode(bits, A.PrimitiveType("uint"))
-        return make_call("uintBitsToFloat", [literal])
+        return float_from_bits(bits)
 
     def visit(self, node):
         for field, key in child_slot_list(node):

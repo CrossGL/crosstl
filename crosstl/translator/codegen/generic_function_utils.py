@@ -284,12 +284,6 @@ def prepare_generic_function_specializations(
     """
     generator.generic_collection_global_types = dict(global_types or {})
     generator.generic_program_block_names = collect_program_block_names(ast)
-    if declared_types is not None:
-        generator.declared_type_names = frozenset(declared_types)
-    elif ast is not None:
-        generator.declared_type_names = declared_type_names(ast)
-    elif getattr(generator, "declared_type_names", None) is None:
-        generator.declared_type_names = frozenset()
     definitions = {}
     definition_ordinals = {}
     for func in without_forward_generic_prototypes(
@@ -304,6 +298,16 @@ def prepare_generic_function_specializations(
             continue
         definition_ordinals[id(func)] = len(definitions.setdefault(func_name, []))
         definitions[func_name].append(func)
+    if declared_types is not None:
+        generator.declared_type_names = frozenset(declared_types)
+    elif ast is not None:
+        # Only explicit arguments to a generic definition need the types declared anywhere in the tree.
+        # A reused generator must also forget the declarations of an earlier program.
+        generator.declared_type_names = (
+            declared_type_names(ast) if definitions else frozenset()
+        )
+    elif getattr(generator, "declared_type_names", None) is None:
+        generator.declared_type_names = frozenset()
     generator.generic_function_definitions = definitions
     generator.generic_function_definition_ordinals = definition_ordinals
     generator.explicit_generic_specializations = explicit_specialization_index(
@@ -431,6 +435,16 @@ def reject_unsupported_generic_functions(
             f"{target_name} codegen does not support generic functions{suffix}; "
             f"specialize the function before {target_name} generation"
         )
+
+
+def generic_call_roots(generator, ast):
+    """The functions to check for unresolved calls, including the bodies created by specialization."""
+    if not getattr(generator, "generic_function_definitions", None):
+        return ()
+    return (
+        *iter_function_nodes(ast),
+        *(generator.generic_function_specializations or {}).values(),
+    )
 
 
 def collect_unresolved_generic_function_call_names(generator, functions):

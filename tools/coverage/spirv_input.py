@@ -207,7 +207,17 @@ def build(feature: Feature, *, uniforms: bool = False) -> probes.Probe:
             assembly = _EXTENDED.sub(
                 lambda m: m[1] + (instruction if m[2] == stand_in else m[2]), assembly
             )
-    return probes.Probe("spirv", assembly, probe.entry, ".spvasm")
+    return probes.Probe(
+        "spirv",
+        assembly,
+        probe.entry,
+        ".spvasm",
+        glsl_source=(
+            probe.source
+            if feature.stage == "compute" and not instruction and not uniforms
+            else ""
+        ),
+    )
 
 
 def dropped(feature: Feature, assembly: str) -> str:

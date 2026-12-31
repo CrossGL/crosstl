@@ -117,7 +117,6 @@ class MetalFunctionPartsMixin:
         self.current_structured_buffer_counter_parameters = {}
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_reasons = {}

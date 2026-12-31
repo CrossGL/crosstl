@@ -551,13 +551,14 @@ class HLSLValueShapeMixin:
             accesses = [f"{obj}[{col}][{row}]" for row, col in elements]
         if len(accesses) == 1:
             return accesses[0]
+        # Operators and functions such as ``transpose`` have no raw type, but they keep the elements' type.
+        shape = self.matrix_expression_shape(expr.object)
         matrix_type = self.canonical_composite_type(
             str(self.expression_value_raw_type(expr.object) or "")
         )
         scalar = re.match(r"[a-z_0-9]*?(?=\d+x\d+$)", matrix_type)
-        vector_type = self.map_type(
-            f"{scalar.group(0) if scalar else 'float'}{len(accesses)}"
-        )
+        scalar = shape[0] if shape else scalar.group(0) if scalar else "float"
+        vector_type = self.map_type(f"{scalar}{len(accesses)}")
         return f"{vector_type}({', '.join(accesses)})"
 
     def generate_vector_matrix_swizzle(self, expr, elements, is_main=False):

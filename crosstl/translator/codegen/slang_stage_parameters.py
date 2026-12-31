@@ -11,6 +11,7 @@ from ..ast import (
 from ..refusals import SlangRefusal
 from .array_utils import split_array_type_suffix
 from .ast_walk import walk_ast_values
+from .signed_input_reads import SIGNED_INPUTS, signed_input_read
 from .slang_subgroup_builtins import (
     SLANG_SUBGROUP_WORKGROUP_BUILTINS,
     slang_subgroup_builtin_candidates,
@@ -507,6 +508,30 @@ class SlangStageParametersMixin:
             if existing_param_name and existing_param_name != node.name:
                 aliases[node.name] = existing_param_name
         return aliases
+
+    def read_slang_signed_inputs(self, body_statements, shader_type, stage_role=None):
+        """Read the inputs that GLSL types ``int`` and Slang's parameters deliver as ``uint`` as ``int``."""
+        candidates = self.slang_implicit_stage_parameter_candidates(
+            shader_type, stage_role=stage_role
+        )
+        names = {
+            name
+            for name in SIGNED_INPUTS & set(candidates)
+            if candidates[name][0] == "uint"
+        }
+        if not names:
+            return
+        nodes = list(self.walk_ast(body_statements))
+        names -= {node.name for node in nodes if isinstance(node, VariableNode)}
+        for name in {node.name for node in nodes if isinstance(node, IdentifierNode)}:
+            if name not in names:
+                continue
+            parameter = self.identifier_aliases.get(name) or name
+            if self.convert_type(self.local_variable_types.get(parameter)) != "uint":
+                continue
+            self.identifier_aliases[name] = signed_input_read(parameter)
+            if name == parameter:
+                self.register_variable_type(name, "int")
 
     def slang_compute_global_invocation_id_parameter_bridge(
         self, parameter, param_type, semantic, emitted_param_names, param_list

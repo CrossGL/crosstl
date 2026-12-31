@@ -318,6 +318,12 @@ class MetalExpressionMixin:
         if getattr(expr, "is_braced_constructor", False) and expr.args:
             initializer = expr.args[0]
             if isinstance(initializer, InitializerListNode):
+                if not initializer.elements and (
+                    self.metal_constructor_result_type(expr.name)
+                    in self.struct_member_types
+                ):
+                    # `T{}` as an argument has the type that chooses among the overloads.
+                    return f"{self.map_type(expr.name)}()"
                 return self.generate_initializer_list(initializer, is_main, expr.name)
         sizeof_value = self.render_metal_sizeof_expression(expr)
         if sizeof_value is not None:

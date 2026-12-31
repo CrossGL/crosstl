@@ -214,6 +214,9 @@ class MetalStructDeclarationMixin:
             suffix = candidate[-1] + suffix
             candidate = candidate[:-1].strip()
 
+        nested = self.nested_struct_named(candidate, struct_node)
+        if nested is not None:
+            return nested + suffix
         alias_names = {
             getattr(alias, "name", None)
             for alias in getattr(struct_node, "type_aliases", None) or []
@@ -672,6 +675,19 @@ class MetalStructDeclarationMixin:
             if isinstance(struct_node, StructNode):
                 append_struct(struct_node)
         return usable_structs(flattened)
+
+    def nested_struct_named(self, name, struct_node):
+        """The qualified name of the structure that ``name`` denotes inside of ``struct_node``, if a structure holds it.
+
+        ``struct O { struct In { int k; }; In parts[3]; };`` declares its member with the type ``O::In``.
+        """
+        scope = str(getattr(struct_node, "name", None) or "")
+        while scope:
+            nested = self.nested_struct_types_by_owner.get(scope, {}).get(name)
+            if nested is not None:
+                return nested
+            scope = scope.rpartition("::")[0]
+        return None
 
     def current_nested_struct_owner(self):
         context = self.current_type_resolution_context

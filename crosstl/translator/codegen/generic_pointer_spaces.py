@@ -1092,11 +1092,17 @@ def program_function_nodes(ast):
         if isinstance(stages, A.StageMap)
         else list(stages.values()) if isinstance(stages, dict) else list(stages)
     )
+    # Only an entry already listed elsewhere is omitted. Keep every local
+    # declaration in source order, even if a stage shares one with the module.
+    seen = set(map(id, functions)) if stage_list else set()
     for stage in stage_list:
-        functions.extend(getattr(stage, "local_functions", None) or [])
+        for local in getattr(stage, "local_functions", None) or []:
+            functions.append(local)
+            seen.add(id(local))
         entry = getattr(stage, "entry_point", None)
-        if entry is not None and not any(entry is f for f in functions):
+        if entry is not None and id(entry) not in seen:
             functions.append(entry)
+            seen.add(id(entry))
     return [f for f in functions if isinstance(f, A.FunctionNode)]
 
 

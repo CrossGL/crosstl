@@ -1,4 +1,4 @@
-"""Call lowering in the Metal generator: mesh output accumulators and writes, mesh dispatch, structured buffer calls and parameters, value array returns, visible and intersection function table types, resource dimension descriptors and parameter resource bindings."""
+"""Call lowering in the Metal generator: mesh output writes, mesh dispatch, structured buffer calls and parameters, value array returns, visible and intersection function table types, resource dimension descriptors and parameter resource bindings."""
 
 import re
 
@@ -6,7 +6,6 @@ from ...backend.common_ast import ReturnNode as BackendReturnNode
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
-    AssignmentNode,
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
@@ -43,72 +42,6 @@ from .metal_threadgroup_parameters import metal_threadgroup_parameter_attribute
 
 class MetalCallLoweringMixin:
     """Call lowering members of ``MetalCodeGen``."""
-
-    def collect_metal_mesh_output_accumulators(self, func, reserved_parameter_names):
-        if not self.current_metal_mesh_output_config:
-            return {}
-
-        accumulators = {}
-        reserved_names = set(reserved_parameter_names or ())
-        reserved_names.add(self.current_metal_mesh_output_parameter)
-        reserved_names.update(self.metal_function_local_variable_names(func))
-
-        for node in self.metal_render_walks.body_nodes_of_type(func, AssignmentNode):
-            target = getattr(node, "target", getattr(node, "left", None))
-            target_info = self.metal_mesh_output_assignment_target(target)
-            if target_info is None or target_info["member"] is None:
-                continue
-            if target_info["role"] not in {"vertices", "primitives"}:
-                continue
-
-            element_type = target_info["output"]["element_type"]
-            member_types = self.struct_member_types.get(element_type, {})
-            operator = getattr(node, "operator", "=")
-            if operator == "=" and list(member_types) == [target_info["member"]]:
-                continue
-
-            key = self.metal_mesh_output_accumulator_key(target_info)
-            if key in accumulators:
-                continue
-
-            temp_base = (
-                f"_crossglMesh{target_info['role'].title()}"
-                f"_{target_info['name']}"
-                f"_{self.metal_identifier_suffix(key[2])}"
-            )
-            temp_name = self.unique_metal_generated_name(temp_base, reserved_names)
-            reserved_names.add(temp_name)
-            accumulators[key] = {
-                "name": temp_name,
-                "type": element_type,
-            }
-        return accumulators
-
-    def generate_metal_mesh_output_accumulator_declarations(self):
-        lines = []
-        for accumulator in self.current_metal_mesh_output_accumulators.values():
-            lines.append(f"    {accumulator['type']} {accumulator['name']} = {{}};\n")
-        return "".join(lines)
-
-    def metal_mesh_output_accumulator(self, target_info):
-        return self.current_metal_mesh_output_accumulators.get(
-            self.metal_mesh_output_accumulator_key(target_info)
-        )
-
-    def metal_mesh_output_accumulator_key(self, target_info):
-        index_expr = target_info.get("index")
-        index_text = self.safe_expression_to_string(index_expr) if index_expr else "0"
-        return (target_info["role"], target_info["name"], index_text)
-
-    def metal_identifier_suffix(self, value):
-        suffix = "".join(
-            ch if (ch.isalnum() or ch == "_") else "_" for ch in str(value)
-        ).strip("_")
-        if not suffix:
-            suffix = "value"
-        if suffix[0].isdigit():
-            suffix = f"i_{suffix}"
-        return suffix
 
     def metal_mesh_output_assignment_target(self, target):
         mesh_output = self.current_metal_mesh_output_config

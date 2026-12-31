@@ -42,6 +42,7 @@ from ..ast import (
     WaveOpNode,
     WhileNode,
 )
+from ..entry_names import output_entry_name
 from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
@@ -802,7 +803,6 @@ class MetalCodeGen(
         self.current_metal_mesh_grid_properties_parameter = None
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_reasons = {}
@@ -1843,13 +1843,6 @@ class MetalCodeGen(
             }
             or ray_shader_plan(func) is not None,
         )
-        if shader_type == "mesh" and self.current_metal_mesh_output_config is not None:
-            self.current_metal_mesh_output_accumulators = (
-                self.collect_metal_mesh_output_accumulators(
-                    func, reserved_parameter_names
-                )
-            )
-            code += self.generate_metal_mesh_output_accumulator_declarations()
         for diagnostic in unsupported_metal_ray_function_table_parameter_diagnostics:
             code += f"    {diagnostic}\n"
         for declaration in self.metal_entry_buffer_array_declarations:
@@ -2650,15 +2643,11 @@ class MetalCodeGen(
             return self.expression_result_type(comma_result_operand(expr))
         if isinstance(expr, (IdentifierNode, VariableNode, BackendVariableNode)):
             name = getattr(expr, "name", None)
-            builtin_type = self.metal_graphics_builtin_result_type(name)
-            if builtin_type is not None:
-                return builtin_type
-            builtin_type = self.metal_compute_builtin_result_type(name)
-            if builtin_type is not None:
-                return builtin_type
             constant = standard_constant_type(name)
             return (
-                self.local_variable_types.get(name)
+                self.metal_graphics_builtin_result_type(name)
+                or self.metal_compute_builtin_result_type(name)
+                or self.local_variable_types.get(name)
                 or self.metal_program_scope_value_global_types.get(name)
                 or self.metal_global_resource_value_type(name)
                 or getattr(self, "metal_cbuffer_member_types", {}).get(name)
@@ -3465,7 +3454,7 @@ class MetalCodeGen(
         return None
 
     def stage_entry_base_name(self, stage_name, func):
-        func_name = getattr(func, "name", None) or "main"
+        func_name = output_entry_name(func) or "main"
         # Metal rejects an entry function called `main`, so it is renamed like
         # an entry without the attribute.
         if func_name != "main" and self.function_has_explicit_stage_entry_attribute(

@@ -380,8 +380,7 @@ def test_glsl_view_index_reads_become_stage_parameters(tmp_path):
     metal = _translate(tmp_path, VIEW_INDEX_GLSL, ".vert", "metal")
     hlsl = _translate(tmp_path, VIEW_INDEX_GLSL, ".vert", "directx")
 
-    # GLSL's view index is an int; Metal's amplification_id is a uint.
     assert re.search(r"uint _crossglViewIndex \[\[amplification_id\]\]", metal)
-    assert "views[int(_crossglViewIndex)]" in metal
+    assert "views[_crossglViewIndex]" in metal
     assert re.search(r"uint gl_ViewIndex : SV_ViewID", hlsl)
     _validate_metal(tmp_path, metal)
