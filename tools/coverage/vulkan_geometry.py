@@ -4,7 +4,9 @@ import re
 
 from . import vulkan_vertices as vertices
 
+INSTANCED = "geometry-invocations"
 TOPOLOGIES = {
+    INSTANCED: "invocations",
     "geometry": "points",
     "geometry-input-lines": "lines",
     "geometry-input-triangles": "triangles",
@@ -13,6 +15,7 @@ TOPOLOGIES = {
 }
 
 _MODES = {
+    "invocations": ("InputPoints", 1),
     "points": ("InputPoints", 1),
     "lines": ("InputLines", 2),
     "triangles": ("Triangles", 3),
@@ -132,6 +135,26 @@ def interface_pointers(text, definitions, decorations, interface, language):
         yield key, storage, args[1]
 
 
+def _check_instanced_access(definitions):
+    # Both invocations share one input point. Using InvocationId as an
+    # array index would read out of bounds in the second invocation.
+    for op, args in definitions.values():
+        if op in ("OpAccessChain", "OpInBoundsAccessChain"):
+            # DXC may wrap the input vector in a one-field record.
+            if len(args) in (3, 4) and all(
+                vertices._output_index(index, definitions) == "0" for index in args[2:]
+            ):
+                continue
+            raise vertices.IndirectOutput("Expected only the first geometry input")
+        if op in (
+            "OpPtrAccessChain",
+            "OpInBoundsPtrAccessChain",
+            "OpVectorExtractDynamic",
+            "OpVectorInsertDynamic",
+        ):
+            raise vertices.IndirectOutput("Indirect geometry input")
+
+
 def entry(text: str, name: str, language: str) -> str:
     """Check a validated geometry module before using the fixed inputs and point reader."""
     from tests.conformance.interface import InterfaceChanged
@@ -141,23 +164,35 @@ def entry(text: str, name: str, language: str) -> str:
         raise InterfaceChanged("Expected one geometry shader")
     _, entry_id, symbol, slots = entries[0]
     mode, count = _MODES[TOPOLOGIES[name]]
-    required = [mode, "OutputPoints", "OutputVertices 1", "Invocations 1"]
+    invocations = 2 if name == INSTANCED else 1
+    required = [mode, "OutputPoints", "OutputVertices 1", f"Invocations {invocations}"]
     modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\w+ (.+)$", text, re.M)
     if sorted(modes) != sorted(required):
         raise InterfaceChanged(f"Expected geometry modes {required}")
     decorations, members, definitions = vertices._annotations(text)
     interface = set(slots.split())
+    expected = {"Input", "Output"}
+    if name == INSTANCED:
+        expected.add("InvocationId")
+        _check_instanced_access(definitions)
     variables = {}
     for key, storage, target in interface_pointers(
         text, definitions, decorations, interface, language
     ):
+        if storage == "Input" and decorations.get(key) == ["BuiltIn", "InvocationId"]:
+            if definitions[target] not in vertices._INT:
+                raise InterfaceChanged("Expected a 32-bit geometry invocation ID")
+            del decorations[key]
+            storage = "InvocationId"
         if key not in interface or storage in variables:
             raise InterfaceChanged(
                 "Expected descriptor-free geometry inputs and outputs"
             )
         variables[storage] = (key, target)
-    if set(variables) != {"Input", "Output"} or len(interface) != 2:
-        raise InterfaceChanged("Expected one geometry input and one position output")
+    if set(variables) != expected or len(interface) != len(expected):
+        raise InterfaceChanged(
+            "Expected the declared geometry inputs and one position output"
+        )
     source, array = variables["Input"]
     op, fields = definitions[array]
     if (

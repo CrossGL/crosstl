@@ -1,4 +1,4 @@
-"""Only single-invocation, point-emitting geometry shaders can use the fixed readback."""
+"""Only geometry shaders that emit one point per invocation can use the fixed readback."""
 
 import os
 from dataclasses import replace
@@ -34,13 +34,14 @@ def test_only_single_point_geometry_templates_are_selected(language, name):
     assert feature.target == (rustgpu.GEOMETRY_CORE if language == "rust" else "")
     assert vulkan_geometry.TOPOLOGIES[name] in fixture.TOPOLOGIES
     if language == "rust":
-        assert "invocations = 1" in probes.build(feature, "rust").source
+        count = 2 if name == vulkan_geometry.INSTANCED else 1
+        assert f"invocations = {count}" in probes.build(feature, "rust").source
     for change in (
         dict(stage="fragment"),
         dict(category="compute"),
         dict(target="vulkan"),
         dict(language="wgsl"),
-        dict(name="geometry-invocations"),
+        dict(name="geometry-output-line-strip"),
         dict(name="geometry-output-triangle-strip"),
         dict(name="geometry-streams"),
     ):
@@ -115,6 +116,65 @@ def test_require_the_right_layout_and_one_position_before_emission(before, after
         vulkan_geometry.entry(_MODULE.replace(before, after), _NAME, "glsl")
 
 
+_INSTANCED = (
+    _MODULE.replace('"draw" %2 %3', '"draw" %2 %3 %id')
+    .replace("Invocations 1", "Invocations 2")
+    .replace("InputLinesAdjacency", "InputPoints")
+    .replace("OpConstant %6 4", "OpConstant %6 1")
+    .replace("OpDecorate %2", "OpDecorate %id BuiltIn InvocationId\nOpDecorate %2")
+    .replace(
+        "%2 = OpVariable",
+        "%idptr = OpTypePointer Input %6\n%id = OpVariable %idptr Input\n"
+        "%element = OpTypePointer Input %5\n%zero = OpConstant %6 0\n%2 = OpVariable",
+    )
+    .replace(
+        "OpStore %3 %13",
+        "%i = OpLoad %6 %id\n%ptr = OpAccessChain %element %2 %zero\n"
+        "%position = OpLoad %5 %ptr\nOpStore %3 %position",
+    )
+)
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("Invocations 2", "Invocations 1"),
+        ("Invocations 2", "Invocations 3"),
+        ("Invocations 2", "Invocations 4"),
+        ("BuiltIn InvocationId", "BuiltIn PrimitiveId"),
+        ("OpTypePointer Input %6", "OpTypePointer Input %4"),
+        ("OpDecorate %id BuiltIn InvocationId", ""),
+        ("OutputVertices 1", "OutputVertices 2"),
+        ("OpEmitVertex", ""),
+    ],
+)
+def test_invocation_count_and_id_must_match_the_blended_reader(before, after):
+    name = vulkan_geometry.INSTANCED
+    assert vulkan_geometry.entry(_INSTANCED, name, "glsl") == "draw"
+    assert before in _INSTANCED
+    with pytest.raises(InterfaceChanged):
+        vulkan_geometry.entry(_INSTANCED.replace(before, after), name, "glsl")
+
+
+def test_wrapped_geometry_point_accepts_first_record_and_first_member():
+    # DXC represents point GeometryInput[1] as a local array of records.
+    vulkan_geometry._check_instanced_access(
+        {
+            "%zero": ("OpConstant", ["%uint", "0"]),
+            "%ptr": ("OpAccessChain", ["%vector", "%points", "%zero", "%zero"]),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "index", ["%i", "%7", "%zero %7", "%i %zero", "%zero %i", "%zero %zero %zero"]
+)
+def test_both_geometry_invocations_read_the_one_input_point(index):
+    source = _INSTANCED.replace("%2 %zero", "%2 " + index)
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_geometry.entry(source, vulkan_geometry.INSTANCED, "glsl")
+
+
 def test_only_an_unused_spirv_declaration_can_keep_an_extra_point_size():
     unused = _MODULE.replace(
         "%1 = OpFunction",
@@ -179,6 +239,7 @@ def test_single_array_semantics_cannot_move_and_be_renumbered(
     "name,before,after",
     [
         ("geometry", "* 2.0", "* 3.0"),
+        ("geometry-invocations", "gl_InvocationID + 1", "2 - gl_InvocationID"),
         ("geometry-input-lines", "[1]", "[0]"),
         ("geometry-input-triangles", "[2]", "[1]"),
         ("geometry-input-lines-adjacency", "[3]", "[0]"),

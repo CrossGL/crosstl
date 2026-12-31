@@ -94,6 +94,7 @@ GEOMETRY_CORE = "vulkan1.1-geometry"
 GEOMETRY_PROFILES = dict.fromkeys(
     (
         "geometry",
+        "geometry-invocations",
         "geometry-input-lines",
         "geometry-input-triangles",
         "geometry-input-lines-adjacency",
