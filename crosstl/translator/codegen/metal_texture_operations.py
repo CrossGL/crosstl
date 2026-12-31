@@ -949,6 +949,13 @@ class MetalTextureOperationMixin:
     def attempt_texture_call_value(self, func_name, args):
         if not func_name:
             return None
+        # Real intrinsics must reach the validators even with no operand or a
+        # mistyped one. User functions can also take a texture as their first
+        # argument. Ordinary calls need neither path.
+        if func_name not in self.texture_resource_operation_names() and (
+            not args or self.texture_argument_resource_type(args[0]) is None
+        ):
+            return None
         args = self.metal_wide_texture_arguments(func_name, args)
         texel_buffer_call = self.metal_texel_buffers.generate_call(func_name, args)
         if texel_buffer_call is not None:
