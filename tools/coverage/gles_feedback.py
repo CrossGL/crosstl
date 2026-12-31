@@ -140,7 +140,15 @@ def _expected(name, driver=None):
 
 
 def _read(
-    driver, shader, name, count, *, positions=None, instances=_INSTANCES, patch=None
+    driver,
+    shader,
+    name,
+    count,
+    *,
+    positions=None,
+    instances=_INSTANCES,
+    patch=None,
+    clockwise=False,
 ):
     gl = driver._gl
     geometry = shader if name in gles_geometry.PROBES else None
@@ -194,7 +202,13 @@ void main() {{ color = vec4(1.0); }}
         if gl("glGetAttribLocation", _I, _U, ctypes.c_char_p)(program, attribute) != 0:
             raise RuntimeError("expected position at attribute 0")
         if tessellation:
-            layout = "tessellation-evaluation" if name in gles_control.PROBES else name
+            layout = name
+            if name in gles_control.PROBES:
+                layout = (
+                    "tessellation-winding-cw"
+                    if clockwise
+                    else "tessellation-evaluation"
+                )
             mode, capture = gles_tessellation.modes(
                 driver, stack, program, layout, input_width=width or len(positions)
             )

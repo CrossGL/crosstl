@@ -641,7 +641,11 @@ def languages(result: Result) -> tuple[str, str]:
 
 def _compiler_languages(result: Result) -> tuple[str, ...]:
     """Include the intermediate compiler in reported versions and kept verdicts."""
-    if slang_dst.accepts(result):
+    if slang_dst.accepts(result) or (
+        result.into == "gles"
+        and vulkan_draws.slang_patch(result.feature.language, result.feature.name)
+        and gles_vulkan_pairs.accepts(result)
+    ):
         return "slang", "hlsl", result.into
     if (
         result.feature.language == "spirv"

@@ -65,7 +65,22 @@ def test_require_two_matching_control_interfaces(name):
     category = control.PROBES[name]
     for other in ("wgsl", "metal", "gles", "webgl", "hlsl", "slang", "rust"):
         assert not host.runtime("gles", other, name, category)
-        assert not host.runtime(other, "gles", name, category)
+        if other in ("hlsl", "slang") and name in _NAMES:
+            row = _pair(name, other, "gles")
+            assert execution.executable(row) and not vulkan_draws.accepts(row)
+            assert host.accepts(row, construct_feature("gles", name))
+            assert not host.accepts(replace(row, reference="glsl"))
+            profile = "hlsl" if other == "slang" and name == control.EXTRA else ""
+            assert row.feature.target == profile
+            wrong = replace(row.feature, target="" if profile else "hlsl")
+            assert not host.accepts(replace(row, feature=wrong))
+            runtime = f"{_VK}-to-{_ES}"
+            assert host.runtime(other, "gles", name, category) == runtime
+            tools = execution.comparison_tools([replace(row, runtime=runtime)])
+            assert ("slangc" in tools) == (other == "slang")
+            assert ("dxc" in tools) == (other == "hlsl" or bool(profile))
+        else:
+            assert not host.runtime(other, "gles", name, category)
     assert not host.runtime("gles", "glsl", "tessellation-patch-vertices", "stage")
 
 
@@ -117,14 +132,18 @@ def test_reject_partial_input_patches_and_unverified_coordinates(monkeypatch):
             )
 
     def bad_coordinates(driver, shader, name, count, *, positions, patch):
-        assert name == "tessellation-evaluation"
+        assert name == observer
         assert len(positions) == 12 and patch[1] == 3
         # A failed calibration must stop before reading any control shader.
         return bytes(4 * count)
 
     monkeypatch.setattr(gles_feedback, "_read", bad_coordinates)
-    with pytest.raises(RuntimeError, match="unverified ES patch"):
-        control.read(Driver(), "probe", control.STAGE)
+    for clockwise, observer in (
+        (False, "tessellation-evaluation"),
+        (True, "tessellation-winding-cw"),
+    ):
+        with pytest.raises(RuntimeError, match="unverified ES patch"):
+            control.read(Driver(), "probe", control.STAGE, clockwise=clockwise)
 
 
 @pytest.mark.parametrize(
@@ -133,18 +152,31 @@ def test_reject_partial_input_patches_and_unverified_coordinates(monkeypatch):
 )
 @pytest.mark.parametrize("source,target", [("gles", "glsl"), ("glsl", "gles")])
 def test_every_bounded_output_and_guard_word(name, width, source, target):
+    _check_words(name, width, source, target, clockwise=False)
+
+
+@pytest.mark.parametrize("source", ["hlsl", "slang"])
+@pytest.mark.parametrize("name", _NAMES)
+def test_every_clockwise_control_and_patch_word(name, source):
+    _check_words(name, 3, source, "gles", clockwise=True)
+
+
+def _check_words(name, width, source, target, *, clockwise):
     row = _pair(name, source, target)
     es, vk = [], []
     extra = name == _NAMES[1]
     scale = width if name == control.VERTICES else 2
     for start in range(1, 4 * width + 1, width):
         a, b, c = ((i, i * i, 13 - 2 * i, 1 + i**3) for i in range(start, start + 3))
-        for point in b, c, a:
+        # The two devices start on the same corner and traverse in opposite
+        # orders. Neither the translated text nor the other driver is an oracle.
+        for point in ((b, a, c) if clockwise else (b, c, a)):
             es.extend(scale * v for v in point)
             es.extend((1,) * 4)
             if extra:
                 es.extend(a)
-        vk.extend(scale * v for point in (b, a, c) for v in point)
+        for point in ((b, c, a) if clockwise else (b, a, c)):
+            vk.extend(scale * v for v in point)
         vk.extend((-11, -12, -13, -14))
     es.extend([-99] * (40 if extra else 28))
     records = [
@@ -237,7 +269,7 @@ def test_missing_or_bad_native_width_prevents_execution_credit(monkeypatch, tmp_
         assert f"Input patch width {missing}" in result.unrun
 
 
-def _control_rows(names):
+def _control_rows(names, routes=(("gles", "glsl"), ("glsl", "gles"))):
     from tests.coverage.test_linking import _context
 
     device = runtimes.provision(runtimes.RUNTIMES[_VK])
@@ -248,7 +280,7 @@ def _control_rows(names):
     jobs = [
         (construct_feature(a, name), PAIR, b, construct_feature(b, name))
         for name in names
-        for a, b in (("gles", "glsl"), ("glsl", "gles"))
+        for a, b in routes
     ]
     return runner.run(jobs, workers=1)
 
@@ -347,3 +379,97 @@ def test_fixed_input_count_breaks_exactly_one_of_two_launches():
             assert result.runtime == runtime and result.outcome == "wrong"
             text = result.detail
         assert reason in text and "36 output words differ. The first, word 0," in text
+
+
+@pytest.mark.parametrize("language", ("hlsl", "slang"))
+def test_only_initialized_hull_helpers_can_run(language):
+    feature = construct_feature(language, control.EXTRA)
+    probe = probes.build(feature, language)
+    source = runner.translate(
+        probe.source,
+        probe.suffix,
+        runner.OUTPUT_BACKENDS["gles"],
+        runner.INPUT_BACKENDS[language],
+        **runner.probe_options(feature),
+    )
+    assert control.shape(source, feature.name, hull=True)
+    assert not control.shape(source, feature.name)
+    assert not control.shape(source, control.VERTICES, hull=True)
+    for old, new in (
+        ("barrier();", ""),
+        ("barrier();", "if (gl_InvocationID == 0) barrier();"),
+        ("uint(gl_InvocationID)", "uint(3)"),
+        ("tc_in_position[id]", "tc_in_position[id + 1u]"),
+        ("tc_in_position[id]", "tc_out_position[id]"),
+        ("tc_in_position[id]", "unknown(tc_in_position[id])"),
+        ("tc_in_position[0]", "tc_in_position[id]"),
+        ("tc_in_position[0]", "tc_in_position[3]"),
+        ("output_.inside = 1.0;", ""),
+        ("output_.edges[1] = 1.0;", "output_.edges[0] = 1.0;"),
+        ("output_.extra =", "barrier(); output_.extra ="),
+        ("output_.extra =", "// skip\\\noutput_.extra ="),
+        ("gl_InvocationID == 0", "gl_InvocationID != 0"),
+        ("hs_patch.edges[2]", "hs_patch.edges[3]"),
+        ("1.0;", "0.0;"),
+    ):
+        assert source.count(old)
+        assert not control.shape(source.replace(old, new), feature.name, hull=True), new
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires ES and Vulkan"
+)
+def test_compare_clockwise_hulls_with_the_original_compilers(monkeypatch):
+    if not all(lowering.can_lower(language) for language in ("hlsl", "slang")):
+        pytest.skip("requires the HLSL and Slang compilers")
+    rows = _control_rows(_NAMES, (("hlsl", "gles"), ("slang", "gles")))
+    assert len(rows) == 4
+    cases = []
+    for row in rows:
+        assert row.outcome == "supported" and execution.executable(row)
+        source, es = row.sources
+        original = probes.build(row.feature, row.feature.language)
+        assert source == original.source
+        cases.append((row, "clean", ""))
+        extra = row.feature.name == control.EXTRA
+        if extra:
+            damaged = es.replace("tc_in_position[0]", "tc_in_position[1]")
+            word = "48 output words differ. The first, word 8,"
+        else:
+            damaged = es.replace(" * 2.0", " * vec4(2, -2, 2, 2)")
+            word = "12 output words differ. The first, word 1,"
+        incorrect = source.replace("edges[1] = 1.0;", "edges[1] = 0.5;")
+        assert es != damaged and source != incorrect
+        cases.append((replace(row, sources=(source, damaged)), "target", word))
+        cases.append(
+            (
+                replace(row, sources=(incorrect, es)),
+                "native",
+                "48 output words differ. The first, word 0,",
+            )
+        )
+    selection = f"{_VK}-to-{_ES}"
+    observed, devices = execution.run(
+        [row for row, _, _ in cases], selection, workers=1
+    )
+    assert set(devices) == {_ES, _VK}
+    for result, (_, kind, words) in zip(observed, cases, strict=True):
+        if kind == "native":
+            assert not result.runtime and "native probe diverged" in result.unrun
+            assert words in result.unrun
+        elif kind == "target":
+            assert result.runtime == selection and result.outcome == "wrong"
+            assert words in result.detail
+        else:
+            assert result.runtime == selection and result.outcome == "supported"
+    # Having already compiled both original shaders does not authorize
+    # substituting the direct Slang SPIR-V route for a missing DXC proof.
+    (patch,) = (row for row in rows if row.feature.target == "hlsl")
+
+    def unavailable(source, *, stage):
+        assert stage == control.STAGE and source == patch.sources[0]
+        return "", "missing checked HLSL output"
+
+    monkeypatch.setattr(validators, "checked_slang_hlsl", unavailable)
+    (missing,), _ = execution.run([patch], selection, workers=1)
+    assert not missing.runtime and "missing checked HLSL output" in missing.unrun
