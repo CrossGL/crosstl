@@ -31,6 +31,7 @@ VERTEX_CLIP = "vulkan1.1-vertex-clip"
 VERTEX_CULL = "vulkan1.1-vertex-cull"
 VERTEX_PROFILES = {
     "vertex": VERTEX_CORE,
+    "invariant-position": VERTEX_CORE,
     "point-size": VERTEX_CORE,
     "clip-distance": VERTEX_CLIP,
     "cull-distance": VERTEX_CULL,

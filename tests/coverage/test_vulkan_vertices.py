@@ -36,6 +36,7 @@ def _row(language="glsl", name="vertex"):
         for name in sorted(vulkan_vertices.PROBES)
         for lang in sorted(vulkan_draws.LANGUAGES)
         if not (name in vulkan_vertices.PARAMETERS and lang == "wgsl")
+        and not (name == "invariant-position" and lang in ("hlsl", "slang"))
         and not (name == "draw-index" and lang == "hlsl")
         and not (name == "point-size" and lang in ("wgsl", "hlsl"))
         and not (name == "cull-distance" and lang == "wgsl")
@@ -50,7 +51,11 @@ def test_only_the_declared_vertex_interface_is_eligible(name, language):
         dict(stage="fragment"),
         dict(target="vulkan"),
         dict(language="metal"),
-        dict(name="invariant-position"),
+        (
+            dict(group="BuiltIn.Position")
+            if name == "invariant-position"
+            else dict(name="invariant-position")
+        ),
     ):
         assert not execution.executable(
             replace(row, feature=replace(row.feature, **change))
@@ -346,6 +351,7 @@ def test_capture_readback_includes_unwritten_pixels(tmp_path):
     "name, before, after, missing, count, first",
     [
         ("vertex", "position * 2.0", "position * 3.0", "position * 2.0", 16, 16),
+        ("invariant-position", "position * 2.0", "position * 3.0", "", 16, 16),
         (
             "base-vertex",
             "gl_BaseVertex",
@@ -392,6 +398,9 @@ def test_capture_observes_all_clip_components_and_the_exact_index(
         if name == "vertex":
             assert "location = 0" in source
             return source.replace("location = 0", "location = 1")
+        if name == "invariant-position":
+            assert "invariant gl_Position;" in source
+            return source.replace("invariant gl_Position;", "")
         return source.replace(before, missing)
 
     # GLSL 4.40 emits the ARB spelling. Mutate the entire name so the
@@ -510,7 +519,13 @@ def test_directx_semantics_depend_on_the_source_layout(
 
 @pytest.mark.parametrize(
     ("language", "name"),
-    [("hlsl", "point-size"), ("wgsl", "point-size"), ("wgsl", "cull-distance")],
+    [
+        ("hlsl", "point-size"),
+        ("wgsl", "point-size"),
+        ("wgsl", "cull-distance"),
+        ("hlsl", "invariant-position"),
+        ("slang", "invariant-position"),
+    ],
 )
 def test_vertex_output_requires_an_existing_language_probe(language, name):
     row = _row("glsl", name)
@@ -699,3 +714,65 @@ def test_vertex_output_scalar_and_position_are_independently_observable(name, fi
         assert execution.failure(missing.detail) == execution.REBOUND
     assert not both.runtime and "native probe diverged" in both.unrun
     assert not untrusted.runtime and "interface-changed" in untrusted.unrun
+
+
+@pytest.mark.parametrize("language", ["glsl", "wgsl", "spirv", "rust"])
+def test_invariant_position_needs_the_vertex_position_anchor(language):
+    row = _row(language, "invariant-position")
+    assert execution.executable(row)
+    assert execution.executable(replace(row, direction="output"))
+    assert not execution.executable(replace(row, reference="glsl"))
+    for group in ("", "BuiltIn.Position", "Decoration.Invariant BuiltIn.PointSize"):
+        assert not execution.executable(
+            replace(row, feature=replace(row.feature, group=group))
+        )
+    for target in ("slang", "hlsl", "metal"):
+        assert not execution.executable(replace(row, direction=PAIR, into=target))
+
+
+@pytest.mark.parametrize("block", [False, True])
+def test_only_the_written_position_can_be_invariant(block):
+    if block:
+        module = _BLOCK + "%29 = OpConstant %9 0\n"
+        attribute = "OpMemberDecorate %8 0 Invariant\n"
+        other = "OpMemberDecorate %8 1 Invariant\n"
+        pointer = "%22 = OpAccessChain %21 %3 %29\n"
+        target = "%22"
+    else:
+        module = _PLAIN
+        attribute = "OpDecorate %3 Invariant\n"
+        other = "OpDecorate %2 Invariant\n"
+        pointer = ""
+        target = "%3"
+    store = f"OpStore {target} %20\n"
+    code = (
+        module
+        + attribute
+        + (
+            "%20 = OpConstantNull %5\n"
+            "%21 = OpTypePointer Output %5\n"
+            "%1 = OpFunction %23 None %24\n"
+            "%25 = OpLabel\n"
+        )
+        + pointer
+        + store
+        + "OpReturn\nOpFunctionEnd\n"
+    )
+    name = "invariant-position"
+    assert vulkan_vertices.entry(code, name, "glsl") == (
+        "draw",
+        4 if block else 0,
+        False,
+    )
+    for bad in (
+        code.replace(attribute, ""),
+        code.replace(attribute, other),
+        code + attribute,
+        code + other,
+        code.replace(store, ""),
+        code.replace("OpConstantNull", "OpUndef"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_vertices.entry(bad, name, "glsl")
+    with pytest.raises(InterfaceChanged):
+        vulkan_vertices.entry(code, "vertex", "glsl")
