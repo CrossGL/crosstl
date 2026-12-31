@@ -37,6 +37,44 @@ def test_linux_checks_the_webgpu_comparator_after_installing_its_tools():
     }
 
 
+def test_rust_matrix_installs_both_drivers_and_draws_before_measuring():
+    workflow = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    rust = workflow["jobs"]["rust"]
+    steps = rust["steps"]
+    vulkan = _step(rust, "Install Mesa lavapipe")
+    egl = _step(rust, "Install Mesa llvmpipe for the matrix")
+    check = _step(rust, "Check Rust and OpenGL ES viewport readbacks")
+    measure = _step(rust, "Measure the translation matrix")
+    assert (
+        steps.index(vulkan)
+        < steps.index(egl)
+        < steps.index(check)
+        < steps.index(measure)
+    )
+    assert {"libvulkan-dev", "mesa-vulkan-drivers"} <= set(
+        vulkan["with"]["packages"].split()
+    )
+    assert egl["uses"] == "./.github/actions/apt-install"
+    assert {"libegl1", "libegl-mesa0", "libgl1", "libgl1-mesa-dri"} <= set(
+        egl["with"]["packages"].split()
+    )
+    for step in (egl, check):
+        assert step["if"] == measure["if"]
+        assert not step.get("continue-on-error")
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    assert check["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
+    assert shlex.split(check["run"]) == [
+        "python",
+        "-m",
+        "tools.pytest_required",
+        "-q",
+        "-rs",
+        "tests/coverage/test_gles_viewport_pairs.py::test_rust_and_es_draw_both_viewports",
+    ]
+
+
 def test_rust_matrix_runs_the_wgsl_reference_and_checks_a_mutated_translation():
     workflow = yaml.safe_load(
         WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")

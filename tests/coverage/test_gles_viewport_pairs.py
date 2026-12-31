@@ -216,3 +216,44 @@ def test_real_index_changes_and_broken_native_draws():
         assert bad.outcome == "wrong" and bad.runtime == device
         assert "8 output words differ. The first, word 10," in bad.detail
         assert not both.runtime and "8 output words differ" in both.unrun
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="requires ES and Vulkan",
+)
+def test_rust_and_es_draw_both_viewports():
+    from tests.coverage.test_linking import _context
+
+    if not lowering.can_lower("rust") or not validators.available("gles"):
+        pytest.skip("the pinned Rust, GLSL and SPIR-V compilers are required")
+    if not _context("opengles"):
+        pytest.skip("requires a surfaceless OpenGL ES context")
+    if not runtimes.provision(runtimes.RUNTIMES[_VK]).available:
+        pytest.skip("requires lavapipe")
+    jobs = [
+        (_feature(a), PAIR, b, _feature(b))
+        for a, b in (("gles", "rust"), ("rust", "gles"))
+    ]
+    cases = []
+    for row in runner.run(jobs, workers=1):
+        assert row.outcome == "supported" and execution.executable(row), row.detail
+        # Break only the ES shader. An invalid reference must block credit,
+        # while the same change in the translation must report a mismatch.
+        changed = list(row.sources)
+        slot = int(row.into == "gles")
+        assert changed[slot].count("gl_ViewportIndex") == 1
+        changed[slot] = changed[slot].replace(
+            "gl_ViewportIndex", "(gl_ViewportIndex & 2)"
+        )
+        cases.extend((row, replace(row, sources=tuple(changed))))
+
+    results, used = execution.run(cases, workers=1)
+    assert set(used) == {_ES, _VK}
+    forward, bad_source, reverse, bad_output = results
+    assert forward.outcome == reverse.outcome == "supported"
+    assert forward.runtime == f"{_ES}-to-{_VK}", forward.unrun
+    assert reverse.runtime == f"{_VK}-to-{_ES}", reverse.unrun
+    assert not bad_source.runtime and "8 output words differ" in bad_source.unrun
+    assert bad_output.outcome == "wrong" and bad_output.runtime == reverse.runtime
+    assert "8 output words differ" in bad_output.detail
