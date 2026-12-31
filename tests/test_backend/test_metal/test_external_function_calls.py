@@ -96,7 +96,7 @@ def test_overloads_and_repeated_declarations(tmp_path):
     assert output.count("half3 tonemap(half3") == 1
     assert output.count("half3 tonemap(half4") == 1
     assert re.search(
-        r"float gain\(float value, device float ?\* ?p\) \[\[visible\]\];", output
+        r"\[\[visible\]\] float gain\(float value, device float ?\* ?p\);", output
     )
     assert "unused" not in output
 

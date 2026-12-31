@@ -138,8 +138,8 @@ def _is_swift_ui_layer(node):
     )
 
 
-def takes_swift_ui_layers(program, nodes):
-    """Return whether ``program``, with ``nodes`` in it, gets layers from SwiftUI, as the Metal importer declares them.
+def takes_swift_ui_layers(program, nodes_of):
+    """Return whether ``program``, with ``nodes_of(program)`` in it, gets layers from SwiftUI, as the Metal importer declares them.
 
     SwiftUI hands a layer only to a function whose parameter has its own type, ``SwiftUI::Layer``, so the Metal
     generator names that type. A program that has a variable of the type fills the members itself.
@@ -150,7 +150,7 @@ def takes_swift_ui_layers(program, nodes):
         isinstance(node, VariableNode)
         and not isinstance(node, ParameterNode)
         and _type_name(node.var_type) == SWIFT_UI_LAYER
-        for node in nodes
+        for node in nodes_of(program)
     )
 
 

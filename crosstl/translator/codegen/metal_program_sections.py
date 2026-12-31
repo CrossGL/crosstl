@@ -113,7 +113,7 @@ class MetalProgramSectionMixin:
         ):
             code += "#include <metal_logging>\n"
         self.takes_swift_ui_layers = takes_swift_ui_layers(
-            ast, self.metal_render_walks.structural_nodes(ast)
+            ast, self.metal_render_walks.structural_nodes
         )
         if self.takes_swift_ui_layers:
             code += "#include <SwiftUI/SwiftUI_Metal.h>\n"
