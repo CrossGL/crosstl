@@ -66,9 +66,9 @@ CURRENT_MLX_FFT_GENERATED_SHA256 = (
 )
 CURRENT_MLX_FFT_GENERATED_SIZE_BYTES = 153882
 CURRENT_MLX_FFT_OPENGL_GENERATED_SHA256 = (
-    "c4356f5bee40bb92e5fb3d5e525bc3e3f0815e4bca62451ce58d74f4b7568dbd"
+    "fca897f6127af629748b6458270dc5e8bc78499f8f065d15912d77634463d168"
 )
-CURRENT_MLX_FFT_OPENGL_GENERATED_SIZE_BYTES = 91934
+CURRENT_MLX_FFT_OPENGL_GENERATED_SIZE_BYTES = 91738
 MLX_FFT_SIZE = 256
 FFT_OUTPUT_GUARDS = [777.25 + index for index in range(8)]
 REQUIRE_PROOF_ENV = "CROSTL_REQUIRE_MLX_FFT_DIRECTX_NATIVE_LOADER"
@@ -306,7 +306,7 @@ def _assert_fft_templates(artifact: dict) -> None:
             {
                 "reachableSpecializationCount": 41,
                 "dependencyDiscoveryWorkCount": 0,
-                "prunedCandidateCount": 2120,
+                "prunedCandidateCount": 2099,
             },
         )
 
