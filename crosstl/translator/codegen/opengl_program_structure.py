@@ -1399,6 +1399,7 @@ class OpenGLProgramStructureMixin:
             getattr(self, "combined_sampler_pairs", ()),
             ast,
             self.stage_function_names(ast, target_stage),
+            self.glsl_module_identifier_name,
         )
         return with_dispatch_region_header(code, region)
 

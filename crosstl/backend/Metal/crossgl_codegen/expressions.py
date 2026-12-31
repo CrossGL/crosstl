@@ -35,7 +35,7 @@ from ..MetalAst import (
 )
 from ..non_uniform_resource_indices import mark_non_uniform_resource_index
 from ..ordered_atomics import refuse_unfenced_atomic_call
-from ..portable_builtins import render_portable_builtin_call
+from ..portable_builtins import render_portable_builtin_call, with_vector_arguments
 from ..quad_lane_moves import render_quad_lane_move
 from ..simd_group_template_overloads import unqualified_simd_group_function
 from ..simdgroup_lane_queries import generate_simdgroup_lane_query
@@ -249,6 +249,7 @@ class MetalExpressionMixin:
 
     def generate_function_call_expression(self, expr, is_main=False):
         """Render a Metal free function or constructor call as CrossGL syntax."""
+        expr = with_vector_arguments(self, expr)
         if len(getattr(expr, "args", None) or ()) == 1:
             vote_mask = render_vote_mask_conversion(
                 self, expr.name, expr.args[0], is_main
@@ -1039,12 +1040,8 @@ class MetalExpressionMixin:
         if diagnostic is not None:
             return diagnostic
         texture = self.generate_expression(expr.texture, is_main)
-        sampler_expr = expr.sampler
         coords_expr = expr.coordinates
-        if coords_expr is None and self.is_samplerless_sample_expression(expr.texture):
-            coords_expr = sampler_expr
-            sampler_expr = None
-        sampler = self.generate_expression(sampler_expr, is_main)
+        sampler = self.generate_expression(expr.sampler, is_main)
         sample_args = [texture]
         if sampler:
             sample_args.append(sampler)

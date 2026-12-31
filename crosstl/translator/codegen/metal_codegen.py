@@ -1790,13 +1790,10 @@ class MetalCodeGen(
             body is not None and self.metal_function_requires_no_contraction(func)
         )
         if shader_type is None and body is None:
-            semantic = self.semantic_from_node(func)
-            function_name = entry_name or func.name
-            semantic_attr = self.map_non_stage_function_semantic(semantic)
-            code += (
-                f"{self.metal_function_linkage_prefix(func)}"
-                f"{return_type} {function_name}({params_str}){semantic_attr};\n\n"
+            head = self.metal_plain_function_head(
+                func, return_type, entry_name or func.name, params_str
             )
+            code += f"{head};\n\n"
             restore_metal_function_state(self, previous_function_state)
             return code
 
