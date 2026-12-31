@@ -1765,6 +1765,133 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
     assert finding.key == f"pair-check/wgsl/runtime/{other}"
 
 
+def _mesh_failure(name="mesh-output-lines"):
+    return _supported(
+        name,
+        category="graphics",
+        rust_profile="vulkan1.2-mesh-points-lines",
+        unrun=[
+            "on vulkan-lavapipe, its native probe diverged from the expected output\n"
+            "color 0 pixel (1, 1) component 0: expected 0x3fc00000, observed 0xc1300000"
+            f" (mesh reference {'a' * 64})"
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "name,targets",
+    [
+        ("mesh-output-lines", ("glsl", "hlsl", "slang", "spirv")),
+        ("mesh-output-points", ("glsl", "slang", "spirv")),
+    ],
+)
+def test_a_verified_rust_mesh_reference_retains_each_pair_until_it_runs(name, targets):
+    failed = _mesh_failure(name)
+    host = "vulkan-lavapipe"
+
+    def scan(*features):
+        return _matrix(
+            *(_runtime_cell(t, f, source="rust") for t, f in zip(targets, features))
+        )
+
+    initial = scan(*[failed] * len(targets))
+    (finding,) = initial.findings
+    assert finding.key == "pair-check/rust/runtime/vulkan-lavapipe"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/rust/{target}/graphics/{name}" for target in targets
+    }
+    assert "color 0 pixel (1, 1)" in finding.body
+    issue = _issue(finding)
+    assert not _plan(initial, issue)
+    passed = failed | {"unrun": [], "runtime": host}
+    partial = [passed] * (len(targets) - 1)
+    (edit,) = _plan(scan(*partial, failed), issue)
+    assert edit.kind == "edit" and edit.key == finding.key
+    assert items_of(edit.body) == {f"runtime/{host}/rust/spirv/graphics/{name}"}
+    assert not _plan(scan(*partial), issue)
+    for incomplete in (
+        passed | {"runtime": ""},
+        passed | {"runtime": "d3d12-warp"},
+        failed | {"runtime": host},
+    ):
+        assert not _plan(scan(*partial, incomplete), issue)
+    (closed,) = _plan(scan(*partial, passed), issue)
+    assert closed.kind == "close"
+
+
+def test_matrix_only_groups_the_same_verified_rust_draw():
+    failed = _mesh_failure()
+    reason = failed["unrun"][0]
+    diagnosed = set()
+    direct = coverage_report(_row(failed), _row(failed, direction="input"))
+    (row,) = probes.rows(direct, "o/r", diagnosed=diagnosed).findings
+    assert row.key == "probe/rust/runtime/vulkan-lavapipe" and row.weight == 2
+
+    def blocked(*features, known=None):
+        cells = [
+            _runtime_cell(target, feature, source="rust")
+            for target, feature in zip(("glsl", "slang", "spirv"), features)
+        ]
+        report = coverage_report() | {"pairs": cells}
+        return {f.key for f in probes.matrix(report, "o/r", diagnosed=known).findings}
+
+    assert not blocked(failed, failed, known=diagnosed)
+    for changed in (
+        reason.replace("a" * 64, "b" * 64),
+        reason.replace("pixel (1, 1)", "pixel (1, 2)"),
+        reason.replace("c1300000", "c1300001"),
+        reason.replace("3fc00000", "3fc00001"),
+    ):
+        other = failed | {"unrun": [changed]}
+        assert blocked(failed, other) == {
+            "pair-check/glsl/runtime/vulkan-lavapipe",
+            "pair-check/slang/runtime/vulkan-lavapipe",
+        }
+        assert blocked(failed, other, known=diagnosed) == {
+            "pair-check/rust/runtime/vulkan-lavapipe"
+        }
+    assert blocked(failed, failed, failed | {"unrun": [TRANSLATED]}) == {
+        "pair-check/rust/runtime/vulkan-lavapipe",
+        "pair-check/spirv/runtime/vulkan-lavapipe",
+    }
+
+
+def test_mesh_receipts_do_not_guess_from_partial_legacy_or_unsupported_evidence():
+    failed = _mesh_failure()
+    reason = failed["unrun"][0]
+
+    def finding(feature, target="glsl", source="rust"):
+        (result,) = _matrix(_runtime_cell(target, feature, source=source)).findings
+        return result
+
+    legacy = failed | {"unrun": [reason.partition(" (mesh reference ")[0]]}
+    for variant in (
+        legacy,
+        failed | {"rust_profile": "vulkan1.2-mesh-triangles"},
+        failed | {"rust_profile": ""},
+        failed | {"name": "mesh-primitive-id"},
+        failed | {"category": "stage"},
+        failed | {"unrun": [reason, TRANSLATED]},
+        failed | {"unrun": [reason[:-1]]},
+        failed | {"unrun": [reason + "\nmore"]},
+        failed | {"unrun": [reason.replace("(1, 1)", "(1, 4)")]},
+        failed | {"unrun": [reason.replace("c1300000", "3fc00000")]},
+    ):
+        assert finding(variant).key == "pair-check/glsl/runtime/vulkan-lavapipe"
+    assert (
+        finding(failed, source="slang").key == "pair-check/glsl/runtime/vulkan-lavapipe"
+    )
+    assert (
+        finding(failed, target="wgsl").key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    )
+    assert (
+        finding(_mesh_failure("mesh-output-points"), target="hlsl").key
+        == "pair-check/hlsl/runtime/vulkan-lavapipe"
+    )
+    other = failed | {"unrun": [reason.replace("vulkan-lavapipe", "d3d12-warp")]}
+    assert finding(other).key == "pair-check/glsl/runtime/d3d12-warp"
+
+
 def _operator_failure(name="unsigned-comparison"):
     if name == "unsigned-division":
         expected, rule = "0x41a00000", "unsigned quotient and remainder"
