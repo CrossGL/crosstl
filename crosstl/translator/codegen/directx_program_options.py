@@ -35,6 +35,7 @@ from ..metadata_preconditions import (
     with_metadata_precondition_header,
 )
 from ..refusals import DirectXRefusal, TranslatorArgumentError
+from ..semantics.builtin_input_reads import bind_raw_entry_inputs
 from ..semantics.builtin_values import BuiltinValueUnsupportedError
 from ..semantics.declared_types import declared_type_names
 from ..semantics.direct3d_draw_bases import (
@@ -594,6 +595,7 @@ class DirectXProgramOptionMixin:
             ast = deepcopy(ast)
             request_vulkan_hlsl(ast, VULKAN_HLSL)
             apply_rule_carrying(ast, "cgl", "directx")
+        ast = bind_raw_entry_inputs(ast, "directx")
         end_guarded_recursion(ast)
         ast = separate_entry_argument_names(ast)
         pin_hlsl_node_names(ast)

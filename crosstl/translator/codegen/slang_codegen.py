@@ -29,6 +29,7 @@ from ..ast import (
 )
 from ..host_workgroup_size import function_entry_execution_config
 from ..renames import renamed
+from ..semantics.builtin_input_reads import bind_raw_entry_inputs
 from ..semantics.builtin_values import glsl_builtin_name
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hub_types import type_from_name as hub_type_from_name
@@ -535,6 +536,7 @@ class SlangCodeGen(
         if self._generating:
             return self.generate_program(ast)
         refuse_cooperative_matrices(ast, label="Slang", target="slang")
+        ast = bind_raw_entry_inputs(ast, "slang")
         self.slang_narrow_scalars_promote = source_promotes_narrow_scalars(ast)
         ast = lower_union_storage(ast, "slang")
         self.slang_entry_bindings = SlangEntryBindings(self)
