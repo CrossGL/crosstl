@@ -98,6 +98,8 @@ GEOMETRY_PROFILES = dict.fromkeys(
     (
         "geometry",
         "geometry-invocations",
+        "geometry-output-line-strip",
+        "geometry-output-triangle-strip",
         "geometry-input-lines",
         "geometry-input-triangles",
         "geometry-input-lines-adjacency",

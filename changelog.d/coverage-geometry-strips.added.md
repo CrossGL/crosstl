@@ -1,0 +1,1 @@
+The Vulkan graphics suite now checks line and triangle geometry outputs with pre-projection positions, visible strips, per-quadrant depth, winding and clear pixels in addition to the existing compiler probes.
