@@ -239,6 +239,94 @@ void main() {{
 """
 
 
+# Hand-written SPIR-V equivalent of evaluation(patch_output=False) with
+# a Position-only output block for reader(0). Vulkan allows either stage
+# to specify the vertex order. Omit it here to observe the control shader
+# independently. glslang supplies VertexOrderCcw even when left implicit.
+WINDING_OBSERVER = """OpCapability Tessellation
+OpMemoryModel Logical GLSL450
+OpEntryPoint TessellationEvaluation %main "main" %positions %coord %outer %inner %out
+OpExecutionMode %main Triangles
+OpExecutionMode %main SpacingEqual
+OpDecorate %positions Location 0
+OpDecorate %coord BuiltIn TessCoord
+OpDecorate %outer BuiltIn TessLevelOuter
+OpDecorate %outer Patch
+OpDecorate %inner BuiltIn TessLevelInner
+OpDecorate %inner Patch
+OpMemberDecorate %vertex 0 BuiltIn Position
+OpDecorate %vertex Block
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%vec3 = OpTypeVector %float 3
+%vec4 = OpTypeVector %float 4
+%bool = OpTypeBool
+%bool4 = OpTypeVector %bool 4
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%three = OpConstant %uint 3
+%four = OpConstant %uint 4
+%level = OpConstant %float 1
+%error = OpConstant %float -21
+%levels = OpConstantComposite %vec4 %level %level %level %level
+%errors = OpConstantComposite %vec4 %error %error %error %error
+%triangle = OpTypeArray %vec4 %three
+%outer4 = OpTypeArray %float %four
+%inner2 = OpTypeArray %float %two
+%vertex = OpTypeStruct %vec4
+%inPoints = OpTypePointer Input %triangle
+%inCoord = OpTypePointer Input %vec3
+%inOuter = OpTypePointer Input %outer4
+%inInner = OpTypePointer Input %inner2
+%inPoint = OpTypePointer Input %vec4
+%inLevel = OpTypePointer Input %float
+%outVertex = OpTypePointer Output %vertex
+%outPoint = OpTypePointer Output %vec4
+%positions = OpVariable %inPoints Input
+%coord = OpVariable %inCoord Input
+%outer = OpVariable %inOuter Input
+%inner = OpVariable %inInner Input
+%out = OpVariable %outVertex Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%uvw = OpLoad %vec3 %coord
+%x = OpCompositeExtract %float %uvw 0
+%y = OpCompositeExtract %float %uvw 1
+%z = OpCompositeExtract %float %uvw 2
+%p0 = OpAccessChain %inPoint %positions %zero
+%p1 = OpAccessChain %inPoint %positions %one
+%p2 = OpAccessChain %inPoint %positions %two
+%a = OpLoad %vec4 %p0
+%b = OpLoad %vec4 %p1
+%c = OpLoad %vec4 %p2
+%ax = OpVectorTimesScalar %vec4 %a %x
+%by = OpVectorTimesScalar %vec4 %b %y
+%cz = OpVectorTimesScalar %vec4 %c %z
+%ab = OpFAdd %vec4 %ax %by
+%point = OpFAdd %vec4 %ab %cz
+%edge0 = OpAccessChain %inLevel %outer %zero
+%edge1 = OpAccessChain %inLevel %outer %one
+%edge2 = OpAccessChain %inLevel %outer %two
+%centre = OpAccessChain %inLevel %inner %zero
+%u = OpLoad %float %edge0
+%v = OpLoad %float %edge1
+%w = OpLoad %float %edge2
+%i = OpLoad %float %centre
+%observed = OpCompositeConstruct %vec4 %u %v %w %i
+%matches = OpFOrdEqual %bool4 %observed %levels
+%valid = OpAll %bool %matches
+%mask = OpCompositeConstruct %bool4 %valid %valid %valid %valid
+%result = OpSelect %vec4 %mask %point %errors
+%position = OpAccessChain %outPoint %out %zero
+OpStore %position %result
+OpReturn
+OpFunctionEnd
+"""
+
+
 def control_expected(*, patch_vertices, input_points=3, clockwise=False):
     """Scale the three active pixels on each row, retaining every guard."""
     if input_points not in (3, 32):
