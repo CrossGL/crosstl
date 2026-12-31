@@ -240,7 +240,9 @@ C_FAMILY = {
     "array-copy": Template(
         "float a[4];\n"
         + _FILL.format("a")
-        + "float b[4] = a;\nb[0] = 9.0;\noutp[i] = a[0] * 10.0 + b[0] + b[3];"
+        + "float b[4] = a;\nfloat first = b[0];\nb[0] = 9.0;\nfloat start = float(iin[i]);\n"
+        "bool copied = first == start && b[1] == start + 1.0 && b[2] == start + 2.0 && b[3] == start + 3.0;\n"
+        "outp[i] = a[0] * 10.0 + b[0] + b[3] + (copied ? 0.0 : 256.0);"
     ),
     "nested-struct": Template(
         "Frame s;\ns.p.a = float(iin[i]);\ns.p.b = 2.0;\ns.w = 3.0;\noutp[i] = s.p.a * s.w + s.p.b;",
@@ -267,7 +269,7 @@ C_FAMILY = {
     # The columns are (f, 1) and (2, 3), so m[0][1] is 1 and m[1][0] is 2.
     "matrix-from-vectors": Template(
         "float f = float(iin[i]);\n$mat2 m = $mat2($vec2(f, 1.0), $vec2(2.0, 3.0));\n"
-        "outp[i] = m[0][1] * 100.0 + m[1][0] * 10.0 + m[0][0];"
+        "outp[i] = m[0][1] * 100.0 + m[1][0] * 10.0 + m[0][0] + (m[1][1] == 3.0 ? 0.0 : 256.0);"
     ),
     # lt is (fin[i] < 0, iin[i] < 8) and eq is (true, iin[i] == 4); each test that holds adds its own power of two.
     "vector-comparison": Template(
@@ -418,7 +420,8 @@ C_FAMILY = {
     "non-square-matrix": Template(
         "float a = float(iin[i]);\n$mat2x3 m = $mat2x3(a, 1.0, 2.0, 3.0, 4.0, 5.0);\n"
         "$vec3 v = m * $vec2(1.0, 2.0);\n$vec2 w = $vec3(1.0, 1.0, 2.0) * m;\n"
-        "outp[i] = v.x + v.z * 16.0 + w.x * 256.0 + w.y * 4096.0 + m[1].z * 65536.0;"
+        "outp[i] = v.x + v.z * 16.0 + w.x * 256.0 + w.y * 4096.0 + m[1].z * 65536.0"
+        " + (v.y == 9.0 ? 0.0 : 524288.0);"
     ),
     # Swizzles read and write vector members; the weights keep the sum below 2^24, so it is exact.
     "struct-vector-member": Template(
@@ -462,8 +465,9 @@ C_FAMILY = {
     # A matrix built from one scalar has the scalar on its diagonal and zeros elsewhere.
     "diagonal-matrix": Template(
         "float f = float(iin[i]);\n$mat2 d = $mat2(f);\n$mat2 e = $mat2(2.0) + d;\n"
+        "bool added = e[0][0] == f + 2.0 && e[1][0] == 0.0;\n"
         "outp[i] = d[0][0] + d[0][1] * 16.0 + d[1][0] * 256.0 + d[1][1] * 4096.0 + e[1][1] * 65536.0"
-        " + e[0][1] * 1048576.0;"
+        " + e[0][1] * 1048576.0 + (added ? 0.0 : 2097152.0);"
     ),
     # Both loops have no condition of their own and end only through their break.
     "infinite-loop": Template(
@@ -488,8 +492,9 @@ C_FAMILY = {
     # Vector compound assignments work component by component, with a scalar operand applied to every component.
     "vector-compound-assignment": Template(
         "$vec4 v = $vec4(float(iin[i]), 1.0, 2.0, 3.0);\n$vec4 w = $vec4(0.5, 0.25, 4.0, 1.0);\n"
-        "v += w;\nv *= 2.0;\nv -= w * 2.0;\nv /= $vec4(2.0, 4.0, 8.0, 2.0);\nv *= w;\nv.y += 1.0;\n"
-        "outp[i] = v.x + v.y * 64.0 + v.z * 4096.0 + v.w * 65536.0;"
+        "v += w;\nbool added = v.x == float(iin[i]) + 0.5 && v.y == 1.25 && v.z == 6.0 && v.w == 4.0;\n"
+        "v *= 2.0;\nv -= w * 2.0;\nv /= $vec4(2.0, 4.0, 8.0, 2.0);\nv *= w;\nv.y += 1.0;\n"
+        "outp[i] = v.x + v.y * 64.0 + v.z * 4096.0 + v.w * 65536.0 + (added ? 0.0 : 524288.0);"
     ),
     # Stores through a member of an array element of a struct, with indices the input picks.
     "nested-member-assignment": Template(

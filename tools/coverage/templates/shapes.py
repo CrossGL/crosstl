@@ -35,7 +35,8 @@ HLSL = {
     "non-square-matrix": Template(
         "float a = float(iin[i]);\nfloat3x2 m = float3x2(a, 3.0, 1.0, 4.0, 2.0, 5.0);\n"
         "float3 v = mul(m, float2(1.0, 2.0));\nfloat2 w = mul(float3(1.0, 1.0, 2.0), m);\n"
-        "outp[i] = v.x + v.z * 16.0 + w.x * 256.0 + w.y * 4096.0 + m[2][1] * 65536.0;"
+        "outp[i] = v.x + v.z * 16.0 + w.x * 256.0 + w.y * 4096.0 + m[2][1] * 65536.0"
+        " + (v.y == 9.0 ? 0.0 : 524288.0);"
     ),
 }
 
@@ -98,7 +99,8 @@ WGSL = {
     "non-square-matrix": Template(
         "let a = f32(iin[i]);\nlet m = mat2x3<f32>(a, 1.0, 2.0, 3.0, 4.0, 5.0);\n"
         "let v = m * vec2<f32>(1.0, 2.0);\nlet w = vec3<f32>(1.0, 1.0, 2.0) * m;\n"
-        "outp[i] = v.x + v.z * 16.0 + w.x * 256.0 + w.y * 4096.0 + m[1].z * 65536.0;"
+        "outp[i] = v.x + v.z * 16.0 + w.x * 256.0 + w.y * 4096.0 + m[1].z * 65536.0"
+        " + select(524288.0, 0.0, v.y == 9.0);"
     ),
     "struct-vector-member": Template(
         "var p: Pose;\np.v = vec4<f32>(f32(iin[i]), 1.0, 2.0, 3.0);\np.u = p.v.wx;\np.n = iin[i] & 3;\n"

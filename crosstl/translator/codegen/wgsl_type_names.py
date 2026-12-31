@@ -340,7 +340,7 @@ class WGSLTypeNameMixin:
     def generic_vector_type_name(self, vtype):
         if not isinstance(vtype, NamedType):
             return None
-        if str(vtype.name).lower() not in {"vec", "vector"}:
+        if vtype.name not in {"vec", "vector"}:
             return None
         if len(vtype.generic_args) < 2:
             return None

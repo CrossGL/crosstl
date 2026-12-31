@@ -63,7 +63,13 @@ from .scoped_walk import ScopedWalker
 from .special_functions import CORE_FUNCTIONS, SPECIAL_FUNCTIONS
 from .wide_bit_casts import DOUBLE_WORDS, WIDE_BIT_CASTS
 
-__all__ = ["BuiltinDefinitionError", "MISSING", "PREFIX", "define_builtin_functions"]
+__all__ = [
+    "BuiltinDefinitionError",
+    "MISSING",
+    "PREFIX",
+    "SOFTWARE_DOUBLES",
+    "define_builtin_functions",
+]
 
 PREFIX = "cgl_rule_builtin_"
 # The helpers that write a parameter, whose calls :func:`.hub_types.is_pure_callee` must not take for pure ones.
@@ -161,11 +167,20 @@ for _target in MISSING:
 MISSING["directx"] |= HLSL_DOUBLES
 for _target in ("opengl", "vulkan"):
     MISSING[_target] |= _names("degrees.d radians.d")
+for _target in ("directx", "mojo", "opengl", "rust", "slang", "vulkan"):
+    MISSING[_target] |= {"exp10.d"}
 # The WGSL generator writes these itself, the sign bit as a test of one bit.
 MISSING["wgsl"] -= _names("signbit fmin3 fmax3")
 
 for _target in ("opencl", "rust"):
     MISSING[_target] |= {"frexp.f"}
+
+# The functions of ``double`` that :mod:`.software_doubles` needs a definition of, whatever the target has for ``float``.
+SOFTWARE_DOUBLES = "software-double"
+MISSING[SOFTWARE_DOUBLES] = _names(
+    f"{_LONG_BITS} {_THREE} rcp mad smoothstep modf frexp ldexp sincos sincospi remquo mix.d "
+    f"sinpi cospi tanpi {_ARC} lgamma tgamma remainder logb {_BESSEL} signbit isfinite isnormal"
+) | {*DOUBLE_COMPONENTS, *DOUBLE_GEOMETRY, *WIDE_BIT_CASTS} - {"isnan.d", "isinf.d"}
 
 # Targets with a way to compute a function in the order it is written, which the error bounds of
 # :mod:`.special_functions` rest on. WGSL and Mojo have none.
@@ -987,6 +1002,7 @@ class _Calls(ScopedWalker):
         super().__init__(program)
         self.missing = MISSING[target]
         self.signed_modf = target == "opengl"
+        self.doubles_only = target == SOFTWARE_DOUBLES
         if target == "directx" and source in ("directx", "hlsl"):
             # The program's own ``frac(d)`` computes in ``float``.
             self.missing = self.missing - HLSL_DOUBLES
@@ -1009,6 +1025,8 @@ class _Calls(ScopedWalker):
         arguments = list(node.arguments or [])
         types = [self.scope.infer(argument) for argument in arguments]
         if not types or any(value is None for value in types):
+            return
+        if self.doubles_only and all(value.scalar != _DOUBLE for value in types):
             return
         # Some GLSL drivers lower modf to x - trunc(x), losing the sign
         # at negative integers. The signed helper covers binary32 only.

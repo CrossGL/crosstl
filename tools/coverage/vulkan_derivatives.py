@@ -13,7 +13,15 @@ from . import rustgpu
 from .model import Feature, Param, Signature, Type
 
 LABEL = "derivative"
-_WIDTHS = {"glsl": 3, "spirv": 3, "wgsl": 3, "hlsl": 2, "slang": 2, "rust": 1}
+_WIDTHS = {
+    "glsl": 3,
+    "gles": 3,
+    "spirv": 3,
+    "wgsl": 3,
+    "hlsl": 2,
+    "slang": 2,
+    "rust": 1,
+}
 
 
 def _spellings():
@@ -28,6 +36,8 @@ def _spellings():
             name = axis + mode
             value = name, op + mode
             names["glsl", name] = value
+            if not mode:
+                names["gles", name] = value
             names["wgsl", wgsl + mode] = value
             names["spirv", op + mode] = value
             names["slang", dx + suffix] = value
@@ -113,8 +123,13 @@ def source(feature: Feature, *, crossgl=False) -> str:
     }}
 }}
 """
-    if language in ("glsl", "spirv"):
-        return f"""#version 460
+    if language in ("glsl", "gles", "spirv"):
+        profile = (
+            "#version 320 es\nprecision highp float;\nprecision highp int;"
+            if language == "gles"
+            else "#version 460"
+        )
+        return f"""{profile}
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 color;
 void main() {{

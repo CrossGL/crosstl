@@ -14,6 +14,15 @@ import re
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.hlsl_buffer_layout import (
+    HLSL_CBUFFER_LAYOUT,
+    HlslLayoutError,
+    array_type,
+    scalar_type,
+    struct_placements,
+    struct_type,
+)
+from crosstl.translator.codegen.metal_hlsl_buffer_layout import MetalHlslBufferLayouts
 from tests.kernel_value_helpers import kernel_values
 from tests.metal_kernel_on_cpu import run_metal_kernel
 
@@ -229,11 +238,28 @@ def test_a_structure_keeps_metals_matrices_where_no_member_shares_its_last_regis
     assert "crosstl_hlsl_cbuffer_float4x4" in metal_text(tmp_path, TAILS)
 
 
-def test_arrays_of_doubles_in_a_constant_buffer_are_refused(tmp_path):
+def test_constant_buffers_refuse_unlowered_double_arrays():
+    array = array_type(scalar_type("double"), 2)
+    record = struct_type("U", [("d", array)])
+    (placement,), _ = struct_placements(record, HLSL_CBUFFER_LAYOUT)
+    layouts = MetalHlslBufferLayouts(str)
+    with pytest.raises(HlslLayoutError, match="arrays of doubles"):
+        layouts.array_member_storage(placement, HLSL_CBUFFER_LAYOUT)
+
+
+def test_lowered_doubles_in_a_constant_buffer_keep_the_register_stride(tmp_path):
     source = """
         cbuffer U : register(b0) { double d[2]; };
         RWStructuredBuffer<uint> o : register(u0);
         [numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { o[id.x] = uint(d[id.x]); }
         """
-    with pytest.raises(ValueError, match="double"):
-        metal_text(tmp_path, source)
+    metal = metal_text(tmp_path, source)
+    assert not re.search(r"\bdouble[234]?\b", metal)
+    assert "ulong2 d[2];" in metal
+    # The second double occupies a new register. Reading the padding would
+    # give 101 and rounding through a float would give 16777218.
+    registers = [7.875, 101.75, 16777217.75, 2500.5]
+    buffers = [("d", registers), ("I", [13, 400, 800, 314159])]
+    written = run_metal_kernel(tmp_path, metal, buffers, threads=2)
+    assert written == [registers, [7, 16777217, 800, 314159]]
+    assert written == kernel_values(tmp_path, source, "vulkan", buffers, 2, ".hlsl")

@@ -52,6 +52,7 @@ from ..hlsl_triangle_corners import (
     write_metal_triangle_corners,
 )
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
+from ..host_found_functions import drop_host_function_attributes
 from ..host_threadgroup_memory import declare_host_threadgroup_memory
 from ..inout_sample_masks import separate_inout_sample_masks
 from ..inout_stage_parameters import (
@@ -104,6 +105,7 @@ from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..stage_varying_links import link_stage_varyings
 from ..static_members import drop_static_members
+from ..storage_blocks import ARRAY_LENGTH
 from ..storage_buffer_objects import (
     BUFFER_COUNTER_WORDS,
     QUEUE_WORDS,
@@ -135,6 +137,8 @@ from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
 from ..wgsl_ray_stages import lower_wgsl_ray_stages
 from ..wgsl_read_only_blocks import mark_unwritten_blocks
+from ..wide_lane_moves import move_wide_lanes_as_words
+from ..wide_wave_reductions import lower_wide_waves
 from ..workgroup_pointer_outputs import pass_workgroup_arrays
 
 __all__ = ["run"]
@@ -143,6 +147,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_static_members(program, report.target)
+    drop_host_function_attributes(program, report.target)
     drop_empty_stage_structures(program, report.target)
     bind_constant_arrays(program, report.target)
     split_webgl_interface_blocks(program, report.target)
@@ -180,11 +185,13 @@ def run(program, report, entry_point=None) -> None:
             report.add_names({GROUP_SHUFFLE})
     if report.may_use_part(*WAVE_WORDS):
         lower_metal_lane_functions(program, report.target)
+        lower_wide_waves(program, report.target)
         lower_missing_wave_operations(program, report.target)
         if report.target == "wgsl":
             # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
             lower_partitioned_wave_operations(program, report.target)
             lower_wave_rotations(program, report.target)
+            move_wide_lanes_as_words(program, report.target)
     pass_builtin_inputs(
         program,
         report.target,
@@ -220,7 +227,12 @@ def run(program, report, entry_point=None) -> None:
     join_group_arrays(program, report.target)
     share_group_memory(program, report.target)
     name_group_memory_apart(program, report.target)
-    share_aliased_buffers(program, report.target, report.source)
+    share_aliased_buffers(
+        program,
+        report.target,
+        report.source,
+        may_query_length=report.may_use({ARRAY_LENGTH}),
+    )
     lower_byte_address_wide_atomics(program, report.target)
     gather_chosen_locals(program, report.target)
     copy_private_views(program, report.target, report.source)

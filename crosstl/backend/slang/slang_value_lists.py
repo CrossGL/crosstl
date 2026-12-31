@@ -16,7 +16,7 @@ from __future__ import annotations
 from .slang_expression_types import matrix_parts
 from .slang_object_nodes import ObjectProblem, node_name, nodes_below
 from .slang_type_names import array_element, vector_parts
-from .slang_type_queries import has_three_components
+from .slang_type_queries import has_portable_size
 from .SlangAst import (
     CastNode,
     FunctionCallNode,
@@ -30,7 +30,7 @@ __all__ = ["ListImport", "needs_member_values"]
 def needs_member_values(structs, declarations):
     """Whether a value is written as a list, or a structure made of fewer values than it has members (``(S)1``).
 
-    The size of a vector of three components, which CrossGL leaves open, is looked up at the same time.
+    A size that CrossGL's ``sizeof`` leaves open is looked up at the same time.
     """
     members = {struct.name: len(struct.members) for struct in structs}
     for node in nodes_below(declarations):
@@ -46,7 +46,7 @@ def needs_member_values(structs, declarations):
             if (
                 node.name == "sizeof"
                 and node.args
-                and has_three_components(node_name(node.args[0]) or str(node.args[0]))
+                and not has_portable_size(node_name(node.args[0]) or str(node.args[0]))
             ):
                 return True
     return False

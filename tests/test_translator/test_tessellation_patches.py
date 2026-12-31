@@ -364,10 +364,13 @@ def test_unlowered_tessellation_constructs_are_refused(tmp_path, source, reason)
     assert error.value.reason_code == reason
 
 
-def _two_quads(other_mode="point"):
+def _two_quads(other_mode="point", other_width=4):
     definitions, control, evaluation = QUAD_HLSL.split('[domain("quad")]')
     hull = '[shader("hull")][domain("quad")]' + control
     other = hull.replace("QuadHull", "QuadOther").replace('"point"', f'"{other_mode}"')
+    other = other.replace(
+        "[outputcontrolpoints(4)]", f"[outputcontrolpoints({other_width})]"
+    )
     return (
         definitions + hull + other + '[shader("domain")][domain("quad")]' + evaluation
     )
@@ -445,3 +448,41 @@ def test_refuse_a_domain_with_two_different_locations_for_the_same_input(tmp_pat
     with pytest.raises(TessellationPatchUnsupportedError) as error:
         _translate(tmp_path, _other_hull("NORMAL0"), "t.hlsl", "vulkan", "DSMain")
     assert error.value.reason_code == "ambiguous-hull-interface"
+
+
+def test_domain_links_to_the_hull_of_the_right_width(tmp_path):
+    source = _two_quads(other_width=3)
+    module = _translate(tmp_path, source, "q.hlsl", "vulkan")
+    assert re.findall(r"OpExecutionMode %\w+ OutputVertices (\d+)", module) == [
+        "4",
+        "3",
+    ]
+    assert _spirv_entry_modes(module, "TessellationEvaluation") == [
+        "Quads",
+        "SpacingEqual",
+        "PointMode",
+    ]
+    _spirv_val(tmp_path, module)
+    hull = _translate(tmp_path, source, "q.hlsl", "opengl", "QuadOther")
+    assert "layout(vertices = 3) out;" in hull
+    _glslang(tmp_path, hull, "tesc")
+
+    incompatible = source.replace("OutputPatch<CP, 4>", "OutputPatch<CP, 5>")
+    with pytest.raises(TessellationPatchUnsupportedError) as error:
+        _translate(tmp_path, incompatible, "q.hlsl", "vulkan", "QuadDomain")
+    assert error.value.reason_code == "unlinked-domain-input"
+
+
+def test_separate_hulls_can_use_the_same_user_locations(tmp_path):
+    module = _translate(tmp_path, _other_hull("NORMAL1"), "t.hlsl", "vulkan")
+    entries = re.findall(r'OpEntryPoint TessellationControl %\w+ "(\w+)"', module)
+    assert entries == ["HSMain", "HSOther"]
+    assert module.count("OpControlBarrier") == 2
+    assert _spirv_locations(module, "Input", "TessellationEvaluation") == [
+        (0, False),
+        (1, False),
+        (2, True),
+        (3, True),
+        (4, True),
+    ]
+    _spirv_val(tmp_path, module)

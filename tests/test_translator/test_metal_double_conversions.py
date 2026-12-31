@@ -7,8 +7,8 @@ import struct
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 
 
@@ -69,8 +69,9 @@ def test_scope_before_proving_conversions(tmp_path, suffix, src, dst, helper):
     assert f"cgl_binary64_{helper}(x[i])" in code
     assert "square" not in code
     for entry in (None, "square"):
-        with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-            _translate(tmp_path, suffix, source, entry)
+        code = _translate(tmp_path, suffix, source, entry)
+        assert "cgl_double_mul(" in code
+        assert has_no_double(code)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
@@ -101,9 +102,18 @@ def test_conversion_does_not_repeat_or_capture_index(tmp_path, suffix, src, help
         ("float", "double", "y[i] = (y[i+1] = x[i]);"),
     ],
 )
-def test_unproven_conversions_still_refused(tmp_path, suffix, src, dst, body):
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, _kernel(src, dst, body))
+def test_conversions_in_arithmetic_compute_in_integers(
+    tmp_path, suffix, src, dst, body
+):
+    source = _kernel(src, dst, body)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    if "bool" in (src, dst):
+        return
+    kinds = {"int": "i", "unsigned": "I", "float": "f", "double": "d"}
+    buffers = [(kinds[src], [3] * 8), (kinds[dst], [2] * 8)]
+    if src == "double" and dst == "float":
+        buffers[0] = ("d", [1.1, -0.0, 1e-30, 3.0, 1e30, -7.25, 0.1, 1 / 3])
+    assert_same_values(tmp_path, source, buffers, 7, "." + suffix)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
@@ -121,8 +131,15 @@ def test_never_call_a_user_function_for_a_bit_operation(
     tmp_path, suffix, src, dst, function
 ):
     source = "__device__ " + function + "\n" + _kernel(src, dst)
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, source)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    kind, items = {
+        "float": ("f", [1.5, -3e-20, 7e30, 0.0]),
+        "int": ("i", [1, -5, 2147483647, 0]),
+        "uint64_t": ("Q", [1, 5, 2**64 - 1, 2**40 + 1]),
+        "double": ("d", [1.1, -3e-20, 7e30, 0.0]),
+    }[src]
+    buffers = [(kind, items), (dst[0], [9.0] * 4)]
+    assert_same_values(tmp_path, source, buffers, 4, "." + suffix)
 
 
 # Include signed zeros, boundary subnormals, infinities and both quiet

@@ -21,6 +21,7 @@ from ..ast import (
 from ..refusals import MetalRefusal
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..semantics.declared_types import declared_type_names
+from ..semantics.host_found_functions import HOST_FUNCTION_ATTRIBUTES
 from ..semantics.narrowing_constructors import select_narrowing_constructor_components
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
@@ -849,6 +850,19 @@ class MetalProgramEntryMixin:
             "static",
             "volatile",
         }
+
+    def metal_plain_function_head(self, func, return_type, name, parameters):
+        """``func``, which is no shader stage, up to its body or semicolon.
+
+        ``[[visible]]`` and ``[[stitchable]]`` let the host find the function (Metal Shading Language, sections 5.1.4
+        and 5.1.5). They stand before the return type.
+        """
+        semantic = self.semantic_from_node(func)
+        if str(semantic) in HOST_FUNCTION_ATTRIBUTES:
+            return f"[[{semantic}]] {return_type} {name}({parameters})"
+        attribute = self.map_non_stage_function_semantic(semantic)
+        prefix = self.metal_function_linkage_prefix(func)
+        return f"{prefix}{return_type} {name}({parameters}){attribute}"
 
     def metal_function_linkage_prefix(self, func):
         qualifiers = set(getattr(func, "qualifiers", ()) or ())

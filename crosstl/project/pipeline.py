@@ -26984,22 +26984,38 @@ def _specialization_source_attributes(
     return sorted(attributes, key=lambda attribute: attribute[0])
 
 
+def _specialization_source_statements(source: str) -> list[tuple[int, str]]:
+    """Collect candidate statements once, including the tail of long statements."""
+    statements: list[tuple[int, str]] = []
+    start = 0
+    marker = re.compile(r"constant", re.IGNORECASE)
+    for delimiter in re.finditer(r"[;{}]", source):
+        end = delimiter.start()
+        # Keep the previous 4096-character window before each semicolon.
+        begin = max(start, end - 4096)
+        start = end + 1
+        if delimiter[0] == ";" and marker.search(source, begin, start):
+            statements.append((begin, source[begin:start]))
+    return statements
+
+
 def _specialization_statement_source(
     unit: ProjectTranslationUnit,
     source: str,
+    statements: Sequence[tuple[int, str]],
     *,
     name: str,
     used_offsets: set[int],
 ) -> _ProjectSpecializationSource:
     identifier = re.compile(rf"\b{re.escape(name)}\b")
-    for statement in re.finditer(r"[^;{}]{0,4096};", source, re.DOTALL):
-        if not identifier.search(statement.group(0)):
+    for start, statement in statements:
+        if not identifier.search(statement):
             continue
-        source_attributes = _specialization_source_attributes(statement.group(0))
+        source_attributes = _specialization_source_attributes(statement)
         if not source_attributes:
             continue
         first_start, first_end, _attribute, _spelling = source_attributes[0]
-        offset = statement.start() + first_start
+        offset = start + first_start
         if offset in used_offsets:
             continue
         used_offsets.add(offset)
@@ -27118,15 +27134,19 @@ def _project_specialization_declarations(
 ) -> tuple[list[_ProjectSpecializationDeclaration], list[ProjectDiagnostic]]:
     declarations: list[_ProjectSpecializationDeclaration] = []
     diagnostics: list[ProjectDiagnostic] = []
+    statements = None
     used_offsets: set[int] = set()
     for node, default_value, has_default in _specialization_ast_declaration_items(ast):
         attributes = _specialization_attribute_records(node)
         if not attributes:
             continue
         name = str(getattr(node, "name"))
+        if statements is None:
+            statements = _specialization_source_statements(source)
         source_context = _specialization_statement_source(
             unit,
             source,
+            statements,
             name=name,
             used_offsets=used_offsets,
         )

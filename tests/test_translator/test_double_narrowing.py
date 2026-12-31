@@ -14,6 +14,8 @@ import crosstl
 from crosstl.translator import ast as A
 from crosstl.translator.semantics.double_narrowing import _binary32, _Narrowing
 
+from .double_values import has_no_double
+
 SOURCE = """RWStructuredBuffer<float> o : register(u0);
 RWStructuredBuffer<int> n : register(u1);
 static const float scaled = (float)(137.2L / 180.0L * 6.283185307179586);
@@ -72,9 +74,10 @@ def test_the_same_result_is_computed_in_float(tmp_path, body, expected):
         "double d = o[1]; o[0] = d;",
     ],
 )
-def test_an_operation_that_needs_double_is_refused(tmp_path, body):
-    with pytest.raises(Exception, match="double"):
-        _translate(tmp_path, body, "metal")
+def test_an_operation_that_needs_double_is_computed_in_integers(tmp_path, body):
+    code = _translate(tmp_path, body, "metal")
+    assert "cgl_double_" in code
+    assert has_no_double(code)
 
 
 def test_a_target_with_double_keeps_it(tmp_path):

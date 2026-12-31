@@ -109,15 +109,12 @@ the output names the extension of wgpu (naga) that has them, such as ``enable wg
 naga traces rays with hit group offset, stride and miss shader 0 only, and has no
 intersection or callable shaders; other uses are refused. Such a module needs the matching wgpu feature and does not run in a browser.
 
-Extensions of wgpu
-------------------
+Doubles
+-------
 
-The WGSL specification has no ray queries, barycentric weights, per-vertex fragment
-inputs, draw index, or mesh, task and ray tracing stages. For a program that uses them
-the output names the extension of wgpu (naga) that has them, such as ``enable wgpu_ray_query;``,
-``enable wgpu_per_vertex;``, ``enable draw_index;`` or ``enable wgpu_mesh_shader;``.
-naga traces rays with hit group offset, stride and miss shader 0 only, and has no
-intersection or callable shaders; other uses are refused. Such a module needs the matching wgpu feature and does not run in a browser.
+WGSL has no 64-bit type. A ``double`` is a ``vec2<u32>`` that holds its bits, and
+arithmetic calls integer functions that round as IEEE 754 does; see
+:ref:`doubles-in-integers`.
 
 Fixed samplers
 --------------

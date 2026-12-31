@@ -21,7 +21,9 @@ Other types are refused with :class:`SizeofUnsupportedError`. ``metal_sizeof`` i
 (MSL specification, tables 2.2 to 2.4), which the Metal importer emits for the operands it cannot size itself because
 they name a template parameter: ``bool`` is one byte, a 3-component vector has the size of four components, and a
 ``floatCxR`` or ``halfCxR`` matrix is ``C`` columns of ``R``-component vectors. A structure of the program has the size
-that MSL's alignment rules give its members.
+that MSL's alignment rules give its members. ``hlsl_sizeof`` is the same for HLSL, whose importer emits it: ``bool`` is
+four bytes, vectors and matrices have the size of their components, and a structure has the size of an element in a
+structured buffer, as DXC computes it. Its value is a ``uint``.
 
 This pass replaces each foldable call with an ``int`` literal. A value operand whose type involves an enclosing
 generic function's type parameter is rewritten to name that type, so the Metal, HLSL and GLSL generators fold it
@@ -41,6 +43,14 @@ from .enum_values import scalar_enums
 from .hub_types import TypeScope, promote, type_from_name, type_from_node
 from .integral_types import ProgramTypeAliases
 from .rewrite import child_slots, get_child, set_child
+from .sizeof_operands import (
+    NATIVE_SIZEOF_TARGETS,
+    SIZEOF_LAYOUTS,
+    SPECIALIZING_TARGETS,
+    is_sizeof_call,
+    literal_int,
+    operand_spelling,
+)
 from .wrapped_constants import narrowed_wide_literal
 
 __all__ = [
@@ -52,28 +62,8 @@ __all__ = [
     "sizeof_type_bytes",
 ]
 
-# Each ``sizeof`` spelling, with the layout it measures.
-SIZEOF_LAYOUTS = {"sizeof": "portable", "metal_sizeof": "metal"}
 _FUNCTIONS = {layout: name for name, layout in SIZEOF_LAYOUTS.items()}
 _KEEP_TARGETS = frozenset({"cgl", "crossgl"})
-_NATIVE_SIZEOF_TARGETS = frozenset({"cuda", "hip"})
-# Targets whose generators fold ``sizeof`` of a type parameter in each specialization (:mod:`..codegen.sizeof_calls`).
-# The SPIR-V generator infers a specialization's types after binary16 and narrow integers are widened, so it would
-# size ``half`` as four bytes.
-_SPECIALIZING_TARGETS = frozenset(
-    {
-        "metal",
-        "directx",
-        "hlsl",
-        "dx11",
-        "dx12",
-        "d3d11",
-        "d3d12",
-        "opengl",
-        "glsl",
-        "webgl",
-    }
-)
 _SCOPES = (A.BlockNode, A.ForNode, A.ForInNode, A.FunctionNode)
 _MIN_PRECISION = frozenset(
     {"min16float", "min10float", "min16int", "min12int", "min16uint"}
@@ -108,6 +98,10 @@ _EXTRA_VECTOR_BYTES = {
 _MATRIX = re.compile(r"(?:[a-z0-9]*mat[234](?:x[234])?|[a-z0-9_]+[234]x[234])")
 # CrossGL matrix spellings follow GLSL: ``matCxR`` has ``C`` columns of ``R`` components.
 _FLOAT_MATRIX = re.compile(r"(f16|h)?mat([234])(?:x([234]))?")
+# The other matrices name their element: ``dmat3x2``, ``int2x3``.
+_ELEMENT_MATRIX = re.compile(r"(dmat|[a-z][a-z0-9_]*?)([1-4])(?:x([1-4]))?")
+# How many bytes ``bool`` has where a language says so.
+_BOOL_BYTES = {"metal": 1, "hlsl": 4}
 _ARRAY_SPELLING = re.compile(r"(.+?)\s*\[\s*(\d+)\s*\]")
 
 
@@ -121,36 +115,6 @@ class SizeofUnsupportedError(TranslationDiagnostic):
         self.detail = detail
         self.function = function
         super().__init__(f"{function}({operand}): {detail}", target=target)
-
-
-def _literal_int(node):
-    if isinstance(node, int) and not isinstance(node, bool):
-        return node
-    if isinstance(node, A.LiteralNode) and not isinstance(node.value, bool):
-        text = str(node.value).strip().rstrip("uU")
-        if text.isdigit():
-            return int(text)
-    return None
-
-
-def operand_spelling(type_value):
-    """The CrossGL spelling of a type node, for diagnostics and for naming a type in a ``sizeof`` operand."""
-    if isinstance(type_value, str):
-        return type_value.strip()
-    if isinstance(type_value, A.ArrayType):
-        size = _literal_int(type_value.size)
-        if size is None and isinstance(type_value.size, A.IdentifierNode):
-            size = type_value.size.name
-        suffix = "" if size is None else size
-        return f"{operand_spelling(type_value.element_type)}[{suffix}]"
-    if isinstance(type_value, A.VectorType):
-        return f"vec{type_value.size}<{operand_spelling(type_value.element_type)}>"
-    if isinstance(type_value, A.MatrixType):
-        return f"mat{type_value.cols}x{type_value.rows}<{operand_spelling(type_value.element_type)}>"
-    if isinstance(type_value, A.NamedType) and type_value.generic_args:
-        arguments = ", ".join(operand_spelling(arg) for arg in type_value.generic_args)
-        return f"{type_value.name}<{arguments}>"
-    return str(getattr(type_value, "name", type_value))
 
 
 def bfloat_lanes(type_value):
@@ -191,8 +155,8 @@ def _scalar_or_vector_bytes(type_value, operand, layout):
     if value is None:
         return None
     if value.kind == "b":
-        if layout == "metal":
-            return _vector_bytes(value.lanes, 1, operand, layout)
+        if layout in _BOOL_BYTES:
+            return _vector_bytes(value.lanes, _BOOL_BYTES[layout], operand, layout)
         raise SizeofUnsupportedError(
             operand,
             "bool has no portable size: C++ leaves it to the implementation ([expr.sizeof]/1), MSL stores it in one "
@@ -202,7 +166,7 @@ def _scalar_or_vector_bytes(type_value, operand, layout):
 
 
 def _vector_bytes(lanes, scalar_bytes, operand, layout):
-    if lanes == 3:
+    if lanes == 3 and layout != "hlsl":
         if layout == "metal":
             return 4 * scalar_bytes
         raise SizeofUnsupportedError(
@@ -236,12 +200,36 @@ def _metal_matrix_bytes(type_value, operand):
     return int(columns) * _vector_bytes(int(rows), element.bits // 8, operand, "metal")
 
 
+def _component_bytes(type_value, operand):
+    """HLSL's size of a matrix: the bytes of its components."""
+    if isinstance(type_value, A.MatrixType):
+        element, columns, rows = (
+            type_value.element_type,
+            type_value.cols,
+            type_value.rows,
+        )
+        return int(columns) * int(rows) * _type_bytes(element, operand, {}, "hlsl")
+    text = type_value.strip()
+    match = _FLOAT_MATRIX.fullmatch(text)
+    if match:
+        element = "half" if match.group(1) else "float"
+        columns, rows = match.group(2), match.group(3) or match.group(2)
+    else:
+        match = _ELEMENT_MATRIX.fullmatch(text)
+        if match is None:
+            raise SizeofUnsupportedError(operand, "the matrix type is not known")
+        element, columns, rows = match.groups()
+        element = "double" if element == "dmat" else element
+        rows = rows or columns
+    return int(columns) * int(rows) * _type_bytes(element, operand, {}, "hlsl")
+
+
 def sizeof_type_bytes(
     type_value, *, constants=None, target=None, layout="portable", aliases=None
 ):
     """The byte size of a CrossGL type (a ``TypeNode`` or a spelling); raises :class:`SizeofUnsupportedError`.
 
-    ``layout`` is ``"portable"`` for ``sizeof`` and ``"metal"`` for ``metal_sizeof``. ``aliases``, a
+    ``layout`` is one of the values of ``SIZEOF_LAYOUTS``. ``aliases``, a
     :class:`.integral_types.ProgramTypeAliases`, gives the types the program's type aliases name.
     """
     operand = operand_spelling(type_value)
@@ -267,7 +255,7 @@ def _type_bytes(type_value, operand, constants, layout, aliases=None):
                 match.group(1), operand, constants, layout, aliases
             )
     if isinstance(type_value, A.ArrayType):
-        count = _literal_int(type_value.size)
+        count = literal_int(type_value.size)
         if count is None and isinstance(type_value.size, A.IdentifierNode):
             count = constants.get(type_value.size.name)
         if count is None:
@@ -283,6 +271,8 @@ def _type_bytes(type_value, operand, constants, layout, aliases=None):
     ):
         if layout == "metal":
             return _metal_matrix_bytes(type_value, operand)
+        if layout == "hlsl":
+            return _component_bytes(type_value, operand)
         raise SizeofUnsupportedError(
             operand,
             "a matrix's size depends on the target's column layout (MSL pads 3-component columns to four)",
@@ -297,19 +287,10 @@ def _type_bytes(type_value, operand, constants, layout, aliases=None):
         (
             "the type is not a scalar, a vector, a matrix or a sized array of them; a structure's layout is the "
             "target's"
-            if layout == "metal"
+            if layout != "portable"
             else "the type is not a scalar, a 2- or 4-component vector or a sized array of them; a structure's layout "
             "is the target's"
         ),
-    )
-
-
-def is_sizeof_call(node) -> bool:
-    callee = getattr(node, "function", None)
-    return (
-        isinstance(node, A.FunctionCallNode)
-        and isinstance(callee, A.IdentifierNode)
-        and callee.name in SIZEOF_LAYOUTS
     )
 
 
@@ -339,16 +320,16 @@ def _computes_promoted(node):
 
 
 class _Folder:
-    def __init__(self, program, target):
+    def __init__(self, program, target, lowers_members=False):
+        self.lowers_members = lowers_members
         self.program = program
         self.target = target
-        self.native = target in _NATIVE_SIZEOF_TARGETS
+        self.native = target in NATIVE_SIZEOF_TARGETS
         self.scope = TypeScope(program)
         self.constants = {}
         self.generic_names = []
-        self.views = (
-            None  # The layouts of the program's structures, once one is asked for.
-        )
+        # The layouts of the program's structures, once one is asked for.
+        self.views = self.sizes = None
         self.folded = 0
 
     @cached_property
@@ -364,7 +345,7 @@ class _Folder:
         for constant in getattr(self.program, "constants", None) or []:
             self.visit_children(constant)
             self.scope.declare(constant.name, constant.const_type)
-            value = _literal_int(getattr(constant, "value", None))
+            value = literal_int(getattr(constant, "value", None))
             if value is not None:
                 self.constants[constant.name] = value
         for cbuffer in getattr(self.program, "cbuffers", None) or []:
@@ -394,7 +375,7 @@ class _Folder:
             self.visit_children(variable)
             self.scope.declare(variable.name, variable.var_type)
             if "const" in {str(q) for q in variable.qualifiers or []}:
-                value = _literal_int(getattr(variable, "initial_value", None))
+                value = literal_int(getattr(variable, "initial_value", None))
                 if value is not None:
                     self.constants[variable.name] = value
 
@@ -446,7 +427,7 @@ class _Folder:
         if isinstance(operand, A.ArrayAccessNode) and isinstance(
             operand.array_expr, A.IdentifierNode
         ):
-            count = _literal_int(operand.index_expr)
+            count = literal_int(operand.index_expr)
             if count is None and isinstance(operand.index_expr, A.IdentifierNode):
                 count = self.constants.get(operand.index_expr.name)
             if count is not None:
@@ -496,7 +477,7 @@ class _Folder:
         if _mentions(type_value, generic):
             if native:
                 return call
-            if self.target not in _SPECIALIZING_TARGETS:
+            if self.target not in SPECIALIZING_TARGETS:
                 raise SizeofUnsupportedError(
                     operand_spelling(type_value),
                     "the operand names a type parameter, and this target's generator does not size it in each "
@@ -519,31 +500,52 @@ class _Folder:
         except SizeofUnsupportedError:
             if native:
                 return call
-            size = self.structure_bytes(type_value) if layout == "metal" else None
+            size = (
+                None
+                if layout == "portable"
+                else self.structure_bytes(type_value, layout)
+            )
+            if size is None and layout == "hlsl" and self.lowers_members:
+                return call
             if size is None:
                 raise
         self.folded += 1
+        if layout == "hlsl":
+            return A.LiteralNode(size, A.PrimitiveType("uint"))
         return A.LiteralNode(size, A.PrimitiveType("int"))
 
-    def structure_bytes(self, type_value):
-        """The size that MSL gives a structure of the program, or ``None`` for another type."""
+    def structure_bytes(self, type_value, layout):
+        """The size that MSL or HLSL gives a structure of the program, or ``None`` for another type."""
         # Imported here because the layouts of structures are built on the sizes in this module.
+        from .concrete_generics import _parsed_type
         from .memory_views import ViewWords, _ViewError
+        from .structure_sizes import HlslSizes
+        from .structured_layouts import StructuredLayoutUnsupportedError
 
+        if isinstance(type_value, str):
+            type_value = _parsed_type(type_value)
         type_value = self.aliases.resolve_type(type_value)
         if not isinstance(type_value, (A.NamedType, A.ArrayType)):
             return None
-        if self.views is None:
-            self.views = ViewWords(self.program, "metal")
         try:
+            if layout == "hlsl":
+                if self.sizes is None:
+                    self.sizes = HlslSizes(self.program)
+                return self.sizes.size(type_value)
+            if self.views is None:
+                self.views = ViewWords(self.program, layout)
             return self.views.stride(self.views.shape(type_value))
-        except _ViewError:
+        except (_ViewError, StructuredLayoutUnsupportedError):
             return None
 
 
-def fold_sizeof_values(program, target) -> int:
-    """Replace ``sizeof`` and ``metal_sizeof`` calls by their byte count, refusing unsizable ones; returns how many."""
+def fold_sizeof_values(program, target, lowers_members=False) -> int:
+    """Replace ``sizeof``, ``metal_sizeof`` and ``hlsl_sizeof`` calls by their byte count, refusing unsizable ones; returns how many.
+
+    ``lowers_members`` leaves the HLSL structures without a size: bit-fields and integer matrices get one when their
+    passes have run.
+    """
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target in _KEEP_TARGETS:
         return 0
-    return _Folder(program, target).run()
+    return _Folder(program, target, lowers_members).run()

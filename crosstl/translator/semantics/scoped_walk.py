@@ -19,7 +19,7 @@ def program_stages(program):
     return list(stages.values()) if isinstance(stages, dict) else list(stages)
 
 
-def _shared_argument_names(program):
+def entry_declarations(program):
     """Entry point -> the globals and constant buffers that stand for its arguments, where another's has its name."""
     owners, users = {}, {}
     for declaration in [
@@ -92,7 +92,7 @@ class ScopedWalker:
             self._declare_variable(variable)
         for cbuffer in getattr(program, "cbuffers", None) or []:
             self.scope.declare_cbuffer(cbuffer)
-        self._entry_declarations = _shared_argument_names(program)
+        self._entry_declarations = entry_declarations(program)
 
     def _declare_variable(self, variable):
         if getattr(variable, "is_type_alias", False):

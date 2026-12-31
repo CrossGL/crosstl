@@ -238,10 +238,19 @@ referenced buffers alive, in bounds and aligned as declared by the source.
 The generated HLSL uses DXC's ``vk::RawBufferLoad`` and ``vk::RawBufferStore``
 with a byte address and the alignment guaranteed at that offset. Compile
 with ``-spirv -fspv-target-env=vulkan1.2``. Aggregate accesses follow the
-declared member offsets and array and matrix strides. The profile rejects
-atomics through a buffer reference, coherent or volatile accesses and
-8-bit or 16-bit elements. Standard DirectX output continues to reject
-Vulkan buffer references.
+declared member offsets and array and matrix strides.
+
+For signed or unsigned 32-bit and 64-bit integer atomics, the generated
+HLSL calls ``Interlocked`` operations on ``vk::BufferPointer``. Add,
+minimum, maximum, bitwise AND, OR and XOR, exchange and compare-exchange
+return the previous value. Use DXC with ``vk::BufferPointer`` support
+and a Shader Model 6.6 profile. Provide naturally aligned addresses and
+enable ``shaderBufferInt64Atomics`` for 64-bit operations.
+
+GLSL atomics must use relaxed memory semantics. CrossTL rejects stronger
+ordering, coherent or volatile accesses through a reference, and 8-bit
+or 16-bit elements. Standard DirectX output continues to reject Vulkan
+buffer references.
 
 Domain Shaders without Their Hull Shader
 ----------------------------------------

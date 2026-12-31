@@ -9,8 +9,8 @@ import pytest
 import crosstl
 from crosstl import _crosstl as ct
 from crosstl.translator.codegen import get_codegen
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 from .test_memory_views import _run, _vulkan_runtime
 from .test_metal_double_copies import _translate
@@ -62,10 +62,11 @@ def test_entry_selection_retries_only_reachable_calls(tmp_path, suffix):
     )
     assert "float pick(" in code and "return x + y;" in code
     for entry in (None, "product"):
-        with pytest.raises(MetalLoweringRefused, match="double"):
-            crosstl.translate(
-                str(path), backend="metal", entry_point=entry, format_output=False
-            )
+        code = crosstl.translate(
+            str(path), backend="metal", entry_point=entry, format_output=False
+        )
+        assert "return cgl_double_mul(x, y);" in code
+        assert has_no_double(code)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
@@ -77,10 +78,11 @@ def test_entry_selection_retries_only_reachable_calls(tmp_path, suffix):
         "short z = i; out[i] += pick(z, z);",
     ],
 )
-def test_a_second_call_cannot_be_guessed(tmp_path, suffix, use):
+def test_a_second_call_takes_its_own_overload(tmp_path, suffix, use):
     source = SOURCE.replace("pick(a[i], b[i]);", "pick(a[i], b[i]); " + use)
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, source)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    buffers = [("f", [1.5, -2.0, 4.0]), ("f", [3.0, 0.5, -8.0]), ("f", [0.0] * 3)]
+    assert_same_values(tmp_path, source, buffers, 3, "." + suffix)
 
 
 def _example():

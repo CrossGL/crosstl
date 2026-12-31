@@ -1,11 +1,10 @@
-"""``M_PI`` and the other ``double`` constants of C's ``<math.h>`` in Metal output.
+"""``M_PI`` and the other ``double`` constants of C's ``<math.h>`` for targets without ``double``.
 
-Metal has neither the names nor ``double``. Its output copied the name, and ``sin(x * M_PI)`` was refused.
+Metal and WGSL have neither the names nor ``double``. Metal output copied the name.
 
 The macro stands for ``3.14159265358979323846``, and an importer reads that literal as one without a suffix: it takes
 the type its context requires. The name is now treated alike. It becomes such a literal, except where another operand
-or the place the value goes to makes the arithmetic ``double``: Metal output refuses the program there, as it does
-for every other ``double``.
+or the place the value goes to makes the arithmetic ``double``, which :mod:`.software_doubles` computes in integers.
 
 The targets that have ``double`` compute ``x * M_PI`` in it, as C does (``predefined_constants``).
 
@@ -29,12 +28,13 @@ from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = ["lower_double_math_constants"]
 
+_TARGETS = frozenset({"gles", "metal", "wgsl"})
 _ARITHMETIC = frozenset({"+", "-", "*", "/", "%"})
 
 
 def lower_double_math_constants(program, target) -> None:
-    """Write the ``double`` constants of ``<math.h>`` as literals for Metal."""
-    if target == "metal" and isinstance(program, A.ShaderNode):
+    """Write the ``double`` constants of ``<math.h>`` as literals for a target without ``double``."""
+    if target in _TARGETS and isinstance(program, A.ShaderNode):
         _DoubleConstants(program).run_program()
 
 
@@ -143,5 +143,5 @@ class _DoubleConstants(ScopedWalker):
                     for types in overloads
                 )
             values = [node, *(node.arguments or [])]
-            return any(_is_double(infer(value)) for value in values)
+            return used or any(_is_double(infer(value)) for value in values)
         return False

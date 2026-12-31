@@ -470,6 +470,8 @@ class CudaParser(
                 self.parse_template_declaration()
             elif self.is_namespace_alias_start():
                 self.parse_namespace_alias()
+            elif self.current_token[0] == "NAMESPACE":
+                self.skip_namespace_header()
             elif self.is_type_alias_start():
                 aliases = self.parse_type_alias()
                 if isinstance(aliases, list):

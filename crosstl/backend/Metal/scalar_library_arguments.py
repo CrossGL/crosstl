@@ -8,11 +8,15 @@ conversion down, ``min(c, float16(n))``, wherever it can change the value.
 
 ``max(b, 1e-6f)`` with a ``bfloat b`` calls ``float max(float, float)``: the library has no ``bfloat`` overload of
 these functions, and a ``float`` converts to a ``bfloat`` only explicitly. That conversion is written down as well.
+
+Few functions of the other languages take a number beside a vector. For those that do not, such as ``fma(s, v, v)`` and
+``atan2(v, 1.0)``, :func:`widen_scalar_library_arguments` writes the vector that Metal makes of the number.
 """
 
 from __future__ import annotations
 
 import struct
+from copy import copy
 from typing import Any
 
 from .library_overloads import (
@@ -20,9 +24,23 @@ from .library_overloads import (
     library_parameter_lists,
     library_type_spelling,
 )
-from .MetalAst import FunctionCallNode
+from .MetalAst import FunctionCallNode, VectorConstructorNode
 
-__all__ = ["convert_scalar_library_arguments"]
+__all__ = ["convert_scalar_library_arguments", "widen_scalar_library_arguments"]
+
+# The calls with a number beside vectors that every target writes: the functions, and the places of the numbers.
+_WITH_NUMBERS = {
+    "max": (0, 1),
+    "min": (0, 1),
+    "fmax": (0, 1),
+    "fmin": (0, 1),
+    "fmod": (0, 1),
+    "pow": (0, 1),
+    "clamp": (1, 2),
+    "mix": (0, 1, 2),
+    "smoothstep": (0, 1, 2),
+    "step": (0,),
+}
 
 _INTEGER_BITS = {
     "char": 8,
@@ -122,25 +140,63 @@ def _convert_bfloats_to_float(converter, name, expr, types, arguments) -> None:
             arguments[index] = f"{converter.map_type('float')}({arguments[index]})"
 
 
-def convert_scalar_library_arguments(
-    converter: Any, name: str | None, expr: Any, arguments: list[str]
-) -> None:
-    """Convert ``arguments``, the CrossGL of a call of the library function ``name``, where Metal converts them."""
-    if name not in LIBRARY_OVERLOAD_NAMES or len(arguments) < 2:
-        return
+def _argument_types(converter, arguments):
+    """``(element type, width)`` of each argument in the library's spelling, or ``None`` if one is unknown."""
     types = []
-    for argument in expr.args:
+    for argument in arguments:
         metal_type = converter.expression_metal_type(argument)
         if metal_type is None:
-            return
+            return None
         element, width = converter.metal_small_vector_type_parts(metal_type) or (
             converter.normalized_metal_type(converter.resolve_type_alias(metal_type)),
             1,
         )
         element = library_type_spelling(element, 1)
         if element is None:
-            return
+            return None
         types.append((element, width))
+    return types
+
+
+def widen_scalar_library_arguments(converter: Any, name: str | None, expr: Any) -> Any:
+    """``expr``, a call of the library function ``name``, with a vector for each number that Metal makes one of."""
+    arguments = getattr(expr, "args", None) or []
+    if name not in LIBRARY_OVERLOAD_NAMES or len(arguments) < 2:
+        return expr
+    types = _argument_types(converter, arguments)
+    if types is None or len({width for _element, width in types}) == 1:
+        return expr
+    parameters = _selected_parameters(name, types)
+    if parameters is None:
+        return expr
+    widened = [
+        (
+            VectorConstructorNode(parameter, [argument])
+            if width == 1
+            and parameter[-1:].isdigit()
+            and index not in _WITH_NUMBERS.get(name, ())
+            else argument
+        )
+        for index, (argument, (_element, width), parameter) in enumerate(
+            zip(arguments, types, parameters)
+        )
+    ]
+    if all(new is old for new, old in zip(widened, arguments)):
+        return expr
+    call = copy(expr)
+    call.args = widened
+    return call
+
+
+def convert_scalar_library_arguments(
+    converter: Any, name: str | None, expr: Any, arguments: list[str]
+) -> None:
+    """Convert ``arguments``, the CrossGL of a call of the library function ``name``, where Metal converts them."""
+    if name not in LIBRARY_OVERLOAD_NAMES or len(arguments) < 2:
+        return
+    types = _argument_types(converter, expr.args)
+    if types is None:
+        return
     if len({width for _element, width in types}) == 1:
         _convert_bfloats_to_float(converter, name, expr, types, arguments)
         return

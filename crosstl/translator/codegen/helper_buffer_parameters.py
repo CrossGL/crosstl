@@ -287,16 +287,27 @@ class _HelperBufferParameters:
             uses["forwarded"].append((callee, position))
         return uses
 
-    def call_sites(self):
-        sites = []
+    def call_sites(self, valid):
+        callees = {function_id for function_id, _ in valid}
         for caller in self.functions:
             if caller.body is None:
                 continue
-            for node in self.body_index(caller).calls:
+            # Helpers with a candidate parameter already have an index. Other
+            # callers need only a stream of calls, not every node's parent.
+            index = self.body_indexes.get(id(caller))
+            calls = (
+                index.calls
+                if index is not None
+                else (
+                    node
+                    for node, _, _ in _walk_with_parents(caller.body)
+                    if isinstance(node, FunctionCallNode)
+                )
+            )
+            for node in calls:
                 callee = self.unique_function(_call_name(node))
-                if callee is not None:
-                    sites.append((caller, callee, list(node.arguments or [])))
-        return sites
+                if callee is not None and id(callee) in callees:
+                    yield caller, callee, node.arguments or []
 
     def argument_supported(self, caller, argument, valid):
         # The pointer ABI resolves `root + offset` arguments to the root's view
@@ -321,9 +332,11 @@ class _HelperBufferParameters:
             classified = self.body_uses(function, parameter.name)
             if classified is not None:
                 uses[key] = classified
+        if not uses:
+            return self.ast
         valid = set(uses)
         sites = {}
-        for caller, callee, arguments in self.call_sites():
+        for caller, callee, arguments in self.call_sites(valid):
             sites.setdefault(id(callee), []).append((caller, arguments))
         changed = True
         while changed:

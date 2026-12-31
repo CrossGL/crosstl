@@ -354,6 +354,28 @@ samples the texture is refused.
 A texture whose texels are changed atomically (``atomic_fetch_add`` and its kin,
 Metal 3.1) is declared with the format ``r32ui`` or ``r32i``.
 
+.. _doubles-in-integers:
+
+Doubles
+-------
+
+Metal, WGSL and GLSL ES have no ``double``. The output holds one as its 64 bits: a
+``uint64_t`` in Metal, a pair of 32-bit words in the other two. Buffers and constant
+blocks keep the bytes that the host wrote. Addition, subtraction, multiplication,
+division, remainder, ``sqrt``, ``fma``, comparisons and conversions call integer functions
+that round to nearest, with subnormals, infinities and signed zeros, as a machine with
+binary64 does. ``sin``, ``exp``, ``pow`` and the other functions run the algorithms that
+Direct3D and Vulkan output use, in the same arithmetic. A value that is only copied keeps
+its bits, NaN payloads included.
+
+One operation takes dozens of integer instructions, so such a kernel is much slower than
+one in ``float``. Where the precision isn't needed, change the type in the source.
+
+A specialization constant of type ``double`` is a function constant of type ``ulong`` in
+Metal, and the host sets it to the bits of the number. WGSL and GLSL ES refuse such a
+constant. Atomics and subgroup operations on doubles are refused in all three, with the
+code ``project.translate.<target>-double-unsupported``.
+
 Importing a visible function table
 ----------------------------------
 

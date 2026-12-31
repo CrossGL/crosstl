@@ -14,6 +14,9 @@ from crosstl.translator.wide_image_types import (
 )
 
 from ..bit_field_members import BitFieldRun
+from ..DirectX.local_template_constants import (
+    write_local_constants_in_template_arguments,
+)
 from ..import_refusals import SlangImportRefused
 from ..paired_results import store_both_results
 from ..storage_image_texels import (
@@ -866,6 +869,7 @@ class SlangToCrossGLConverter(
         lift_member_types(ast)
         convert_number_methods(ast)
         import_hit_objects(ast)
+        write_local_constants_in_template_arguments(ast)
         split_resource_structures(ast)
         gather_loose_uniforms(ast, self.has_explicit_stage_attribute)
         import_objects(ast, self.target)

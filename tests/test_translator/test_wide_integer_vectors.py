@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-import crosstl
 from tests.test_translator.test_memory_views import _results
 
 KERNEL = """#include <metal_stdlib>
@@ -81,12 +80,29 @@ def test_operations_work_lane_by_lane(tmp_path, target):
     ]
 
 
-def test_a_vector_member_of_a_structure_is_refused(tmp_path):
-    path = tmp_path / "s.metal"
-    path.write_text("""#include <metal_stdlib>
+MEMBERS = """#include <metal_stdlib>
 using namespace metal;
-struct S { uint a; ulong2 b; };
-kernel void run(device S* s [[buffer(0)]]) { s[0].b = s[1].b; }
-""")
-    with pytest.raises(Exception, match="a vector of 64-bit integers in a structure"):
-        crosstl.translate(str(path), backend="wgsl", format_output=False)
+struct S { uint a; ulong2 b; ushort c; long3 d; ulong e; };
+void bump(thread S& s, ulong2 by) { s.b += by; s.d.z -= 1; }
+kernel void run(device S* s [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  S t = s[1];
+  bump(t, ulong2(1, 1ul << 33));
+  t.e = t.b.y + t.a;
+  s[0] = t;
+  s[0].d.xy = t.d.zx * 2;
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "wgsl"])
+def test_a_vector_member_of_a_structure_keeps_its_place(tmp_path, target):
+    """``S`` takes 128 bytes: ``a`` at 0, ``b`` at 16, ``c`` at 32, ``d`` at 64 and ``e`` at 96."""
+
+    def record(a, b, d, e):
+        words = [a, 0, 0, 0, *_words(b), 0, 0, 0, 0, 0, 0, 0, 0]
+        return words + _words(d) + [0, 0] + _words([e]) + [0] * 6
+
+    second = record(5, [(1 << 32) - 1, 3], [-1, 1 << 40, 0], 9)
+    (found,) = _results(tmp_path, target, MEMBERS, ".metal", [[0] * 32 + second])
+    b = [1 << 32, 3 + (1 << 33)]
+    assert found == record(5, b, [-2, -2, -1], b[1] + 5) + second

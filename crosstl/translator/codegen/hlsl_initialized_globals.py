@@ -16,9 +16,14 @@ form, as does an uninitialized one, which has no value of its own for the genera
 
 from __future__ import annotations
 
+from ..semantics.program_constants import is_program_constant, program_constant_byte
 from .hlsl_struct_initializers import hlsl_brace_struct_initializer
 
-__all__ = ["hlsl_initialized_private_global", "hlsl_static_global_initializer"]
+__all__ = [
+    "hlsl_initialized_private_global",
+    "hlsl_program_constant",
+    "hlsl_static_global_initializer",
+]
 
 # Qualifiers under which a program-scope declaration is not private per-invocation storage.
 _SHARED_QUALIFIERS = frozenset(
@@ -37,13 +42,6 @@ _SHARED_QUALIFIERS = frozenset(
 )
 
 
-def _is_program_constant(node):
-    return any(
-        str(getattr(attribute, "name", "")) == "hlsl_program_constant"
-        for attribute in getattr(node, "attributes", None) or []
-    )
-
-
 def hlsl_initialized_private_global(node, qualifier):
     """Whether ``node``, a program-scope value declared with HLSL ``qualifier``, needs ``static`` to keep its
     initializer."""
@@ -54,7 +52,16 @@ def hlsl_initialized_private_global(node, qualifier):
     qualifiers = {
         str(value).lower() for value in getattr(node, "qualifiers", None) or []
     }
-    return not qualifiers & _SHARED_QUALIFIERS and not _is_program_constant(node)
+    return not qualifiers & _SHARED_QUALIFIERS and not is_program_constant(node)
+
+
+def hlsl_program_constant(codegen, node, qualifier):
+    """The qualifiers of ``node`` and its `` : register(c4)``, which place a loose constant in ``$Globals``."""
+    if not is_program_constant(node):
+        return qualifier, ""
+    byte = program_constant_byte(node)
+    register = "" if byte is None else f" : register(c{byte // 16})"
+    return qualifier + codegen.hlsl_matrix_orientation_prefix(node), register
 
 
 def hlsl_static_global_initializer(codegen, node):

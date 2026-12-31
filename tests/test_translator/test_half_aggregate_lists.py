@@ -11,7 +11,6 @@ import textwrap
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.half import HalfFloatUnsupportedError
 
 PROGRAM = textwrap.dedent("""
     shader Probe {
@@ -154,10 +153,10 @@ def test_values_that_are_half_already_are_unchanged(tmp_path):
     assert "S(vec2<f32>(h, 1.0), h, x);" in translate(tmp_path, "wgsl", "", body)
 
 
-def test_wgsl_refuses_a_double_value(tmp_path):
+def test_wgsl_rounds_a_double_value_once(tmp_path):
     # Rounding to float first can give another half than rounding once.
-    with pytest.raises(HalfFloatUnsupportedError, match="a double converted to half"):
-        translate(tmp_path, "wgsl", "", "S s = {{x, 1.0}, double(x), x};")
+    output = translate(tmp_path, "wgsl", "", "S s = {{x, 1.0}, double(x), x};")
+    assert "cgl_half_round(f32(cgl_odd_float(cgl_double_from_float(x))))" in output
 
 
 def test_spirv_rounds_a_double_value_once(tmp_path):
