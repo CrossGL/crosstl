@@ -354,6 +354,27 @@ samples the texture is refused.
 A texture whose texels are changed atomically (``atomic_fetch_add`` and its kin,
 Metal 3.1) is declared with the format ``r32ui`` or ``r32i``.
 
+Importing a visible function table
+----------------------------------
+
+When a Metal parameter has type ``visible_function_table<F>``, declare
+``F`` with a function typedef or a ``using`` alias. CrossTL can translate
+indexed calls if the same source file defines the matching ``[[visible]]``
+functions. It can also pass the table on to helpers that take the same
+table type.
+
+Bind a read-only buffer of 32-bit unsigned integers at the original buffer
+index. Give each slot the zero-based index of its function in definition
+order. Count only visible functions with the matching return and parameter
+types, including address spaces and pointee qualifiers. Every used slot must
+have a valid index.
+
+For example, if the matching functions are ``add`` then ``subtract``,
+the buffer ``[1, 0, 1]`` makes slots 0 and 2 call ``subtract`` and slot 1
+call ``add``. The shader reads the slot at run time. Multiple tables with
+the same signature can use different buffers. A table whose functions
+are defined outside the file stays an opaque Metal resource.
+
 Ray Tracing Pipelines
 ---------------------
 
