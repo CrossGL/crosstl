@@ -1,0 +1,2 @@
+- Metal output computes 8- and 16-bit integers in Metal's own types (`char`, `uchar`, `short`, `ushort` and their vectors) instead of 32-bit variables that are converted after each operation, and passes narrow structure members to reference parameters directly.
+- Metal output declares compute inputs, function constants and vertex numbers with 16-bit types where the program does, converts texture offsets, coordinates and levels to 32 bits, and gives 8-bit colour outputs 16-bit components.

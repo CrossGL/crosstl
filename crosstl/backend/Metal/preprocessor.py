@@ -78,6 +78,7 @@ from .defaulted_template_arguments import (
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
+from .discarded_statements import without_discarded_statements
 from .elaborated_types import name_elaborated_types
 from .elided_static_members import (
     has_dependent_member,
@@ -149,6 +150,7 @@ from .nested_namespace_names import (
     qualified_names,
     with_plain_structure_names,
 )
+from .number_typedefs import expand_number_typedefs
 from .numeric_limits_constants import (
     fold_numeric_limits_constants,
     numeric_limits_constant_template_names,
@@ -530,6 +532,7 @@ class MetalPreprocessor(
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
         code = name_elaborated_types(normalize_typedef_declarators(code))
+        code = expand_number_typedefs(self, code)
         code = name_array_parameters(code)
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
@@ -3010,6 +3013,7 @@ class MetalPreprocessor(
         )
         materialized = fold_integral_constant_function_arithmetic(self, materialized)
         materialized = integral_constants_as_numbers(self, materialized)
+        materialized = without_discarded_statements(self, materialized)
         if self._instantiated_aliases is not None:
             materialized = self._instantiated_aliases.expand(materialized)
         materialized = self._rename_function_definition(

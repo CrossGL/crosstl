@@ -18,6 +18,7 @@ from .slang_type_names import (
     literal_type,
     matrix_parts,
     split_generic,
+    substitute,
     vector_parts,
 )
 from .SlangAst import (
@@ -283,6 +284,8 @@ class ExpressionTypes:
             return struct.name
         if _CONSTRUCTIBLE.fullmatch(name):
             return name
+        if base_name in ("vector", "matrix") and explicit_args:
+            return substitute(self.resolved(name), {})
         variable = self.lookup(name)
         if str(variable).startswith("lambda:"):
             function = self.functions[variable.partition(":")[2]][0]

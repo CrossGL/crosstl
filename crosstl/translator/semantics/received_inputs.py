@@ -8,12 +8,18 @@ one that the first statements fill. The rest of the entry point and the function
 from __future__ import annotations
 
 from .. import ast as A
+from .argument_buffer_data import _type_names
 from .builtin_input_reads import _declared, _fresh, _program_names
-from .hub_types import iter_functions
+from .hub_types import iter_functions, iter_structs
 from .nested_stage_interfaces import assign, interface_type_names
 from .stage_varyings import int_literal
 
-__all__ = ["receive_apart", "release_structure", "structure_users"]
+__all__ = [
+    "receive_apart",
+    "release_structure",
+    "structure_users",
+    "stage_uses_structure",
+]
 
 
 def receive_apart(program, structs, entry, parameter, received, value):
@@ -92,9 +98,32 @@ def _insert_after(program, struct, other):
                 return
 
 
+def _containers(program, name):
+    """The structure itself and all structures that contain it, including through arrays."""
+    parents = {}
+    for struct in iter_structs(program):
+        for member in struct.members or []:
+            for inner in _type_names(member.member_type):
+                parents.setdefault(inner, set()).add(struct.name)
+    seen, pending = {name}, [name]
+    while pending:
+        more = parents.get(pending.pop(), set()) - seen
+        pending.extend(more)
+        seen.update(more)
+    return seen
+
+
+def stage_uses_structure(program, struct, *, without=frozenset()):
+    """Does a stage outside ``without`` still use the semantics of this structure?"""
+    types = interface_type_names(program, without=without)
+    return struct.name in types or not types.isdisjoint(
+        _containers(program, struct.name)
+    )
+
+
 def release_structure(program, struct) -> None:
     """Remove what places the members of ``struct`` between stages, if no entry point takes it any more."""
-    if struct.name not in interface_type_names(program):
+    if not stage_uses_structure(program, struct):
         for member in struct.members:
             member.attributes, member.qualifiers = [], []
 
@@ -102,14 +131,7 @@ def release_structure(program, struct) -> None:
 def structure_users(program, name):
     """The functions of ``program`` that take, return or declare a value of the structure ``name``."""
 
-    def names(kind):
-        while isinstance(kind, A.ArrayType):
-            kind = kind.element_type
-        found = {str(getattr(kind, "name", None))}
-        for argument in getattr(kind, "generic_args", None) or []:
-            found |= names(argument)
-        return found
-
+    containing = _containers(program, name)
     users = []
     for function in iter_functions(program):
         kinds = [function.return_type]
@@ -120,6 +142,6 @@ def structure_users(program, name):
                 for node in function.body.walk()
                 if isinstance(node, A.VariableNode)
             ]
-        if any(name in names(kind) for kind in kinds):
+        if any(not containing.isdisjoint(_type_names(kind)) for kind in kinds):
             users.append(function)
     return users

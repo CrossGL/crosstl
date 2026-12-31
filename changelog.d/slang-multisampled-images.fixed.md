@@ -1,0 +1,1 @@
+Slang's `RWTexture2DMS<float4, 4>` with a sample count, its texels `image[location, sample]`, and `texture[location]` of a `Texture2DMS` are read. All of them were refused. A `[format]` on a multisampled image is no longer dropped.

@@ -32,7 +32,7 @@ from ..validation import (
     collect_cbuffer_member_global_conflicts,
     collect_duplicate_cbuffer_names,
 )
-from .array_utils import format_c_style_array_declaration, split_array_type_suffix
+from .array_utils import format_c_style_array_declaration
 from .barrier_peephole import merge_adjacent_metal_barriers
 from .call_graph import validate_recursion_free
 from .entry_selection import entry_function_names, entry_type_references
@@ -66,6 +66,8 @@ from .metal_keyword_identifiers import (
 )
 from .metal_library_functions import rename_msl_library_functions
 from .metal_namespace_names import rename_metal_namespace_names
+from .metal_narrow_color_outputs import widen_metal_color_outputs
+from .metal_narrow_vectors import NARROW_COMPONENTS
 from .metal_post_tessellation import lower_metal_post_tessellation
 from .metal_ray_pipeline import is_native_ray_struct, lower_metal_ray_pipeline
 from .metal_reported_hits import lower_metal_reported_hits
@@ -426,6 +428,7 @@ class MetalProgramEntryMixin:
 
     def render_checked_program(self, ast, target_stage=None):
         """Render the program and refuse the types the Metal language does not have."""
+        source = ast
         ast = assign_generic_pointer_spaces(
             ast, self.refuse_lowering, typed_pointers=True
         )
@@ -433,7 +436,10 @@ class MetalProgramEntryMixin:
         self.written_foreign_type_names = set()
         self.metal_safe_math = metal_safe_math_requested(ast)
         try:
-            output = self.render_program(ast, target_stage)
+            if ast is source:
+                output = self.render_program(ast, target_stage)
+            else:
+                output = self._render_pointer_copy(ast, target_stage)
             refuse_written_foreign_types(
                 output, self.written_foreign_type_names, "Metal"
             )
@@ -455,7 +461,7 @@ class MetalProgramEntryMixin:
         self.refusals.record(reason)
         return fallback
 
-    def rewrite_rendered_program(self, ast, target_stage):
+    def rewrite_rendered_program(self, ast, target_stage, *, private_copy=None):
         """The program ``render_program`` renders, with the Metal rewrites applied, and its stage."""
         target_stage = requested_stage_name(target_stage)
         ast = lower_metal_ray_pipeline(ast, self)
@@ -483,14 +489,16 @@ class MetalProgramEntryMixin:
         ast = rename_metal_namespace_names(ast, in_place=ast is not original)
         ast = rename_metal_keyword_parameters(ast)
         ast = lower_metal_post_tessellation(ast, self)
-        # Assigning argument tables either returns its input or a private deep copy.
+        # Intermediate rewrites can replace the root and share parts of the input.
+        # Only reuse the exact pointer copy or a fresh copy made for the tables.
         original = ast
-        ast = assign_metal_argument_tables(ast, self)
+        ast = assign_metal_argument_tables(ast, self, in_place=ast is private_copy)
         ast = rename_metal_shadowing_declarations(
-            ast, self, in_place=ast is not original
+            ast, self, in_place=ast is private_copy or ast is not original
         )
         refuse_unbound_metal_vertex_inputs(ast, self)
         ast = split_metal_stage_input_builtins(ast, self)
+        ast = widen_metal_color_outputs(ast)
         ast = lower_metal_helper_invocation_reads(ast, self.refuse_lowering)
         ast = offset_metal_draw_base_indices(ast, self)
         ast = lower_metal_reported_hits(ast, self.refuse_lowering)
@@ -641,7 +649,6 @@ class MetalProgramEntryMixin:
                         name,
                         specialization_id,
                         value_code,
-                        self.metal_native_narrow_bitcast_storage_type(const_type),
                     )
                     continue
                 self.refuse_lowering(refusal)
@@ -675,9 +682,7 @@ class MetalProgramEntryMixin:
             var_type = getattr(node, "var_type", getattr(node, "vtype", "float"))
             self.validate_metal_function_constant_type(node, var_type)
             # The host gives the constant a value of the declared type, which Metal compares with this one.
-            mapped_type = self.metal_native_narrow_bitcast_storage_type(
-                var_type
-            ) or self.map_type(var_type)
+            mapped_type = self.map_type(var_type)
             initial_value = getattr(node, "initial_value", None)
             if initial_value is not None:
                 self.refuse_lowering(
@@ -820,6 +825,7 @@ class MetalProgramEntryMixin:
             "uint64_t",
             "float",
             "half",
+            *NARROW_COMPONENTS,
         }
         if mapped_type in scalar_types:
             return True
@@ -1413,19 +1419,13 @@ class MetalProgramEntryMixin:
         code = f"struct {name} {{\n"
         dependencies = set()
         for field_name, field_type in fields:
-            mapped_type = self.metal_struct_storage_type(field_type)
+            mapped_type = self.map_type(field_type)
             declaration = format_c_style_array_declaration(mapped_type, field_name)
             code += f"    {declaration};\n"
             dependencies.update(self.metal_struct_type_dependencies(mapped_type))
         code += "};\n\n"
         dependencies.discard(name)
         return {"name": name, "dependencies": dependencies, "code": code}
-
-    def metal_struct_storage_type(self, value_type):
-        """Keep declared integer widths in aggregate storage, not arithmetic."""
-        base, suffix = split_array_type_suffix(self.type_name_string(value_type))
-        native = self.metal_native_narrow_bitcast_storage_type(base)
-        return native + suffix if native is not None else self.map_type(value_type)
 
     METAL_CONVERSION_RECEIVER_RE = re.compile(
         r"(?P<struct>[A-Za-z_][A-Za-z0-9_]*?)__operator_bool"

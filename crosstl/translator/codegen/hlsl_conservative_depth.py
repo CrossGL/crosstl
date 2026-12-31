@@ -15,9 +15,11 @@ A depth layout on anything other than the fragment depth output has no HLSL mean
 
 from __future__ import annotations
 
+import re
+
 from ..refusals import DirectXRefusal
 
-__all__ = ["hlsl_conservative_depth_semantic"]
+__all__ = ["hlsl_conservative_depth_semantic", "interpolate_conservative_position"]
 
 _DEPTH_SEMANTICS = {
     "depth_any": "SV_Depth",
@@ -26,6 +28,22 @@ _DEPTH_SEMANTICS = {
     "depth_less": "SV_DepthLessEqual",
 }
 _DEPTH_NAMES = {"gl_fragdepth", "sv_depth"}
+_CONSERVATIVE = re.compile(r":\s*SV_Depth(?:GreaterEqual|LessEqual)\b", re.IGNORECASE)
+_POSITION = re.compile(
+    r"(?P<before>^[ \t]*|[(,][ \t]*)(?P<declared>float4 \w+\s*:\s*SV_Position\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def interpolate_conservative_position(code):
+    """``code`` with the interpolation that a conservative depth output asks of the position a shader reads.
+
+    The validator of DXIL takes ``SV_Position`` beside such an output only as ``linear_noperspective_centroid`` or
+    ``linear_noperspective_sample``.
+    """
+    if not isinstance(code, str) or not _CONSERVATIVE.search(code):
+        return code
+    return _POSITION.sub(r"\g<before>noperspective centroid \g<declared>", code)
 
 
 def _attribute_name(attribute):

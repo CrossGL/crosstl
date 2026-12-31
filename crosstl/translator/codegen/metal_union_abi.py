@@ -61,7 +61,7 @@ def _text_layout(codegen, type_text, member, resolving):
     if not type_text or "*" in str(type_text) or "&" in str(type_text):
         return None
     # The spelling the member is declared with: narrow integers keep their width and ``@packed`` vectors their form.
-    mapped = codegen.metal_struct_storage_type(str(type_text))
+    mapped = codegen.map_type(str(type_text))
     mapped = str(codegen.metal_packed_storage_type(member, mapped)).strip()
     layout = metal_type_layout(mapped)
     if layout is not None:
@@ -116,7 +116,7 @@ def metal_struct_layout(codegen, struct, resolving=frozenset()):
         return None
     name = getattr(struct, "name", None)
     if name in codegen.metal_hlsl_struct_plans or (
-        # A stage interface widens narrow integer members, unless the structure has an explicit alignment.
+        # A stage interface declares some members with another type, unless the structure has an explicit alignment.
         "alignas" not in names and name in codegen.metal_stage_io_struct_names
     ):
         return None

@@ -81,6 +81,19 @@ def _names(node):
     return found
 
 
+def _only_called(name, node):
+    """Whether ``node`` uses ``name`` as the function of a call and nowhere else."""
+    for item in walk(node):
+        for key, value in vars(item).items():
+            if key in _NO_NAMES or (
+                key == "name" and isinstance(item, FunctionCallNode)
+            ):
+                continue
+            if name in (value if isinstance(value, (list, tuple)) else [value]):
+                return False
+    return True
+
+
 def _free_names(statements, own):
     """The names that the ``statements`` of a lambda with the parameters ``own`` use and do not declare."""
     found = set()
@@ -221,6 +234,7 @@ class _Lambdas:
                     scope.closures[str(node.name)] = closure
                     body[index : index + 1] = kept
                     index += len(kept)
+                    self.types.forget(scope.function)
                     continue
             body[index] = self.expression(node, scope)
             index += 1
@@ -269,7 +283,7 @@ class _Lambdas:
     def uses_are_followed(self, name, scope):
         """Whether every use of the closure ``name`` is a call, or an argument of a template of the program."""
         for item in walk(scope.function.body):
-            if is_lambda(item) and name in _names(item.statements):
+            if is_lambda(item) and not _only_called(name, item.statements):
                 return False
             for key, value in vars(item).items():
                 if key in _NO_NAMES:
@@ -289,7 +303,7 @@ class _Lambdas:
     def closure(self, node, scope, name, rest):
         """The closure for the lambda ``node`` and the copies it keeps, or ``None``."""
         function = scope.function
-        captures = self.captures(node, function)
+        captures = self.captures(node, function, self.inner_calls(node, scope))
         if captures is None:
             return None
         made_name = self.unused(f"{str(function.name).split('<')[0]}_{name}")
@@ -297,6 +311,7 @@ class _Lambdas:
         parameters = []
         changed = _changed(body, self.types.functions)
         later = _changed(rest, self.types.functions)
+        later |= self.changed_by_closures(rest, scope)
         for item, by_reference, value in captures:
             vtype = self.types.type_of(item if value is None else value, function)
             if vtype is None or vtype == "auto":
@@ -366,6 +381,17 @@ class _Lambdas:
             kept,
         )
 
+    @staticmethod
+    def changed_by_closures(statements, scope):
+        """The variables that the closures of ``scope`` change when ``statements`` call them or pass them on."""
+        used = _names(statements) & set(scope.closures)
+        return {
+            name
+            for closure in used
+            for name, vtype in scope.closures[closure].captured
+            if "&" in vtype
+        }
+
     def add(self, function, made):
         """Put the function ``made`` in front of ``function``."""
         lists = self.lists
@@ -389,9 +415,36 @@ class _Lambdas:
             return VariableNode(vtype, name)
         return {"type": vtype, "name": name}  # the form of the HIP parser
 
-    def captures(self, node, function):
-        """``(name, by reference, value)`` of each variable that ``node`` captures, or ``None``."""
-        default, found = None, {}
+    def inner_calls(self, node, scope):
+        """Rewrite the calls of closures of ``scope`` in the lambda ``node``, and return what those take.
+
+        A closure that captures another one holds what that one captured.
+        """
+        used = {
+            str(item.name): item
+            for item in walk(node.statements)
+            if isinstance(item, FunctionCallNode) and str(item.name) in scope.closures
+        }
+        for item in list(walk(node.statements)) if used else ():
+            if isinstance(item, FunctionCallNode) and str(item.name) in used:
+                self.enter(item, scope.closures[str(item.name)])
+        node.captures = [
+            item
+            for item in getattr(node, "captures", None) or []
+            if item["text"].lstrip("&") not in scope.closures
+        ]
+        return {
+            name: (name, "&" in vtype, None)
+            for closure in used
+            for name, vtype in scope.closures[closure].captured
+        }
+
+    def captures(self, node, function, found):
+        """``(name, by reference, value)`` of each variable that ``node`` captures, or ``None``.
+
+        ``found`` holds those that it captures for the closures it calls.
+        """
+        default = None
         for item in getattr(node, "captures", None) or []:
             text = item["text"]
             if text in ("=", "&"):

@@ -1,6 +1,7 @@
-"""Expose all bits of the two unsigned negations and their equality witness."""
+"""Expose unsigned negations and require every word of the four-block checks."""
 
 import numpy as np
+import pytest
 
 from tools.coverage import execution, gles_from_opencl, scalar_operators, webgl
 
@@ -39,25 +40,26 @@ def test_all_bits_remain_visible_even_if_both_sides_of_the_equality_change():
                 assert _observe(*changed) != expected
 
 
-def test_every_block_uses_the_original_inputs_and_is_required_by_the_host():
+@pytest.mark.parametrize("name", [NAME, "unsigned-float-conversion"])
+def test_every_block_uses_the_original_inputs_and_is_required_by_the_host(name):
     size = execution.THREADS
-    direct = execution.direct_inputs(NAME, "iin")
+    direct = execution.direct_inputs(name, "iin")
     np.testing.assert_array_equal(direct, execution.inputs("iin"))
-    (mixed,), _ = gles_from_opencl._inputs(("iin",), NAME)
+    (mixed,), _ = gles_from_opencl._inputs(("iin",), name)
     np.testing.assert_array_equal(mixed[:size], np.arange(size) % 16)
-    feature = construct_feature("gles", NAME)
+    feature = construct_feature("gles", name)
     for samples in (direct, mixed):
-        words = scalar_operators.expected(NAME, samples, size)
+        words = scalar_operators.expected(name, samples, size)
         assert words.size == 4 * size
-        assert not scalar_operators.mismatch(NAME, samples, words, size)
-        assert scalar_operators.mismatch(NAME, samples, words[:size], size)
+        assert not scalar_operators.mismatch(name, samples, words, size)
+        assert scalar_operators.mismatch(name, samples, words[:size], size)
         if samples is mixed:
             assert gles_from_opencl._expected(feature, words)
         for i in range(words.size):
             damaged = words.copy()
             damaged[i] ^= np.uint32(1)
             assert f"word {i}," in scalar_operators.mismatch(
-                NAME, samples, damaged, size
+                name, samples, damaged, size
             )
             if samples is mixed:
                 assert not gles_from_opencl._expected(feature, damaged)

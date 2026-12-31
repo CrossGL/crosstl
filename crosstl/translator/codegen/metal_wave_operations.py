@@ -29,60 +29,12 @@ from .metal_wave_extended import metal_wave_extension_call
 class MetalWaveOperationMixin:
     """Wave operation members of ``MetalCodeGen``."""
 
-    def metal_native_narrow_bitcast_storage_type(self, value_type):
-        raw_type = self.resolve_metal_type_alias(self.type_name_string(value_type))
-        if not raw_type:
+    def metal_narrow_integer_type(self, value_type):
+        """The Metal type of an 8- or 16-bit integer or of a vector of them, or ``None``."""
+        if value_type is None:
             return None
-        scalar_types = {
-            "char": "char",
-            "uchar": "uchar",
-            "short": "short",
-            "ushort": "ushort",
-            "int8": "char",
-            "int8_t": "char",
-            "i8": "char",
-            "uint8": "uchar",
-            "uint8_t": "uchar",
-            "u8": "uchar",
-            "int16": "short",
-            "int16_t": "short",
-            "i16": "short",
-            "uint16": "ushort",
-            "uint16_t": "ushort",
-            "u16": "ushort",
-        }
-        if raw_type in scalar_types:
-            return scalar_types[raw_type]
-        vector_match = re.fullmatch(
-            r"(?:(?P<prefix>[iu])(?P<bits>8|16)vec|"
-            r"(?P<word>char|uchar|short|ushort|u?int(?:8|16)(?:_t)?))"
-            r"(?P<width>[234])",
-            raw_type,
-        )
-        if vector_match is None:
-            generic_match = re.fullmatch(
-                r"vec(?P<width>[234])<(?P<component>[iu](?:8|16))>",
-                raw_type,
-            )
-            if generic_match is None:
-                return None
-            component = scalar_types.get(generic_match.group("component"))
-            return (
-                f"{component}{generic_match.group('width')}"
-                if component is not None
-                else None
-            )
-        component_name = vector_match.group("word")
-        if component_name is None:
-            component_name = (
-                "uint" if vector_match.group("prefix") == "u" else "int"
-            ) + vector_match.group("bits")
-        component = scalar_types.get(component_name)
-        return (
-            f"{component}{vector_match.group('width')}"
-            if component is not None
-            else None
-        )
+        mapped = self.map_type(value_type)
+        return mapped if re.fullmatch(r"u?(?:char|short)[234]?", str(mapped)) else None
 
     def generate_metal_explicit_as_type_call(self, func_name, args):
         target_type = self.metal_explicit_as_type_target(func_name, args)
@@ -123,9 +75,13 @@ class MetalWaveOperationMixin:
         # A bit cast's operand has its own type; the expected type of the result
         # must not convert the operand's arithmetic to the result's signedness.
         rendered = self.generate_expression_with_expected(argument, None)
-        storage_type = self.metal_native_narrow_bitcast_storage_type(source_value_type)
-        if storage_type is not None:
-            rendered = f"{storage_type}({rendered})"
+        if not self.metal_expression_has_narrow_type(argument, source_value_type):
+            rendered = (
+                self.metal_narrow_integer_conversion_expression(
+                    rendered, source_value_type
+                )
+                or rendered
+            )
         bitcast = f"as_type<{target_type}>({rendered})"
         mapped_result_type = self.map_type(target_type)
         if mapped_result_type != target_type:

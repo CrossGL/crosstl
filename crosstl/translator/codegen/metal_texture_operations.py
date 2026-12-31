@@ -930,9 +930,23 @@ class MetalTextureOperationMixin:
             if outermost:
                 self.explicit_sampler_answers = None
 
+    def metal_wide_texture_arguments(self, func_name, args):
+        """``args`` with the 8- and 16-bit integers of a texture operation converted to ``int`` or ``uint``.
+
+        MSL offsets are ``int2``, its coordinates and levels have 32 bits in most functions, and no vector converts to
+        another by itself.
+        """
+        if self.texture_argument_resource_type(args[0] if args else None) is None:
+            return args
+        return [
+            argument if index == 0 else self.metal_wide_integer_argument(argument)
+            for index, argument in enumerate(args)
+        ]
+
     def attempt_texture_call_value(self, func_name, args):
         if not func_name:
             return None
+        args = self.metal_wide_texture_arguments(func_name, args)
         texel_buffer_call = self.metal_texel_buffers.generate_call(func_name, args)
         if texel_buffer_call is not None:
             return texel_buffer_call

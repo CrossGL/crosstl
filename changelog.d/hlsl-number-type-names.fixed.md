@@ -1,0 +1,1 @@
+HLSL input: `float32_t4x4`, `int32_t2x2`, `dword2`, `unsigned int64_t`, `int unsigned`, `matrix<int, 2, 2>` and the other names of number types are read as the types they are. Most targets refused them. `c[0]` of a `float1` is its value, where the output was invalid.
