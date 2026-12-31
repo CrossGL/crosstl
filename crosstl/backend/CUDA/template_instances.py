@@ -932,16 +932,13 @@ class _Instances:
     def keep_arrays(self, clone, template, bound, arguments, caller):
         """Declare the parameters that take an array as a pointer as ``short x[3]``, another spelling of ``short *x``.
 
-        :mod:`.array_parameters` reads from it that the function gets a whole array.
+        :mod:`.array_parameters` reads from it that the function gets a whole array. A reference keeps the pointer type:
+        ``T &x`` refers to the caller's pointer.
         """
         for own, declared, argument in zip(
             clone.params or [], template.params or [], arguments
         ):
-            words = [
-                word
-                for word in _type_words(_parameter(declared)[1])
-                if word not in ("&", "&&")
-            ]
+            words = _type_words(_parameter(declared)[1])
             given = _array_object(self.types.type_of(argument, caller) or "")
             if (
                 len(words) == 1

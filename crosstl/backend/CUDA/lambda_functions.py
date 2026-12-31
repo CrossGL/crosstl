@@ -340,7 +340,11 @@ class _Lambdas:
                 if not by_reference or "[" in extents:
                     return None
                 constant = "const " if "const" in vtype.split() else ""
-                rest = f"&[{extents}" if self.is_local_array(item, function) else "*"
+                if self.is_local_array(item, function):
+                    rest = f"&[{extents}"
+                else:
+                    # The body may change the pointer that an array parameter is.
+                    rest = "*&" if item in changed else "*"
                 vtype = f"{constant}{head.strip()} {rest}"
             elif by_reference:
                 # Without a change in the body, the value at the call is what the reference would read.

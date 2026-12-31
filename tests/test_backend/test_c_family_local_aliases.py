@@ -282,11 +282,70 @@ def test_an_array_by_value_is_a_pointer(tmp_path, body, expected, suffix):
     assert _stored(tmp_path, ARRAYS_DECLARED, body, suffix) == expected
 
 
-def _stored(tmp_path, declared, body, suffix):
+REDIRECT = """template <class T> __device__ void redirect(T& p, T q) { p = q; }
+"""
+FIRST = """__device__ int first(short y[3], short z[3]) { redirect(y, z); return (int)y[0]; }
+"""
+POINTERS = (
+    "short* p = &a[0]; short* q = &b[0]; redirect(p, q); o[0] = 10 * p[0] + a[0];"
+)
+
+# A pointer by reference: ``(before the kernel, in it, after it, what it stores)``.
+REFERENCES = {
+    "no other caller": ("", POINTERS, "", 41),
+    "after a function with array parameters": (FIRST, POINTERS, "", 41),
+    "before a function with array parameters": ("", POINTERS, FIRST, 41),
+    "an array parameter": (FIRST, "int x = first(a, b); o[0] = 10 * x + a[0];", "", 41),
+    "a template": (
+        "template <class T> __device__ int f(T y, T z) { redirect(y, z); return (int)y[0]; }\n",
+        "int x = f(a, b); o[0] = 10 * x + a[0];",
+        "",
+        41,
+    ),
+    "a function": (
+        "__device__ void second(short*& p, short* q) { p = q; }\n"
+        "__device__ int g(short y[3], short z[3]) { second(y, z); y[1] = 9; return (int)y[0]; }\n",
+        "int x = g(a, b); o[0] = 100 * x + 10 * a[1] + b[1];",
+        "",
+        429,
+    ),
+    "a lambda expression": (
+        "",
+        "auto f = [](W y, W z) { redirect(y, z); return (int)y[0]; }; int x = f(a, b); o[0] = 10 * x + a[0];",
+        "",
+        41,
+    ),
+    "a captured parameter": (
+        "__device__ int g(short y[3]) { auto f = [&]() { ++y; }; f(); return (int)y[0]; }\n",
+        "int x = g(a); o[0] = 10 * x + a[0];",
+        "",
+        21,
+    ),
+}
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize(
+    "before, body, after, expected", REFERENCES.values(), ids=REFERENCES
+)
+@pytest.mark.parametrize(
+    "array",
+    ["W a = {1, 2, 3}, b = {4, 5, 6};", "short a[3] = {1, 2, 3}, b[3] = {4, 5, 6};"],
+    ids=["alias", "plain"],
+)
+def test_a_pointer_by_reference_is_the_callers(
+    tmp_path, array, before, body, after, expected, suffix
+):
+    body = f"using W = short[3]; {array} {body}"
+    assert _stored(tmp_path, REDIRECT + before, body, suffix, after) == expected
+
+
+def _stored(tmp_path, declared, body, suffix, after=""):
     """What a kernel with the statements ``body`` stores in ``o[0]``."""
     path = tmp_path / f"program{suffix}"
     path.write_text(
-        f'{declared}extern "C" __global__ void k(int* o) {{ {body} }}', encoding="utf-8"
+        f'{declared}extern "C" __global__ void k(int* o) {{ {body} }}\n{after}',
+        encoding="utf-8",
     )
     code = crosstl.translate(str(path), backend="cuda", format_output=False)
     code += (
