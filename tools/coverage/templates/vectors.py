@@ -24,10 +24,19 @@ from .statements import c_text
 NAMES = ("vector-shift", "vector-bitwise", "vector-truncation", "matrix-resize")
 
 # Each sum stays below 2^24, so every term reaches the output exactly.
+# Shifting v.y loses 29 bits and masking w.x loses 24. The second
+# components of l and r can also cancel a change in the first.
+_SHIFT_CHECK = (
+    "l{y} == 20 && r{y} == -32 && v{y} == 536870912{u} && w{x} == {base} * 8{u}"
+)
 _SHIFT_SUM = (
     "{f}(l{x} + l{y}) + {f}(r{x} - r{y} - 32) * 256.0 + {f}(v{x}) * 2048.0 + {f}(v{y} >> 29{u}) * 262144.0"
     " + {f}(w{x} & 255{u}) * 32768.0 + {f}(w{y} + 1{u}) * 4194304.0"
 )
+# The sum combines the components of c and d and drops bits 8 to 11 of e.y.
+# Check all three second components before accepting it. In c.y only bit 3
+# of the tripled input survives the AND followed by the OR with -13.
+_BITWISE_CHECK = "c{y} == -13 + ((iin[i] * 3) & 8) && d{y} == 5 && e{y} == 61443{u}"
 _BITWISE_SUM = (
     "{f}(c{x}) + {f}(c{y} + 16) * 16.0 + {f}(d{x} + d{y} * 16) * 256.0 + {f}(e{x} - 256{u}) * 32768.0"
     " + {f}(e{y} >> 12{u}) * 131072.0 + {f}(e{y} & 255{u}) * 2097152.0"
@@ -44,12 +53,16 @@ _C = {"x": ".x", "y": ".y", "f": "float", "u": "u"}
 _SHIFT = (
     "$ivec2 a = $ivec2(iin[i], -64);\n$ivec2 s = $ivec2(iin[i] & 3, 2);\n$ivec2 l = $ivec2(iin[i], 5) << s;\n"
     "$ivec2 r = a >> 1;\n$uvec2 u = $uvec2(uint(iin[i]) + 64u, 2147483648u);\n$uvec2 v = u >> $uvec2(s);\n"
-    f"$uvec2 w = u << 3u;\noutp[i] = {_SHIFT_SUM.format(**_C)};"
+    "$uvec2 w = u << 3u;\n"
+    f"bool intact = {_SHIFT_CHECK.format(**_C, base='uint(iin[i] + 64)')};\n"
+    f"outp[i] = intact ? {_SHIFT_SUM.format(**_C)} : 16777216.0;"
 )
 _BITWISE = (
     "$ivec2 a = $ivec2(iin[i], -6);\n$ivec2 b = $ivec2(5, iin[i] * 3);\n$ivec2 c = (a & b) | (a ^ 9);\n"
     "$ivec2 d = ~a & 15;\n$uvec2 u = $uvec2(uint(iin[i]) | 256u, 61680u);\n"
-    f"$uvec2 e = (u ^ $uvec2(255u, 255u)) & (u | 3u);\noutp[i] = {_BITWISE_SUM.format(**_C)};"
+    "$uvec2 e = (u ^ $uvec2(255u, 255u)) & (u | 3u);\n"
+    f"bool intact = {_BITWISE_CHECK.format(**_C)};\n"
+    f"outp[i] = intact ? {_BITWISE_SUM.format(**_C)} : 16777216.0;"
 )
 _ELEMENT = re.compile(r"\b(\w)\[(\d)\]\[(\d)\]")
 
@@ -118,13 +131,17 @@ WGSL = {
         "let a = vec2<i32>(iin[i], -64);\nlet s = vec2<i32>(iin[i] & 3, 2);\n"
         "let l = vec2<i32>(iin[i], 5) << vec2<u32>(s);\nlet r = a >> vec2<u32>(1u);\n"
         "let u = vec2<u32>(u32(iin[i]) + 64u, 2147483648u);\nlet v = u >> vec2<u32>(s);\n"
-        f"let w = u << vec2<u32>(3u);\noutp[i] = {_SHIFT_SUM.format(**_W)};"
+        "let w = u << vec2<u32>(3u);\n"
+        f"let intact = {_SHIFT_CHECK.format(**_W, base='u32(iin[i] + 64)')};\n"
+        f"outp[i] = select(16777216.0, {_SHIFT_SUM.format(**_W)}, intact);"
     ),
     "vector-bitwise": Template(
         "let a = vec2<i32>(iin[i], -6);\nlet b = vec2<i32>(5, iin[i] * 3);\n"
         "let c = (a & b) | (a ^ vec2<i32>(9));\nlet d = ~a & vec2<i32>(15);\n"
         "let u = vec2<u32>(u32(iin[i]) | 256u, 61680u);\n"
-        f"let e = (u ^ vec2<u32>(255u)) & (u | vec2<u32>(3u));\noutp[i] = {_BITWISE_SUM.format(**_W)};"
+        "let e = (u ^ vec2<u32>(255u)) & (u | vec2<u32>(3u));\n"
+        f"let intact = {_BITWISE_CHECK.format(**_W)};\n"
+        f"outp[i] = select(16777216.0, {_BITWISE_SUM.format(**_W)}, intact);"
     ),
     "vector-truncation": Template(
         "let v = vec4<f32>(fin[i], 2.0, 3.0, 4.0);\nlet a = v.xy;\nlet b = v.xyz;\nlet k = vec3<i32>(iin[i], 5, 6);\n"
@@ -198,15 +215,21 @@ RUST = {
     "vector-shift": Template(
         "let a = IVec2::new(iin[i], -64);\nlet s = IVec2::new(iin[i] & 3, 2);\nlet l = IVec2::new(iin[i], 5) << s;\n"
         "let r = a >> 1i32;\nlet u = UVec2::new(iin[i] as u32 + 64, 0x8000_0000);\nlet v = u >> s.as_uvec2();\n"
-        "let w = u << 3u32;\noutp[i] = (l.x + l.y) as f32 + (r.x - r.y - 32) as f32 * 256.0 + v.x as f32 * 2048.0"
-        " + (v.y >> 29) as f32 * 262144.0 + (w.x & 255) as f32 * 32768.0 + (w.y + 1) as f32 * 4194304.0;"
+        "let w = u << 3u32;\n"
+        f"let intact = {_SHIFT_CHECK.format(x='.x', y='.y', u='', base='((iin[i] + 64) as u32)')};\n"
+        "let result = (l.x + l.y) as f32 + (r.x - r.y - 32) as f32 * 256.0 + v.x as f32 * 2048.0"
+        " + (v.y >> 29) as f32 * 262144.0 + (w.x & 255) as f32 * 32768.0 + (w.y + 1) as f32 * 4194304.0;\n"
+        "outp[i] = if intact { result } else { 16777216.0 };"
     ),
     "vector-bitwise": Template(
         "let a = IVec2::new(iin[i], -6);\nlet b = IVec2::new(5, iin[i] * 3);\nlet c = (a & b) | (a ^ 9);\n"
         "let d = !a & 15;\nlet u = UVec2::new(iin[i] as u32 | 256, 0xF0F0);\n"
-        "let e = (u ^ UVec2::splat(255)) & (u | 3);\noutp[i] = c.x as f32 + (c.y + 16) as f32 * 16.0"
+        "let e = (u ^ UVec2::splat(255)) & (u | 3);\n"
+        f"let intact = {_BITWISE_CHECK.format(y='.y', u='')};\n"
+        "let result = c.x as f32 + (c.y + 16) as f32 * 16.0"
         " + (d.x + d.y * 16) as f32 * 256.0 + (e.x - 256) as f32 * 32768.0 + (e.y >> 12) as f32 * 131072.0"
-        " + (e.y & 255) as f32 * 2097152.0;"
+        " + (e.y & 255) as f32 * 2097152.0;\n"
+        "outp[i] = if intact { result } else { 16777216.0 };"
     ),
     "vector-truncation": Template(
         "let v = Vec4::new(fin[i], 2.0, 3.0, 4.0);\nlet a = v.truncate().truncate();\nlet b = v.truncate();\n"
@@ -227,12 +250,14 @@ MOJO = {
     "vector-shift": Template(
         "var a = $ivec2(iin[i], -64)\nvar s = $ivec2(iin[i] & 3, 2)\nvar l = $ivec2(iin[i], 5) << s\nvar r = a >> 1\n"
         "var u = $uvec2(UInt32(iin[i]) + 64, 2147483648)\nvar v = u >> s.cast[DType.uint32]()\nvar w = u << 3\n"
-        f"outp[i] = {_SHIFT_SUM.format(**_M)}"
+        f"var intact = {_SHIFT_CHECK.format(**_M, base='UInt32(iin[i] + 64)').replace('&&', 'and')}\n"
+        f"outp[i] = {_SHIFT_SUM.format(**_M)} if intact else 16777216.0"
     ),
     "vector-bitwise": Template(
         "var a = $ivec2(iin[i], -6)\nvar b = $ivec2(5, iin[i] * 3)\nvar c = (a & b) | (a ^ 9)\nvar d = ~a & 15\n"
         "var u = $uvec2(UInt32(iin[i]) | 256, 61680)\nvar e = (u ^ $uvec2(255, 255)) & (u | 3)\n"
-        f"outp[i] = {_BITWISE_SUM.format(**_M)}"
+        f"var intact = {_BITWISE_CHECK.format(**_M).replace('&&', 'and')}\n"
+        f"outp[i] = {_BITWISE_SUM.format(**_M)} if intact else 16777216.0"
     ),
     "vector-truncation": ABSENT,
     "matrix-resize": ABSENT,

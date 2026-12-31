@@ -67,6 +67,179 @@ def test_every_threshold_is_hit_without_changing_any_expected_mask(name, thresho
     assert np.all(words[count:] == execution._UNWRITTEN)
 
 
+def test_boolean_vector_conversions_keep_the_original_masks_and_both_signs():
+    name = "bool-vector-conversion"
+    feature = construct_feature("hlsl", name)
+    assert scalar_operators.accepts(feature)
+    assert not scalar_operators.accepts(replace(feature, category="operator"))
+    count = execution.THREADS
+    old = execution.inputs("iin")
+    values = execution.probe_inputs(feature, "fin")
+    indices = execution.probe_inputs(feature, "iin")
+    np.testing.assert_array_equal(values, execution.inputs("fin"))
+    assert np.flatnonzero(old != indices).tolist() == [3, 4]
+    assert indices[3:5].tolist() == [-4, -(1 << 31)]
+
+    def states(inputs):
+        return {(k, v < 0, v == 0, v > 1) for k, v in zip(inputs[:count], values)}
+
+    assert states(old) < states(indices)
+
+    # Packing six separate bits retains both zero components and the
+    # true component. Compute this independently from the arithmetic sum.
+    def packed(f, k):
+        flags = [bool(f), False, bool(k), False, f > 1.0, True]
+        return sum(1 << i for i, bit in enumerate(flags) if bit)
+
+    original = [packed(f, k) for f, k in zip(values[:count], old)]
+    expected = scalar_operators.expected(name, (values, indices), count)
+    np.testing.assert_array_equal(expected.view(np.float32), original)
+    assert set(original) == {33, 37, 49, 53}
+    for i in (3, 4):
+        changed = expected.copy()
+        changed[i] ^= 1
+        assert f"word {i}," in scalar_operators.mismatch(
+            name, (values, indices), changed, count
+        )
+    ramp = np.arange(16, dtype=np.int32)
+    scalar_operators.seed(name, ramp, count)
+    np.testing.assert_array_equal(ramp, np.arange(16))
+
+
+def test_vector_comparison_keeps_every_mask_and_both_input_arrays():
+    name = "vector-comparison"
+    feature = construct_feature("hlsl", name)
+    f, k = (execution.inputs(key) for key in ("fin", "iin"))
+    count = execution.THREADS
+    less, low = f[:count] < 0, k[:count] < 8
+    masks = (
+        less.astype(int) + 2 * (less | low) + 4 * (less & low) + 8 * (k[:count] == 4)
+    )
+    assert set(masks) == {0, 2, 3, 7, 10, 15}
+    for key, values in (("fin", f), ("iin", k)):
+        np.testing.assert_array_equal(execution.probe_inputs(feature, key), values)
+        np.testing.assert_array_equal(execution.direct_inputs(name, key), values)
+    np.testing.assert_array_equal(
+        scalar_operators.expected(name, (f, k), count).view(np.float32), masks
+    )
+    # All 59 lanes with unequal second components used to hide
+    # damage to the first. The remaining five exercise all(eq).
+    assert np.count_nonzero(k[:count] != 4) == 59
+    for i in range(count):
+        changed = masks.astype(np.float32)
+        changed[i] += 16 if k[i] != 4 else -8
+        mismatch = scalar_operators.mismatch(
+            name, (f, k), changed.view(np.uint32), count
+        )
+        assert f"word {i}," in mismatch
+
+
+def test_boolean_logic_preserves_every_combination_and_both_input_arrays():
+    name = "bool-vector-logic"
+    feature = construct_feature("hlsl", name)
+    assert scalar_operators.accepts(feature)
+    assert not scalar_operators.accepts(replace(feature, category="type"))
+    data = tuple(execution.inputs(k) for k in ("fin", "iin"))
+    for k, array in zip(("fin", "iin"), data):
+        np.testing.assert_array_equal(execution.probe_inputs(feature, k), array)
+        np.testing.assert_array_equal(execution.direct_inputs(name, k), array)
+    # Rows correspond to a negative and a nonnegative float. Columns
+    # are the even and odd index cases below and above the threshold.
+    table = {True: (54, 114, 12, 80), False: (51, 119, 17, 77)}
+    states = [(f < 0, 2 * int(k > 2) + k % 2) for f, k in zip(*data)]
+    count = execution.THREADS
+    assert len(set(states[:count])) == 8
+    expected = [table[negative][j] for negative, j in states[:count]]
+    words = scalar_operators.expected(name, data, count)
+    np.testing.assert_array_equal(words.view(np.float32), expected)
+    assert not scalar_operators.mismatch(name, data, words, count)
+    for index in range(count):
+        corrupted = words.copy()
+        corrupted[index] ^= 1
+        assert f"word {index}," in scalar_operators.mismatch(
+            name, data, corrupted, count
+        )
+
+    def receipt(f, k):
+        result, _, active, rule = scalar_operators.reference(
+            name,
+            (f, k),
+            count,
+            execution.WORDS,
+            execution._UNWRITTEN,
+            native=("source", "module"),
+        )
+        assert active == count
+        np.testing.assert_array_equal(result[:active], words)
+        assert np.all(result[active:] == execution._UNWRITTEN)
+        return rule
+
+    f, k = data
+    floats = f.copy()
+    floats[0] *= 2
+    indices = k.copy()
+    indices[0] -= 2
+    # Both uploads and their padding distinguish native proofs, even
+    # if the active comparisons and all their expected masks coincide.
+    tail = k.copy()
+    tail[-1] ^= 2
+    assert (
+        len(
+            {
+                receipt(f, k),
+                receipt(floats, k),
+                receipt(f, indices),
+                receipt(floats, indices),
+                receipt(f, tail),
+            }
+        )
+        == 5
+    )
+
+
+def test_integer_vector_ties_preserve_every_distinct_operand_and_mask():
+    name = "integer-vector-comparison"
+    feature = construct_feature("hlsl", name)
+    old = execution.inputs("iin")
+    data = execution.probe_inputs(feature, "iin")
+    count = execution.THREADS
+    assert set(old[:count]) <= set(data[:count]) == set(range(16))
+    changes = np.flatnonzero(old != data)
+    np.testing.assert_array_equal(changes, [3, 4])
+    np.testing.assert_array_equal(data[changes], [3, 5])
+    np.testing.assert_array_equal(data[count:], old[count:])
+    np.testing.assert_array_equal(execution.direct_inputs(name, "iin"), data)
+    ramp = np.arange(16, dtype=np.int32)
+    direct = ramp.copy()
+    scalar_operators.seed(name, direct, len(direct))
+    np.testing.assert_array_equal(direct, ramp)
+    original = np.asarray(webgl.scalar_results("operator")[name][::4])
+    # lt.y and all(eq) are always true. all(ne) and the four new flags
+    # are always false. The lower eight bits retain the original mask.
+    expected = [
+        115,
+        115,
+        115,
+        51,
+        118,
+        118,
+        126,
+        126,
+        126,
+        126,
+        110,
+        110,
+        110,
+        110,
+        110,
+        110,
+    ]
+    np.testing.assert_array_equal(original, expected)
+    for samples in (old[:count], data[:count], ramp):
+        words = scalar_operators.expected(name, samples, len(samples))
+        np.testing.assert_array_equal(words.view(np.float32), original[samples])
+
+
 def test_no_input_changes_for_other_resources_or_nonmatching_probes():
     feature = construct_feature("glsl", "unsigned-comparison")
     for buffer in ("fin", "uin"):
@@ -130,6 +303,8 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
     [
         "chained-assignment",
         "integer-literal-limits",
+        "vector-shift",
+        "vector-bitwise",
         "unsigned-vector-arithmetic",
         "non-square-matrix",
         "array-copy",
@@ -208,6 +383,57 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
         ("integer-literal-limits", "0x80000000u", "0x80000001u"),
         # Preserve the fifth literal's conversion to a negative integer.
         ("integer-literal-limits", "0xFFFFFFF0u", "0xFFFFFFF1u"),
+        ("vector-comparison", "float r = 0.0;", "eq = eq.yx; float r = 0.0;"),
+        ("vector-comparison", "all(eq)", "false"),
+        # A positive-only test gives the same answers on every old upload.
+        ("bool-vector-conversion", "(bool2)k", "k > 0"),
+        # e.y alone is hidden by all(e) on 26 lanes. Another 10 hide
+        # d.x behind any(d). Change a visible bit on the remaining lanes.
+        (
+            "bool-vector-logic",
+            "float r = 0.0;",
+            "if (!e.x && e.y) { e.y = false; } "
+            "else if (d.y && d.x) { d.x = false; } "
+            "else { n.x = !n.x; } float r = 0.0;",
+        ),
+        # One fault per lane. The first two conditions exercise both ties.
+        # Other lanes test the hidden components or the true constants.
+        (
+            "integer-vector-comparison",
+            "float r = 0.0;",
+            "if (iin[i] == 3) { ne.x = true; } "
+            "else if (iin[i] == 5) { gt.x = true; } "
+            "else if (i < 10u) { gt.y = true; } "
+            "else if (i < 20u) { ge.y = true; } "
+            "else if (i < 30u) { le.y = true; } "
+            "else if (i < 40u) { ne.y = true; } "
+            "else if (i < 50u) { lt.y = false; } "
+            "else if (i < 57u) { eq.x = false; } "
+            "else { eq.y = false; } float r = 0.0;",
+        ),
+        # Cover all 53 masked bit positions individually, then change both
+        # unsigned vectors, both signed component pairs and each retained field.
+        (
+            "vector-shift",
+            "bool intact",
+            "if (i < 29u) { v.y ^= 1u << i; } "
+            "else if (i < 53u) { w.x ^= 256u << (i - 29u); } "
+            "else if (i < 56u) { v.y ^= 1u; w.x ^= 512u; } "
+            "else if (i < 58u) { l.x += 1; l.y -= 1; } "
+            "else if (i < 60u) { r.x += 1; r.y += 1; } "
+            "else if (i < 62u) { v.y ^= 536870912u; } "
+            "else { w.x ^= 1u; } bool intact",
+        ),
+        # Check each omitted bit and both pairs of compensating changes on
+        # disjoint lanes. Every lane must fail, including the low-bit control.
+        (
+            "vector-bitwise",
+            "bool intact",
+            "if (i < 32u) { e.y ^= 256u << (i % 4u); } "
+            "else if (i < 44u) { c.x += 16; c.y -= 1; } "
+            "else if (i < 56u) { d.x += 16; d.y -= 1; } "
+            "else { e.y ^= 1u; } bool intact",
+        ),
         # Changing the multiplier input can leave both divisions intact.
         ("unsigned-vector-arithmetic", "4294967295u", "4294967294u"),
         ("unsigned-vector-arithmetic", "uint2(4u, 3u)", "uint2(4u, 2u)"),
@@ -314,6 +540,12 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
             "matrix-from-vectors": "matrix columns",
             "matrix-vector-product": "matrix-vector products",
             "non-square-matrix": "rectangular matrix products",
+            "bool-vector-conversion": "boolean vector conversions",
+            "bool-vector-logic": "boolean vector logic",
+            "vector-comparison": "floating vector comparisons",
+            "integer-vector-comparison": "integer vector comparisons",
+            "vector-shift": "shifted vector components",
+            "vector-bitwise": "bitwise vector components",
             "unsigned-vector-arithmetic": "unsigned vector arithmetic",
             "integer-literal-limits": "integer literal boundaries",
             "chained-assignment": "chained assignments",
@@ -326,5 +558,17 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
             "signed-to-unsigned": "signed and unsigned integer casts",
         }.get(name, "comparison mask")
         assert name in broken.unrun and rule in broken.unrun
-        if name == "unsigned-division":
+        if name in ("unsigned-division", "bool-vector-conversion"):
             assert "word 3," in broken.unrun
+    if name == "vector-comparison":
+        differences = 5 if old == "all(eq)" else 59
+        assert f"\n{differences} output words differ." in wrong.detail
+    if name == "bool-vector-conversion":
+        assert "\n2 output words differ." in wrong.detail
+    if name in (
+        "bool-vector-logic",
+        "integer-vector-comparison",
+        "vector-bitwise",
+        "vector-shift",
+    ):
+        assert f"\n{execution.THREADS} output words differ." in wrong.detail

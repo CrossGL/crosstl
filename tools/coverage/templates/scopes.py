@@ -43,7 +43,9 @@ OPENCL = {
     ),
     "vector-dynamic-index": Template(
         "float4 v = (float4)(1.0f, 2.0f, 4.0f, 8.0f);\nint k = iin[i] & 3;\nv[k] = fin[i];\n"
-        "outp[i] = v[k] * 100.0f + v[(k + 1) & 3] * 10.0f + v.x;"
+        "outp[i] = (k == 0 || v.x == 1.0f) && (k == 1 || v.y == 2.0f)\n"
+        "    && (k == 2 || v.z == 4.0f) && (k == 3 || v.w == 8.0f)\n"
+        "    ? v[k] * 100.0f + v[(k + 1) & 3] * 10.0f + v.x : 1024.0f;"
     ),
     "integer-vector-arithmetic": Template(
         "int2 a = (int2)(iin[i], 3);\nint2 b = a * 2 + (int2)(1, 5);\n"
@@ -66,7 +68,9 @@ WGSL = {
     ),
     "vector-dynamic-index": Template(
         "var v = vec4<f32>(1.0, 2.0, 4.0, 8.0);\nlet k = iin[i] & 3;\nv[k] = fin[i];\n"
-        "outp[i] = v[k] * 100.0 + v[(k + 1) & 3] * 10.0 + v.x;"
+        "outp[i] = select(1024.0, v[k] * 100.0 + v[(k + 1) & 3] * 10.0 + v.x,\n"
+        "    (k == 0 || v.x == 1.0) && (k == 1 || v.y == 2.0)\n"
+        "    && (k == 2 || v.z == 4.0) && (k == 3 || v.w == 8.0));"
     ),
     "integer-vector-arithmetic": Template(
         "let a = vec2<i32>(iin[i], 3);\nlet b = a * 2 + vec2<i32>(1, 5);\n"
@@ -98,7 +102,10 @@ RUST = {
         "let mut v = $vec4::new(1.0, 2.0, 4.0, 8.0);\nlet k = (iin[i] & 3) as usize;\n"
         "v = unsafe { vector_insert_dynamic(v, k, fin[i]) };\n"
         "outp[i] = unsafe { vector_extract_dynamic(v, k) } * 100.0 + "
-        "unsafe { vector_extract_dynamic(v, (k + 1) & 3) } * 10.0 + v.x;"
+        "unsafe { vector_extract_dynamic(v, (k + 1) & 3) } * 10.0 + v.x;\n"
+        "if (k != 0 && v.x != 1.0) || (k != 1 && v.y != 2.0)\n"
+        "    || (k != 2 && v.z != 4.0) || (k != 3 && v.w != 8.0) {\n"
+        "    outp[i] = 1024.0;\n}"
     ),
     "integer-vector-arithmetic": Template(
         "let a = $ivec2::new(iin[i], 3);\nlet b = a * 2 + $ivec2::new(1, 5);\n"
@@ -123,7 +130,10 @@ MOJO = {
     ),
     "vector-dynamic-index": Template(
         "var v = $vec4(1.0, 2.0, 4.0, 8.0)\nvar k = Int(iin[i] & 3)\nv[k] = fin[i]\n"
-        "outp[i] = v[k] * 100.0 + v[(k + 1) & 3] * 10.0 + v[0]"
+        "if (k == 0 or v[0] == 1.0) and (k == 1 or v[1] == 2.0) and "
+        "(k == 2 or v[2] == 4.0) and (k == 3 or v[3] == 8.0):\n"
+        "    outp[i] = v[k] * 100.0 + v[(k + 1) & 3] * 10.0 + v[0]\n"
+        "else:\n    outp[i] = 1024.0"
     ),
     "integer-vector-arithmetic": Template(
         "var a = $ivec2(iin[i], 3)\nvar b = a * 2 + $ivec2(1, 5)\n"

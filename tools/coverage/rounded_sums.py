@@ -12,8 +12,9 @@ if TYPE_CHECKING:
 
 MATRIX = "matrix-vector-product"
 NESTED = "array-of-arrays"
-INPUTS = {MATRIX: ("fin",), NESTED: ("fin", "iin")}
-CATEGORIES = {MATRIX: "operator", NESTED: "type"}
+DYNAMIC = "vector-dynamic-index"
+INPUTS = {MATRIX: ("fin",), NESTED: ("fin", "iin"), DYNAMIC: ("fin", "iin")}
+CATEGORIES = {MATRIX: "operator", NESTED: "type", DYNAMIC: "type"}
 
 
 def accepts(feature):
@@ -62,7 +63,7 @@ class Reference:
 
 
 def reference(name, data, threads, count, unwritten, *, native=None):
-    """Check the original summary, allowing contraction only within its product."""
+    """Check the native summary without changing the two-program comparison."""
     import numpy as np
 
     if name not in INPUTS or len(data) != len(INPUTS[name]):
@@ -93,8 +94,12 @@ def reference(name, data, threads, count, unwritten, *, native=None):
         indices = data[1]
         if indices.dtype != np.int32 or indices.shape != values.shape:
             return None
-        label = "nested-array elements"
-        pair = _nested(f, indices[:threads])
+        if name == DYNAMIC:
+            label = "dynamically indexed components"
+            pair = _dynamic(f, indices[:threads])
+        else:
+            label = "nested-array elements"
+            pair = _nested(f, indices[:threads])
         if pair is None:
             return None
         first, second = pair
@@ -102,6 +107,27 @@ def reference(name, data, threads, count, unwritten, *, native=None):
     separate = second.view(np.uint32)
     rule = scalar_operators.identify(label, native, *data, fused, separate)
     return Reference(name, fused, separate, rule)
+
+
+def _dynamic(values, indices):
+    import numpy as np
+
+    # After the indexed write, the next component is untouched and x
+    # equals the input only at index zero. 1024 cannot be a valid sum.
+    k = indices & 3
+    neighbor = np.array([20, 40, 80, 10], np.float32)[k]
+    x = np.where(k == 0, values, np.float32(1))
+    product = values.astype(np.float64) * 100
+    rounded = product.astype(np.float32)
+    fused = (product + neighbor).astype(np.float32) + x
+    separate = (rounded + neighbor) + x
+
+    # Mesa can add x to the rounded product first. Only check inputs
+    # for which the three evaluation orders give at most two exact words.
+    first_x = (rounded + x) + neighbor
+    if np.any((fused != separate) & (fused != first_x) & (separate != first_x)):
+        return None
+    return fused, np.where(fused == separate, first_x, separate)
 
 
 def _nested(values, indices):

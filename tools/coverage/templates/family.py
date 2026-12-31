@@ -280,10 +280,11 @@ C_FAMILY = {
         "outp[i] = m[0][1] * 100.0 + m[1][0] * 10.0 + m[0][0] + (m[1][1] == 3.0 ? 0.0 : 256.0);"
     ),
     # lt is (fin[i] < 0, iin[i] < 8) and eq is (true, iin[i] == 4); each test that holds adds its own power of two.
+    # When eq.y is false, all(eq) alone cannot expose a wrong eq.x.
     "vector-comparison": Template(
         "$vec2 a = $vec2(fin[i], float(iin[i]));\n$bvec2 lt = a < $vec2(0.0, 8.0);\n"
         "$bvec2 eq = a == $vec2(fin[i], 4.0);\nfloat r = 0.0;\nif (lt.x) {\n    r += 1.0;\n}\n"
-        "if (any(lt)) {\n    r += 2.0;\n}\nif (all(lt)) {\n    r += 4.0;\n}\nif (all(eq)) {\n    r += 8.0;\n}\n"
+        "if (any(lt)) {\n    r += 2.0;\n}\nif (all(lt)) {\n    r += 4.0;\n}\nif (all(eq)) {\n    r += 8.0;\n}\nif (!eq.x) {\n    r += 16.0;\n}\n"
         "outp[i] = r;"
     ),
     "struct-constructor": Template(
@@ -303,10 +304,13 @@ C_FAMILY = {
         "outp[i] = a[0][0] == 0.0 && a[0][1] == 1.0 && a[1][1] == 4.0\n"
         "    ? a[1][2] * 100.0 + a[0][2] * 10.0 + a[1][0] : 1024.0;"
     ),
-    # The input picks the component the probe writes and reads.
+    # A write may clobber components other than the one it selects.
+    # Check them before returning the original weighted result.
     "vector-dynamic-index": Template(
         "$vec4 v = $vec4(1.0, 2.0, 4.0, 8.0);\nint k = iin[i] & 3;\nv[k] = fin[i];\n"
-        "outp[i] = v[k] * 100.0 + v[(k + 1) & 3] * 10.0 + v.x;"
+        "outp[i] = (k == 0 || v.x == 1.0) && (k == 1 || v.y == 2.0)\n"
+        "    && (k == 2 || v.z == 4.0) && (k == 3 || v.w == 8.0)\n"
+        "    ? v[k] * 100.0 + v[(k + 1) & 3] * 10.0 + v.x : 1024.0;"
     ),
     "integer-vector-arithmetic": Template(
         "$ivec2 a = $ivec2(iin[i], 3);\n$ivec2 b = a * 2 + $ivec2(1, 5);\n"

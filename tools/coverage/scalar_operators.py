@@ -27,6 +27,7 @@ NAMES = (
     | _TYPES
     | frozenset(
         {
+            "integer-vector-comparison",
             "signed-comparison",
             "unsigned-comparison",
             "float-comparison",
@@ -34,24 +35,32 @@ NAMES = (
             "signed-to-unsigned",
             "chained-assignment",
             "vector-compound-assignment",
+            "vector-shift",
+            "vector-bitwise",
             "unsigned-vector-arithmetic",
             "unsigned-division",
             "unsigned-shift",
         }
     )
 )
+VECTOR_COMPARISON = "vector-comparison"
+BOOL_VECTORS = frozenset(
+    {"bool-vector-logic", "bool-vector-conversion", VECTOR_COMPARISON}
+)
+INPUTS = {name: ("iin",) for name in NAMES}
+INPUTS.update(dict.fromkeys(BOOL_VECTORS, ("fin", "iin")))
 TIE_LANE = 3
 TIE_INPUT = 8 - (1 << 31)
 
 
 def category(name):
-    return "type" if name in _TYPES else "operator"
+    return "type" if name in _TYPES or name == "bool-vector-conversion" else "operator"
 
 
 def accepts(feature):
     return (
         feature.category == category(feature.name)
-        and feature.name in NAMES
+        and feature.name in INPUTS
         and feature.stage == "compute"
         and not feature.signature
         and not feature.counterpart
@@ -74,13 +83,23 @@ def seed(name, values, threads):
         if 0 <= k < 16 and (values[:threads] == k).sum() > 1:
             values[TIE_LANE] = k - 256
     elif name in (
+        "bool-vector-conversion",
+        "integer-vector-comparison",
         "unsigned-shift",
         "integer-to-float",
         "bitwise-logic",
         "signed-to-unsigned",
     ):
         active = values[:threads]
-        if name == "bitwise-logic":
+        if name == "bool-vector-conversion":
+            # Nonzero includes both ordinary negatives and INT_MIN. The
+            # repeated positive operands have the same masks as before.
+            witnesses = (-4, -(1 << 31))
+        elif name == "integer-vector-comparison":
+            # Include the ties in u.x != 3 and u.x > 5. The ordered ramp
+            # already has both; replace only duplicate compute inputs.
+            witnesses = tuple(k for k in (3, 5) if k not in active)
+        elif name == "bitwise-logic":
             # Separately exercise sign extension and truncation. Every
             # intermediate and the original sum remain exact in binary32.
             witnesses = (1 << 23, -(1 << 23), (1 << 23) - 1, 6 - (1 << 23))
@@ -113,6 +132,12 @@ def seed(name, values, threads):
 
 
 def _rule(name):
+    if name == VECTOR_COMPARISON:
+        return "floating vector comparisons"
+    if name == "bool-vector-conversion":
+        return "boolean vector conversions"
+    if name == "bool-vector-logic":
+        return "boolean vector logic"
     if name == "diagonal-matrix":
         return "diagonal matrix sums"
     if name == "vector-compound-assignment":
@@ -127,6 +152,12 @@ def _rule(name):
         return "array copies"
     if name == "non-square-matrix":
         return "rectangular matrix products"
+    if name == "integer-vector-comparison":
+        return "integer vector comparisons"
+    if name == "vector-shift":
+        return "shifted vector components"
+    if name == "vector-bitwise":
+        return "bitwise vector components"
     if name == "unsigned-vector-arithmetic":
         return "unsigned vector arithmetic"
     if name == "integer-literal-limits":
@@ -179,6 +210,38 @@ def value(name, sample):
     if name == "non-square-matrix":
         # The products are (s + 6, 9, 12) and (s + 5, 17).
         return 257 * int(sample) + 398_790
+    if name == "integer-vector-comparison":
+        # lt.y and all(eq) are true. Both any() results come from x.
+        # The remaining second components and all(ne) are false.
+        s = int(sample)
+        return 34 + (1 if s < 4 else 4) + 8 * (s > 5) + 16 * (s <= 9) + 64 * (s != 3)
+    if name == "vector-shift":
+        # The top three bits of v.y contribute 1. The low byte of w.x
+        # is 8 * s, and the second left shift wraps to zero.
+        s = int(sample)
+        scale = 2 ** (s % 4)
+        return (
+            s * scale
+            + 20
+            + (s // 2) * 256
+            + ((64 + s) // scale) * 2048
+            + (s + 1) * 262144
+            + 4194304
+        )
+    if name == "vector-bitwise":
+        # For inputs 0..15, c.x sets bit 0 and flips bit 3. The other
+        # vectors are (15 - s, 5) and (259 - s % 4, 61443).
+        s = int(sample)
+        return (
+            9
+            + (s & 6)
+            - (s & 8)
+            + (3 + ((3 * s) & 8)) * 16
+            + (95 - s) * 256
+            + (3 - s % 4) * 32768
+            + 15 * 131072
+            + 3 * 2097152
+        )
     if name == "unsigned-vector-arithmetic":
         # b.y wraps to UINT_MAX. Its quotient by 7 is 613566756,
         # with upper byte 36, and its remainder modulo 3 is zero.
@@ -293,9 +356,38 @@ def negation_values(sample):
     return summary, low_b, low_c, upper_b + upper_c * 256
 
 
+def _boolean_mask(name, value, index):
+    if name == VECTOR_COMPARISON:
+        # The original less-than bits distinguish all four outcomes.
+        # The finite first component always equals itself.
+        less = (2, 7) if index < 8 else (0, 3)
+        return less[value < 0] + 8 * (index == 4)
+    if name == "bool-vector-conversion":
+        # The two numeric vectors end in zero. The final comparison
+        # ends in true, and each conversion to a number must yield 0 or 1.
+        return int(value != 0) + 4 * (index != 0) + 16 * (value > 1) + 32
+
+    # c.y is true, so !b.y and d.y have identical bits. Exactly one
+    # of all(e) and any(d) is true. The two extra checks must be false.
+    negative = value < 0
+    low = index <= 2
+    odd = index % 2 != 0
+    equal = negative == (not odd)
+    return (
+        int(not negative)
+        + 34 * low
+        + 4 * equal
+        + (8 if equal and not low else 16)
+        + 64 * odd
+    )
+
+
 def expected(name, inputs, threads):
     import numpy as np
 
+    if name in BOOL_VECTORS:
+        values = (_boolean_mask(name, float(f), int(k)) for f, k in zip(*inputs))
+        return np.fromiter(values, np.float32, count=threads).view(np.uint32)
     if name in FOUR_BLOCKS:
         operation = {
             "bitwise-logic": bitwise_values,
@@ -329,7 +421,8 @@ def reference(name, inputs, threads, words, unwritten, *, native=None):
     result = np.full(threads * words, unwritten, np.uint32)
     active = expected(name, inputs, threads)
     result[: active.size] = active
-    return result, name, active.size, identify(_rule(name), native, inputs, result)
+    buffers = inputs if name in BOOL_VECTORS else (inputs,)
+    return result, name, active.size, identify(_rule(name), native, *buffers, result)
 
 
 def mismatch(name, inputs, output, threads):

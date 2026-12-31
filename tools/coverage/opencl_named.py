@@ -48,7 +48,10 @@ _RUST_VECTOR = re.compile(
     r"    let k = \(iin\[i\] & 3\) as usize;\n"
     r"    v = unsafe \{ vector_insert_dynamic\(v, k, fin\[i\]\) \};\n"
     r"    outp\[i\] = unsafe \{ vector_extract_dynamic\(v, k\) \} \* [0-9.]+ \+ "
-    r"unsafe \{ vector_extract_dynamic\(v, \(k \+ 1\) & 3\) \} \* [0-9.]+ \+ v\.x;\n\}\n"
+    r"unsafe \{ vector_extract_dynamic\(v, \(k \+ 1\) & 3\) \} \* [0-9.]+ \+ v\.x;\n"
+    r"(?:    if \(k != 0 && v\.x != 1\.0\) \|\| \(k != 1 && v\.y != 2\.0\)\n"
+    r"        \|\| \(k != 2 && v\.z != 4\.0\) \|\| \(k != 3 && v\.w != 8\.0\) \{\n"
+    r"        outp\[i\] = 1024\.0;\n    \}\n)?\}\n"
 )
 _RUST_KERNEL = "__kernel __attribute__((reqd_work_group_size(1, 1, 1))) void probe"
 _INPUTS = (["fin"], ["iin"], ["fin", "iin"])
