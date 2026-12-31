@@ -84,7 +84,7 @@ def lower_wgsl_ray_stages(program, target) -> int:
     _rename_ray_structure(program)
     for stage in ray_stages:
         if _name(stage) in _HIT_STAGES:
-            stage.annotations[RAY_PAYLOAD] = _incoming_name(program, incoming)
+            stage.annotations[RAY_PAYLOAD] = _incoming_name(program, stage, incoming)
     return len(ray_stages)
 
 
@@ -169,10 +169,17 @@ def _declare_payloads(program, ray_stages):
     return outgoing, incoming
 
 
-def _incoming_name(program, incoming):
+def _incoming_name(program, stage, incoming):
     """The payload a hit or miss shader names, which it must even when it uses none."""
     if incoming:
-        return next(iter(incoming.values()))
+        used = {
+            node.name
+            for function in [stage.entry_point, *(stage.local_functions or [])]
+            for _parent, _field, _key, node in slots(function.body)
+            if isinstance(node, A.IdentifierNode)
+        }
+        names = list(incoming.values())
+        return next((name for name in names if name in used), names[0])
     name = FreshNames(program)("ray_payload_in")
     program.global_variables.append(
         A.VariableNode(

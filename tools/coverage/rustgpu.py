@@ -119,7 +119,15 @@ EVALUATION_PROFILES = dict.fromkeys(
 # already target Vulkan 1.2. Declare only the features that host enables.
 MESH_CORE = "vulkan1.2-mesh-triangles"
 MESH_PROFILES = dict.fromkeys(
-    ("mesh", "mesh-per-primitive-output", "mesh-primitive-id"), MESH_CORE
+    (
+        "mesh",
+        "mesh-per-primitive-output",
+        "mesh-primitive-id",
+        "mesh-layer",
+        "mesh-viewport-index",
+        "mesh-workgroup-id",
+    ),
+    MESH_CORE,
 )
 DRAW_PROFILES = {
     **VERTEX_PROFILES,

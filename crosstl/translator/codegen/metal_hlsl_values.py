@@ -13,9 +13,11 @@ from ..ast import FunctionCallNode, LiteralNode, UnaryOpNode
 from ..refusals import MetalRefusal
 from .builtin_result_types import C_FAMILY, builtin_call_result_type
 from .metal_hlsl_matrix import hlsl_emulated_matrix_shape
-from .metal_narrow_builtin_arguments import (
-    NARROW_REGISTER_UNIFIED_BUILTINS,
-    narrow_scalar_register_type,
+from .metal_narrow_vectors import (
+    ARITHMETIC_COMPONENT_RANKS,
+    NARROW_COMPONENTS,
+    common_component,
+    integer_literal_fits,
 )
 
 # Floating-point builtins whose result has the shape and type of their unified arguments.
@@ -90,7 +92,7 @@ class MetalHlslValueMixin:
 
     METAL_SCALAR_RESULT_BUILTINS = {"distance", "dot", "length"}
 
-    METAL_BUILTIN_COMPONENT_RANKS = {"int": 1, "uint": 2, "half": 3, "float": 4}
+    METAL_BUILTIN_COMPONENTS = frozenset(ARITHMETIC_COMPONENT_RANKS) - {"bool"}
 
     # The Metal standard library has no radians()/degrees().
     METAL_ANGLE_CONVERSION_FACTORS = {
@@ -98,9 +100,7 @@ class MetalHlslValueMixin:
         "degrees": "57.29577951308232",
     }
 
-    METAL_IMPLICIT_VECTOR_COMPONENTS = frozenset(
-        {"float", "half", "int", "uint", "bool"}
-    )
+    METAL_IMPLICIT_VECTOR_COMPONENTS = frozenset(ARITHMETIC_COMPONENT_RANKS)
 
     METAL_SIMPLE_OPERAND = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\[\]]*\])*")
 
@@ -153,14 +153,6 @@ class MetalHlslValueMixin:
             converted = f"{expected}({converted})"
         return converted
 
-    METAL_ARITHMETIC_COMPONENT_RANKS = {
-        "bool": 0,
-        "int": 1,
-        "uint": 2,
-        "half": 3,
-        "float": 4,
-    }
-
     METAL_COMMON_TYPE_OPERATORS = frozenset(
         {"+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=", "&", "|", "^"}
     )
@@ -174,20 +166,17 @@ class MetalHlslValueMixin:
         if not isinstance(mapped, str) or not self.is_vector_value_type(mapped):
             return None
         component = self.vector_component_type(mapped)
-        if component not in self.METAL_ARITHMETIC_COMPONENT_RANKS:
+        if component not in ARITHMETIC_COMPONENT_RANKS:
             return None
         return mapped, component, self.vector_value_width(mapped)
 
     def metal_binary_common_component(self, operator, left_component, right_component):
-        if left_component == right_component:
-            return left_component
-        common = max(
-            (left_component, right_component),
-            key=self.METAL_ARITHMETIC_COMPONENT_RANKS.get,
-        )
-        if common == "bool":
-            common = "int"
-        if operator in {"&", "|", "^"} and common in {"half", "float"}:
+        common = common_component((left_component, right_component))
+        if (
+            left_component != right_component
+            and operator in {"&", "|", "^"}
+            and common in {"half", "float"}
+        ):
             return None
         return common
 
@@ -196,7 +185,8 @@ class MetalHlslValueMixin:
 
         HLSL and GLSL convert both operands to their common type (``int4 * 0.5`` is a ``float4``), while MSL
         converts the scalar to the vector's component type (MSL 2.12). A floating literal takes a ``half``
-        vector's precision instead, as an HLSL literal float does, so ``h * 2.0`` stays ``half4``.
+        vector's precision instead, as an HLSL literal float does, so ``h * 2.0`` stays ``half4``. In the same way
+        an integer literal takes the type of a vector of 8- or 16-bit integers.
         Returns ``None`` when the operator or the scalar's type gives no common type.
         """
         if operator not in self.METAL_COMMON_TYPE_OPERATORS:
@@ -205,7 +195,7 @@ class MetalHlslValueMixin:
         if not self.is_scalar_value_type(scalar_type):
             return None
         scalar_component = self.vector_component_type(scalar_type)
-        if scalar_component not in self.METAL_ARITHMETIC_COMPONENT_RANKS:
+        if scalar_component not in ARITHMETIC_COMPONENT_RANKS:
             return None
         literal = scalar
         while isinstance(literal, UnaryOpNode) and literal.operator in {"-", "+"}:
@@ -215,6 +205,8 @@ class MetalHlslValueMixin:
             and isinstance(literal, LiteralNode)
             and isinstance(literal.value, float)
         ):
+            return vector_component
+        if integer_literal_fits(scalar, vector_component):
             return vector_component
         return self.metal_binary_common_component(
             operator, vector_component, scalar_component
@@ -274,6 +266,16 @@ class MetalHlslValueMixin:
             info = left_info or right_info
             other = expr.right if left_info is not None else expr.left
             other_type = self.map_type(self.expression_result_type(other))
+            if (
+                operator in {"<<", ">>"}
+                and left_info is not None
+                and info[1] in NARROW_COMPONENTS
+                and self.is_scalar_value_type(other_type)
+                and not isinstance(other, LiteralNode)
+                and other_type != info[1]
+            ):
+                # MSL does not convert an int to the component type of a narrower vector by itself.
+                return left, f"{info[1]}({right})", info[1]
             common = self.metal_vector_scalar_common_component(operator, info[1], other)
             if common is not None:
                 # MSL converts the scalar to the vector's component type
@@ -298,7 +300,9 @@ class MetalHlslValueMixin:
         if left_width != right_width:
             return left, right, None
         if operator in {"<<", ">>"}:
-            if left_component != right_component and left_component in {"int", "uint"}:
+            if left_component != right_component and (
+                left_component in {"int", "uint"} | NARROW_COMPONENTS
+            ):
                 right = f"{left_type}({right})"
             return left, right, left_component
         if operator not in self.METAL_COMMON_TYPE_OPERATORS:
@@ -332,7 +336,7 @@ class MetalHlslValueMixin:
             ):
                 return None
             component_type = self.vector_component_type(mapped_type)
-            if component_type not in self.METAL_BUILTIN_COMPONENT_RANKS:
+            if component_type not in self.METAL_BUILTIN_COMPONENTS:
                 return None
             described.append((mapped_type, component_type))
         return described
@@ -356,8 +360,12 @@ class MetalHlslValueMixin:
         if not described:
             return None
         components = {component for _, component in described}
-        common = max(components, key=self.METAL_BUILTIN_COMPONENT_RANKS.get)
-        if floating_only and common in {"int", "uint"}:
+        common = common_component(
+            component
+            for argument, (_, component) in zip(arguments, described)
+            if not any(integer_literal_fits(argument, kind) for kind in components)
+        ) or common_component(components)
+        if floating_only and common not in {"half", "float"}:
             common = "float"
         if components == {common}:
             return None
@@ -378,6 +386,8 @@ class MetalHlslValueMixin:
             return f"{value}.0h"
         if component_type == "uint" and value >= 0:
             return f"{value}u"
+        if integer_literal_fits(argument, component_type):
+            return f"{component_type}({value})"
         return None
 
     def generate_metal_unified_builtin_arguments(self, func_name, arguments):
@@ -394,15 +404,13 @@ class MetalHlslValueMixin:
         """
         unified = self.metal_builtin_common_component(func_name, arguments)
         if unified is None:
-            return self.generate_metal_narrow_register_arguments(func_name, arguments)
+            return None
         common, described = unified
         rendered = []
         for argument, (mapped_type, component_type) in zip(arguments, described):
             code = self.generate_expression(argument)
             if component_type == common:
-                rendered.append(
-                    self.metal_narrow_register_argument(func_name, argument, code)
-                )
+                rendered.append(code)
                 continue
             literal = self.metal_converted_numeric_literal(argument, common)
             if literal is not None:
@@ -412,40 +420,6 @@ class MetalHlslValueMixin:
             target_type = common if width is None else f"{common}{width}"
             rendered.append(f"{target_type}({code})")
         return rendered
-
-    def metal_narrow_register_argument(self, func_name, argument, code):
-        """``code`` converted to its 32-bit register type when ``argument`` is an 8- or 16-bit integer scalar."""
-        if func_name not in NARROW_REGISTER_UNIFIED_BUILTINS:
-            return code
-        register_type = narrow_scalar_register_type(
-            self.type_name_string(self.expression_result_type(argument))
-        )
-        return code if register_type is None else f"{register_type}({code})"
-
-    def generate_metal_narrow_register_arguments(self, func_name, arguments):
-        """Render ``min``/``max``/``clamp`` arguments when one is an 8- or 16-bit integer scalar, else ``None``.
-
-        See :mod:`.metal_narrow_builtin_arguments`.
-        """
-        if (
-            func_name not in NARROW_REGISTER_UNIFIED_BUILTINS
-            or func_name in self.user_function_names
-        ):
-            return None
-        arguments = list(arguments or [])
-        if not any(
-            narrow_scalar_register_type(
-                self.type_name_string(self.expression_result_type(argument))
-            )
-            for argument in arguments
-        ):
-            return None
-        return [
-            self.metal_narrow_register_argument(
-                func_name, argument, self.generate_expression(argument)
-            )
-            for argument in arguments
-        ]
 
     def generic_builtin_result_type(self, func_name, operand_type):
         """Metal's floating-point math overloads accept a scalar bfloat by conversion to float.
@@ -506,13 +480,13 @@ class MetalHlslValueMixin:
         if not described:
             return None
         components = {component for _, component in described}
-        if not components <= {"int", "uint"}:
+        if not components <= {"int", "uint"} | NARROW_COMPONENTS:
             return None
         widths = {self.vector_value_width(mapped) for mapped, _ in described}
         if len(widths) != 1 or None in widths:
             return None
         width = widths.pop()
-        common = "uint" if "uint" in components else "int"
+        common = common_component(components)
         rendered = []
         for argument, (_mapped, component) in zip(arguments, described):
             code = self.generate_expression(argument)
@@ -547,7 +521,7 @@ class MetalHlslValueMixin:
         argument_type = self.map_type(self.expression_result_type(arguments[0]))
         component_type = self.vector_component_type(argument_type)
         value = self.generate_expression(arguments[0])
-        if component_type in {"int", "uint"}:
+        if component_type in {"int", "uint"} | NARROW_COMPONENTS:
             width = self.vector_value_width(argument_type)
             value = f"float{width or ''}({value})"
         elif component_type == "half":
@@ -809,6 +783,17 @@ class MetalHlslValueMixin:
             if value_type is not None
             else None
         )
+        if self.vector_value_width(mapped_target) is not None:
+            integers = {"int", "uint"} | NARROW_COMPONENTS
+            if (
+                target_component in NARROW_COMPONENTS
+                and value_component in integers
+                and op in self.METAL_EXACT_INTEGER_COMPOUND_OPERATORS
+            ) or (
+                target_component in {"int", "uint"}
+                and value_component in NARROW_COMPONENTS
+            ):
+                return target_type
         if (
             target_component in {"int", "uint"}
             and value_component in {"int", "uint", "bool"}

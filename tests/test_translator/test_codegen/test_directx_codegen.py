@@ -27690,7 +27690,7 @@ def test_directx_stage_entry_name_avoids_local_helper_collision():
     assert "return PSMain(uv);" in generated_code
 
 
-def test_directx_qualified_non_graphics_entries_use_stage_specific_names():
+def test_directx_qualified_non_graphics_entries_have_names_of_their_own():
     ast = ShaderNode(
         "QualifiedAdvancedEntries",
         ExecutionModel.GRAPHICS_PIPELINE,
@@ -27723,9 +27723,9 @@ def test_directx_qualified_non_graphics_entries_use_stage_specific_names():
 
     assert "void MSMain()" in generated_code
     assert '[shader("mesh")]\nvoid MSMain_2()' in generated_code
-    assert '[shader("raygeneration")]\nvoid RayGenMain()' in generated_code
+    # A state object names the shaders of a library.
+    assert '[shader("raygeneration")]\nvoid rayEntry()' in generated_code
     assert "void meshEntry()" not in generated_code
-    assert "void rayEntry()" not in generated_code
 
 
 def test_compute_stage_emits_default_numthreads_attribute():

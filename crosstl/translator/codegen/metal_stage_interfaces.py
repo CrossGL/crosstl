@@ -32,7 +32,11 @@ from .metal_sample_mask_input import (
     METAL_SAMPLE_MASK_INPUT_NAME,
     metal_sample_mask_input_declaration,
 )
-from .metal_signed_builtins import metal_signed_builtin_parameter_name
+from .metal_signed_builtins import (
+    metal_builtin_takes_type,
+    metal_reads_partner_index,
+    metal_signed_builtin_parameter_name,
+)
 from .metal_stage_input_merge import nested_stage_input_attribute_indices
 from .metal_varyings import (
     is_metal_varying_builtin,
@@ -353,7 +357,9 @@ class MetalStageInterfaceMixin:
                 stage_name,
             ):
                 continue
-            if actual_type != expected_type:
+            if actual_type != expected_type and not metal_builtin_takes_type(
+                metal_semantic, actual_type
+            ):
                 name = getattr(parameter, "name", "<anonymous>")
                 raise MetalRefusal(
                     f"Metal {stage_name} semantic '{semantic}' maps to "
@@ -436,6 +442,7 @@ class MetalStageInterfaceMixin:
         parameter,
         stage_name,
         reserved_names=None,
+        function=None,
     ):
         metal_semantic = self.canonical_metal_semantic(
             self.semantic_from_node(parameter)
@@ -459,7 +466,10 @@ class MetalStageInterfaceMixin:
                 "declaration": mask_declaration,
             }
         base_name = metal_signed_builtin_parameter_name(
-            stage_name, metal_semantic, mapped_param_type
+            stage_name,
+            metal_semantic,
+            mapped_param_type,
+            metal_reads_partner_index(self, function, metal_semantic),
         )
         if base_name is None:
             return None

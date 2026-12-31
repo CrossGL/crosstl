@@ -269,7 +269,8 @@ class FreeReads(ScopedRenamer):
         super().__init__(set(), lambda _: False)
         self.reads = {}
         names = set(aliases) - {p.name for p in function.parameters or []}
-        self.visit(function.body, dict.fromkeys(names))
+        if names:
+            self.visit(function.body, dict.fromkeys(names))
 
     def visit(self, node, renames):
         if isinstance(node, A.IdentifierNode) and node.name in renames:

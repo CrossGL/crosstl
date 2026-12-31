@@ -63,8 +63,10 @@ from ..null_resources import lower_null_resource_tests
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import (
+    rename_array_overloads,
     rename_enum_overloads,
     rename_overloaded_functions,
+    rename_pointer_overloads,
     rename_reference_overloads,
 )
 from ..pointer_places import point_into_arrays
@@ -107,6 +109,7 @@ from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..table_arguments import pass_tables_by_value
 from ..template_assertions import resolve_template_assertions
+from ..tessellation_factors import write_tessellation_factor_functions
 from ..texel_storage_buffers import write_texel_buffers_as_storage
 from ..text_literals import write_character_literals, write_text_arguments
 from ..texture_buffers import read_texture_buffers
@@ -191,7 +194,10 @@ def run(program, report, entry_point=None) -> None:
         lower_cooperative_vectors(program, report.target)
     state_atomic_image_formats(program, report.target)
     write_texel_buffers_as_storage(program, report.target)
+    write_tessellation_factor_functions(program, report.target)
     lower_struct_methods(program, report.target)
+    rename_pointer_overloads(program, report.target, report.source)
+    rename_array_overloads(program, report.target, report.source)
     pass_resources_beside_values(program, report.target)
     if report.may_use({"buffer_store"}):
         write_stored_values_as_assignments(program)

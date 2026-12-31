@@ -47,6 +47,7 @@ from ..ast import (
     VariableNode,
     WhileNode,
 )
+from .metal_narrow_vectors import NARROW_COMPONENTS
 from .metal_reference_sequenced_calls import generate_conditional_call_statement
 from .metal_refusals import MetalLoweringRefused
 
@@ -144,7 +145,7 @@ def _generate_in_place(codegen, stmt, indent, expression, discarded=False):
     )
 
 
-_SELECTOR_TYPES = frozenset({"int", "uint"})
+_SELECTOR_TYPES = frozenset({"int", "uint"}) | NARROW_COMPONENTS
 
 
 def _generate_switch(codegen, stmt, indent):
@@ -152,11 +153,11 @@ def _generate_switch(codegen, stmt, indent):
     if not _needs_copies(codegen, selector):
         return None
     type_name = codegen.type_name_string(codegen.expression_result_type(selector))
-    if type_name not in _SELECTOR_TYPES:
+    if codegen.map_type(type_name) not in _SELECTOR_TYPES:
         raise MetalLoweringRefused(
             [
                 "a reference argument copied in and out in a switch selector of type "
-                f"'{type_name}': the selector must be evaluated into an int or uint local first"
+                f"'{type_name}': the selector must be evaluated into an integer local first"
             ]
         )
     codegen.metal_writeback_temporary_count += 1

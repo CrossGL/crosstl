@@ -30,10 +30,12 @@ from ..opengl_nonuniform_elements import select_nonuniform_elements
 from ..program_words import TEXTURE_WORDS
 from ..quad_comparisons import place_quad_comparisons
 from ..raw_gathers import RAW_GATHERS, write_raw_gathers
+from ..register_spaces import settle_register_spaces
 from ..runtime_array_lengths import declare_runtime_array_lengths
 from ..sampler_states import legalize_sampler_states
 from ..shader_records import refuse_shader_record_buffers
 from ..shadow_samples import legalize_shadow_samples
+from ..specialization_sized_tails import open_specialization_sized_tails
 from ..texel_offset_forms import write_texel_offset_forms
 from ..texel_offsets import legalize_texel_offsets
 from ..texture_float_operands import convert_texture_operands
@@ -57,6 +59,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("imageblock", "pixel_format"):
         refuse_imageblocks(program, report.target, entry_point)
     lower_colour_attachment_inputs(program, report.target)
+    settle_register_spaces(program, report.target)
     if report.may_use_part("sampler"):
         legalize_sampler_states(program, report.target)
     refuse_shader_record_buffers(program, report.target)
@@ -78,6 +81,7 @@ def run(program, report, entry_point=None) -> None:
         refuse_feedback_textures(program, report.target)
     declare_hlsl_residency_status(program, report.target)
     fold_array_lengths(program, report.target)
+    open_specialization_sized_tails(program, report.target)
     declare_runtime_array_lengths(program, report.target)
     refuse_large_constant_buffers(program, report.target)
     declare_uniform_constant_buffers(program, report.target)

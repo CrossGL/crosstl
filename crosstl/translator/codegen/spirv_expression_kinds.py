@@ -73,6 +73,8 @@ class SpirvExpressionKindMixin:
             )
         elif expr in self.named_constants:
             return self.named_constants[expr]
+        elif expr in self.computed_constants:
+            return self.computed_constant_value(expr)
         else:
             var_id = self.resolve_global_variable(expr)
             if var_id is not None:
@@ -170,6 +172,16 @@ class SpirvExpressionKindMixin:
             return self.register_constant(value, literal_type_id)
         return self.process_expression(expr.value)
 
+    def computed_constant_value(self, name):
+        """The value of a module-scope constant that SPIR-V has no constant instruction for, computed here."""
+        # Its initializer names module-scope constants, which locals of the function may hide.
+        saved, self.local_variables = self.local_variables, {}
+        try:
+            value, type_id = self.computed_constants[name]
+            return self.convert_value_to_type(self.process_expression(value), type_id)
+        finally:
+            self.local_variables = saved
+
     def spirv_variable_expression(
         self,
         expr,
@@ -180,6 +192,8 @@ class SpirvExpressionKindMixin:
             return self.get_variable_value(var_id)
         elif expr.name in self.named_constants:
             return self.named_constants[expr.name]
+        elif expr.name in self.computed_constants:
+            return self.computed_constant_value(expr.name)
         else:
             var_id = self.resolve_global_variable(expr.name)
             if var_id is not None:

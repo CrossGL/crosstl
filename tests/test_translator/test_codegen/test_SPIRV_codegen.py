@@ -33983,7 +33983,9 @@ class TestSpirvShaderValidation:
             "spirv.specialization_array_initializer",
         )
 
-    def test_specialization_sized_block_member_before_tail_is_rejected(self):
+    def test_specialization_sized_block_member_before_tail_keeps_its_default_offset(
+        self, tmp_path
+    ):
         source_code = """
         shader SpecializationArrayBlockLayout {
             const int WIDTH @constant_id(7) = 2;
@@ -34001,19 +34003,12 @@ class TestSpirvShaderValidation:
         }
         """
 
-        with pytest.raises(
-            UnsupportedSPIRVFeatureError,
-            match=(
-                "SPIR-V block layout cannot assign stable offsets after "
-                "specialization-sized member Params.values"
-            ),
-        ) as exc_info:
-            VulkanSPIRVCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
-
-        assert exc_info.value.feature == "specialization-sized block member layout"
-        assert exc_info.value.missing_capabilities == (
-            "spirv.specialization_array_layout",
+        # GL_KHR_vulkan_glsl: the layout follows the default size, and specialization does not change it.
+        spv_code = VulkanSPIRVCodeGen().generate(
+            Parser(Lexer(source_code).tokens).parse()
         )
+        assert re.search(r"OpMemberDecorate %\d+ 1 Offset 32", spv_code)
+        assert_spirv_module_validates(spv_code, tmp_path)
 
     def test_specialized_value_binding_resolves_local_array_extent(self, tmp_path):
         specialized_source = """

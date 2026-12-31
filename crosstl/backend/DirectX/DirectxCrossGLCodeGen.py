@@ -1063,13 +1063,11 @@ class HLSLToCrossGLConverter(
                     code += self.generate_patch_constant_interface_outputs(
                         func, functions_by_name, self.structs_by_name
                     )
-                entry_name = "main" if stage_name.startswith("ray_") else None
                 code += self.generate_function(
                     func,
                     skip_attribute_names={"shader"},
-                    entry_name=entry_name,
                     stage_entry=self.should_emit_stage_entry_attribute(
-                        func, stage_name, entry_name
+                        func, stage_name
                     ),
                 )
                 code += "    }\n\n"

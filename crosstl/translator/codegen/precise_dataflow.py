@@ -30,6 +30,7 @@ from ..ast import (
     SwizzleNode,
     VariableNode,
 )
+from .ast_walk import walk_ast_values
 
 __all__ = [
     "declaration_is_precise",
@@ -44,12 +45,13 @@ _ASSIGNMENT_OPERATORS = frozenset(
 
 def declaration_is_precise(node: Any) -> bool:
     """Return whether a declaration carries ``precise`` as a qualifier or as an attribute."""
-    qualifiers = {str(item).lower() for item in getattr(node, "qualifiers", None) or ()}
-    if "precise" in qualifiers:
+    qualifiers = getattr(node, "qualifiers", None)
+    if qualifiers and any(str(item).lower() == "precise" for item in qualifiers):
         return True
-    return any(
+    attributes = getattr(node, "attributes", None)
+    return bool(attributes) and any(
         str(getattr(attribute, "name", "")).lower() == "precise"
-        for attribute in getattr(node, "attributes", None) or ()
+        for attribute in attributes
     )
 
 
@@ -68,7 +70,7 @@ def structures_with_precise_members(program: Any) -> frozenset:
         for struct in structs:
             if any(
                 declaration_is_precise(member)
-                or _type_names(getattr(member, "member_type", None)) & found
+                or (found and _type_names(getattr(member, "member_type", None)) & found)
                 for member in getattr(struct, "members", None) or ()
             ):
                 found.add(struct.name)
@@ -86,6 +88,27 @@ def _type_names(declared: Any) -> set:
         declared = inner
 
 
+def _may_have_precise_locals(body):
+    """Check the current body before building a graph of stores and reads."""
+    for node in walk_ast_values(body):
+        # A back link can lead beyond this function. Leave those trees to
+        # the full walk, which skips back links.
+        if (
+            getattr(node, "parent", None) is not None
+            or getattr(node, "parent_node", None) is not None
+        ):
+            return True
+        if isinstance(node, VariableNode):
+            # Preserve one-shot qualifier iterables for the caller.
+            if type(getattr(node, "qualifiers", None)) not in (list, tuple, type(None)):
+                return True
+            if type(getattr(node, "attributes", None)) not in (list, tuple, type(None)):
+                return True
+            if declaration_is_precise(node):
+                return True
+    return False
+
+
 def precise_contributors(
     body: Any,
     seeds: Iterable[str] = (),
@@ -100,6 +123,13 @@ def precise_contributors(
     """
     definitions: list[tuple[str, list]] = []
     precise = set(seeds)
+    if (
+        not precise
+        and not precise_types
+        and is_precise is declaration_is_precise
+        and not _may_have_precise_locals(body)
+    ):
+        return frozenset()
     for node in _walk(body):
         if isinstance(node, VariableNode):
             name = getattr(node, "name", None)

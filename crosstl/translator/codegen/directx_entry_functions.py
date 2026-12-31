@@ -35,7 +35,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .directx_values import DirectXMappedOverloadError
-from .entry_captures import visible_in_helpers
+from .entry_captures import read_in_helper, visible_in_helpers
 from .enum_utils import sanitize_type_name
 from .generic_call_results import (
     generic_call_result_type_name,
@@ -885,25 +885,6 @@ class DirectXEntryFunctionMixin:
                 called_names.add(func_name)
         return called_names
 
-    def direct_hlsl_stage_parameter_dependencies(self, func, stage_parameters):
-        local_names = {
-            getattr(param, "name", None)
-            for param in getattr(func, "parameters", getattr(func, "params", []))
-            if getattr(param, "name", None)
-        }
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if isinstance(node, VariableNode) and getattr(node, "name", None):
-                local_names.add(node.name)
-
-        dependencies = set()
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if not (hasattr(node, "__class__") and "Identifier" in str(node.__class__)):
-                continue
-            name = getattr(node, "name", None)
-            if name and name in stage_parameters and name not in local_names:
-                dependencies.add(name)
-        return dependencies
-
     def collect_hlsl_function_stage_parameter_dependencies(
         self, ast, target_stage=None
     ):
@@ -947,11 +928,7 @@ class DirectXEntryFunctionMixin:
                 func_name = getattr(func, "name", None)
                 if not func_name:
                     continue
-                direct_dependencies[func_name] = (
-                    self.direct_hlsl_stage_parameter_dependencies(
-                        func, stage_parameters
-                    )
-                )
+                direct_dependencies[func_name] = read_in_helper(func, stage_parameters)
                 function_calls[func_name] = self.hlsl_called_function_names(func)
 
         dependencies = {name: set(deps) for name, deps in direct_dependencies.items()}
