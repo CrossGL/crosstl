@@ -1,0 +1,138 @@
+"""A CUDA or HIP function that returns &s for a const reference s returns the address the caller passed."""
+
+import pytest
+
+import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
+from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
+
+PROGRAM = """
+struct Cell { int n; };
+__device__ const Cell* view(const Cell& s) { return &s; }
+__global__ void addresses(float* out) {
+    Cell a{3};
+    Cell b{5};
+    BODY
+}
+"""
+CALL = """
+float* result;
+void compute_main() { addresses(result); }
+"""
+
+
+@pytest.mark.parametrize(("suffix", "backend"), [(".cu", "cuda"), (".hip", "hip")])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            """
+            auto* p = true ? view(a) : nullptr;
+            auto q = false ? &a : view(b);
+            out[0] = p->n;
+            a.n = 11;
+            b.n = 17;
+            out[1] = p->n;
+            out[2] = q->n;
+            """,
+            [3, 11, 17],
+        ),
+        (
+            """
+            Cell entries[2] = {{2}, {5}};
+            int i = 0;
+            auto p = view(entries[i++]);
+            entries[0].n = 13;
+            out[0] = i;
+            out[1] = p->n;
+            out[2] = entries[1].n;
+            """,
+            [1, 13, 5],
+        ),
+        (
+            """
+            const Cell c{19};
+            out[0] = view(c)->n;
+            out[1] = view(Cell{23})->n;
+            auto q = view(b);
+            b.n = 29;
+            out[2] = q->n;
+            """,
+            [19, 23, 29],
+        ),
+    ],
+)
+def test_read_the_callers_object(tmp_path, suffix, backend, body, expected):
+    source = tmp_path / ("address" + suffix)
+    original = PROGRAM.replace("BODY", body)
+    source.write_text(original, encoding="utf-8")
+    code = crosstl.translate(str(source), backend=backend, format_output=False)
+    for kernel in (original, code):
+        assert (
+            run_on_host(tmp_path, kernel + CALL, {"result": [-1] * 3})["result"]
+            == expected
+        )
+
+
+@pytest.mark.parametrize(("suffix", "backend"), [(".cu", "cuda"), (".hip", "hip")])
+def test_a_mutable_reference_and_a_pointer_field_still_share_the_cell(
+    tmp_path, suffix, backend
+):
+    source = tmp_path / ("address" + suffix)
+    source.write_text(
+        """
+        struct Cell { int n; };
+        struct Box { Cell* value; };
+        __device__ Cell* edit(Cell& s) { return &s; }
+        __device__ const Cell* view(const Box& box) { return box.value; }
+        __global__ void addresses(float* out) {
+            Cell a{3};
+            Box box{&a};
+            auto p = view(box);
+            auto q = edit(a);
+            q->n = 23;
+            out[0] = a.n;
+            out[1] = p->n;
+        }
+        """,
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(source), backend=backend, format_output=False)
+    assert run_on_host(tmp_path, code + CALL, {"result": [-1, -1]})["result"] == [
+        23,
+        23,
+    ]
+
+
+OBSERVE = """
+struct Cell { int n; };
+struct Box { Cell inner; };
+__device__ const Cell* view(const Cell& s) { return &s; }
+__global__ void observe(int* values) {
+    Cell a{3};
+    Box b{{7}};
+    Cell rows[2] = {{2}, {9}};
+    int i = 0;
+    const Cell* p = view(a);
+    const Cell* q = view(b.inner);
+    const Cell* r = view(rows[i++]);
+    values[0] = p->n;
+    a.n = 13;
+    b.inner.n = 17;
+    rows[0].n = 19;
+    values[1] = p->n;
+    values[2] = q->n;
+    values[3] = r->n;
+    values[4] = i;
+}
+"""
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_returned_address_still_names_the_variable_member_or_element(
+    tmp_path, suffix, target
+):
+    buffers = [("i", [-1] * 5 + [91])]
+    (values,) = kernel_values(tmp_path, OBSERVE, target, buffers, 1, suffix=suffix)
+    assert values == [3, 13, 17, 19, 1, 91]
