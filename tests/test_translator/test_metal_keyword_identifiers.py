@@ -13,6 +13,8 @@ import pytest
 
 import crosstl
 from crosstl.translator.ast import MemberAccessNode
+from crosstl.translator.codegen import metal_keyword_identifiers, metal_program_entries
+from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.metal_keyword_identifiers import (
     rename_metal_keyword_members,
     rename_metal_keyword_parameters,
@@ -207,6 +209,56 @@ def test_programs_without_keyword_names_are_returned_as_is():
     ).parse()
     assert rename_metal_keyword_members(ast) is ast
     assert rename_metal_keyword_parameters(ast) is ast
+
+
+def _parameter_program(name):
+    source = (
+        "shader main { "
+        f"float shade(float {name}) {{ return {name}; }} "
+        "fragment { vec4 main() @location(0) { return vec4(shade(1.0)); } } }"
+    )
+    return Parser(Lexer(source).get_tokens()).parse()
+
+
+def test_one_keyword_walk_finds_members_and_parameters(monkeypatch):
+    program = _parameter_program("value")
+    visit = metal_keyword_identifiers._iter_nodes
+    roots = []
+
+    def record(root):
+        roots.append(root)
+        yield from visit(root)
+
+    monkeypatch.setattr(metal_keyword_identifiers, "_iter_nodes", record)
+    generator = MetalCodeGen()
+    assert "return value;" in generator.generate(program)
+    assert len(roots) == 1
+    assert "return thread_;" in generator.generate(_parameter_program("thread"))
+    assert "return value;" in generator.generate(program)
+
+
+def test_a_replacement_program_needs_its_own_parameter_check(monkeypatch):
+    original = _parameter_program("value")
+    replacement = _parameter_program("kernel")
+    monkeypatch.setattr(
+        metal_program_entries, "rename_msl_library_functions", lambda ast: replacement
+    )
+    code = MetalCodeGen().generate(original)
+    assert "float kernel_" in code
+    assert "return kernel_;" in code
+    assert original.functions[0].parameters[0].name == "value"
+    assert replacement.functions[0].parameters[0].name == "kernel"
+
+
+def test_a_custom_rewrite_can_replace_helpers_in_the_same_program():
+    class Rewriter(MetalCodeGen):
+        def rename_metal_reserved_program_identifiers(self, ast):
+            ast.functions[:] = _parameter_program("kernel").functions
+            return ast
+
+    code = Rewriter().generate(_parameter_program("value"))
+    assert "float shade(float kernel_)" in code
+    assert "return kernel_;" in code
 
 
 def test_enumerator_accesses_are_not_renamed():

@@ -268,3 +268,24 @@ __global__ void k(unsigned int* out) {
 def test_a_tile_not_cut_from_the_block_is_refused_as_an_argument(tmp_path, extension):
     with pytest.raises(TranslationDiagnostic, match="argument 1 of 'lane'"):
         _crossgl(tmp_path, extension, COALESCED_TILE)
+
+
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+@pytest.mark.parametrize("width", ["32U", "0x20", "040", "0b100000", "32UL"])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_literal_tile_width_matches_the_same_number_of_threads(
+    tmp_path, extension, width, mixed
+):
+    original = _crossgl(tmp_path, extension, TILE_HELPER)
+    if mixed:
+        body = TILE_HELPER.replace("tiled_partition<32>", f"tiled_partition<{width}>")
+    else:
+        body = TILE_HELPER.replace("<32>", f"<{width}>")
+    assert _crossgl(tmp_path, extension, body) == original
+
+
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+def test_octal_partition_with_fewer_lanes_still_mismatches(tmp_path, extension):
+    body = TILE_HELPER.replace("tiled_partition<32>", "tiled_partition<020>")
+    with pytest.raises(TranslationDiagnostic, match="tile of 16 threads"):
+        _crossgl(tmp_path, extension, body)

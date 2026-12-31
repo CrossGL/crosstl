@@ -57,8 +57,10 @@ from ..common_ast import (
     EnumNode,
     FunctionCallNode,
     FunctionNode,
+    IfNode,
     MemberAccessNode,
     RangeForNode,
+    ReturnNode,
     StructNode,
     TernaryOpNode,
     TypeAliasNode,
@@ -485,8 +487,71 @@ def _return_statement(function):
     return function.body[0] if isinstance(function.body, list) else function.body
 
 
+_VALUE_OPERATORS = frozenset("+ - * / % << >> & | ^ == != < <= > >= && ||".split())
+
+
+def _read_operands(node):
+    """Operands that may consume a scalar value. In particular, neither & nor the comma operator does."""
+    if isinstance(node, AssignmentNode) and node.operator == "=":
+        return ("right",)
+    if isinstance(node, (VariableNode, ReturnNode)):
+        return ("value",)
+    if isinstance(node, BinaryOpNode) and node.op in _VALUE_OPERATORS:
+        return ("left", "right")
+    if isinstance(node, UnaryOpNode) and node.op in ("+", "-", "!", "~"):
+        return ("operand",)
+    if isinstance(node, CastNode):
+        return ("expression",)
+    if isinstance(node, TernaryOpNode) or (
+        isinstance(node, IfNode) and not node.if_chain
+    ):
+        return ("condition",)
+    return ()
+
+
+def _consumes_value(node, field, types, visible, result):
+    """Require a built-in operation or scalar copy, with no overload or reference binding to the operand."""
+    if isinstance(node, AssignmentNode):
+        return promoted_type(types.type_of(node.left, visible)) is not None
+    if isinstance(node, BinaryOpNode):
+        other = node.right if field == "left" else node.left
+        return promoted_type(types.type_of(other, visible)) is not None
+    if isinstance(node, VariableNode):
+        destination = node.vtype
+    elif isinstance(node, ReturnNode):
+        destination = result
+    elif isinstance(node, CastNode):
+        destination = node.target_type
+    else:
+        return True
+    if reference_kind(destination):
+        return False
+    target = types.resolved(destination)
+    return promoted_type(target) is not None or (
+        isinstance(node, VariableNode) and target == "auto"
+    )
+
+
+def _scalar_reads(node, pending, types, parameters, scope, result):
+    """Immediate *view(x) reads, with no escaping pointer or reference."""
+    for field in _read_operands(node):
+        read = getattr(node, field)
+        if (
+            not isinstance(read, UnaryOpNode)
+            or read.op != "*"
+            or id(read.operand) not in pending
+        ):
+            continue
+        visible = {**parameters, **scope}
+        if not _consumes_value(node, field, types, visible, result):
+            continue
+        call = read.operand
+        if promoted_type(types.type_of(call.args[0], visible)) is not None:
+            yield field, call
+
+
 def _address_arguments(program, functions, helpers, record, fields):
-    """The places passed to related accessors and any immediate member reads of a temporary.
+    """The places passed to related accessors and any immediate reads of a temporary.
 
     Check every use before changing the parameters. Do not take the address of a value converted
     to the parameter type, or turn the address of a reference into the address of the caller's own copy.
@@ -516,13 +581,31 @@ def _address_arguments(program, functions, helpers, record, fields):
 
     def declared(node, scope):
         text = _parameter_type(node)
-        return None if "&" in text else type_words(text)
+        # A local reference also hides a parameter of the same name.
+        return "" if "&" in text else type_words(text)
 
-    places, members, inferred = [], [], []
+    places, members, inferred, reads = [], [], [], []
+    types = RecordTypes(program) if promoted_type(record) else None
+    if types:
+        # HIP also keeps functions in the program's statements. Account
+        # for an accessor on each side of a binary operation.
+        for name, helper in helpers.items():
+            types.returns.setdefault(name, [helper])
     for function in functions:
         if any(_parameter_name(param) in helpers for param in _parameters(function)):
             return None
+        if types:
+            parameters = {
+                _parameter_name(p): _parameter_type(p) for p in _parameters(function)
+            }
         for node, scope in scoped_nodes(function.body, {}, declared):
+            if types:
+                for field, call in _scalar_reads(
+                    node, pending, types, parameters, scope, function.return_type
+                ):
+                    if not _address_place(call.args[0], scope, fields, record):
+                        reads.append((node, field, call.args[0]))
+                        pending.remove(id(call))
             if isinstance(node, VariableNode) and id(node.value) in pending:
                 tokens = _top_level_tokens(node.vtype)
                 if [token for token in tokens if token != "const"] in (
@@ -551,7 +634,7 @@ def _address_arguments(program, functions, helpers, record, fields):
                 return None
             places.append(node)
             pending.remove(id(node))
-    return None if pending else (places, members, inferred)
+    return None if pending else (places, members, inferred, reads)
 
 
 class ReferenceParameters:
@@ -671,7 +754,12 @@ class ReferenceParameters:
         )
         if sites is None:
             return
-        places, members, inferred = sites
+        places, members, inferred, reads = sites
+        # A reference can bind a converted temporary for the duration of
+        # the expression. Read the converted value once, without taking
+        # the address of an rvalue or a by-value parameter.
+        for owner, field, argument in reads:
+            setattr(owner, field, CastNode(record, argument))
         # Pointer lowering needs a pointer type on the local even when the
         # target replaces the call with the caller's address.
         for variable, fixed in inferred:

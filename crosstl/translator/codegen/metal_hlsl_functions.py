@@ -609,7 +609,7 @@ class MetalHlslFunctionMixin:
             reaching_helpers = {
                 func.name
                 for func in helpers
-                if self.node_uses_identifier(getattr(func, "body", []), name)
+                if self.metal_function_uses_global(func, name)
             }
             changed = True
             while changed:
@@ -635,7 +635,7 @@ class MetalHlslFunctionMixin:
             blocked = False
             for _stage_name, func, stage_locals in entries:
                 if not (
-                    self.node_uses_identifier(getattr(func, "body", []), name)
+                    self.metal_function_uses_global(func, name)
                     or self.called_user_function_names(func) & reaching_helpers
                 ):
                     continue
@@ -662,6 +662,13 @@ class MetalHlslFunctionMixin:
                 lowered_by_function.setdefault(id(func), []).append(lowered)
             lowered_ids.add(id(node))
         return lowered_by_function, lowered_ids
+
+    def metal_function_uses_global(self, func, name):
+        """A parameter hides a global for the entire function body."""
+        if not self.node_uses_identifier(getattr(func, "body", []), name):
+            return False
+        parameters = getattr(func, "parameters", getattr(func, "params", []))
+        return not any(self.metal_variable_name(p) == name for p in parameters or ())
 
     def metal_function_declared_names(self, func):
         names = {

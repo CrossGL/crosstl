@@ -278,3 +278,28 @@ def test_masked_spans_keep_every_offset_and_newline(hidden):
         MetalPreprocessor()._mask_comments_and_literals(prefix + hidden)
         == prefix + expected
     )
+
+
+def test_delimiter_setup_depends_on_scan_rules_instead_of_source_count(monkeypatch):
+    import re
+    from unittest.mock import Mock
+
+    from crosstl.backend.Metal.preprocessing import source_text
+
+    expressions = Mock(wraps=re)
+    monkeypatch.setattr(source_text, "re", expressions)
+    scanner = MetalPreprocessor()
+    for i in range(64):
+        code = f"arg_{i}(x[0], /* ) */ y); <T; U> = value;"
+        start = code.index("(")
+        assert scanner._find_matching_delimiter(code, start, "(", ")") == code.index(
+            ");"
+        )
+        assert scanner._find_next_top_level_char(code, 0, ";") == code.index(";")
+        offset = code.index("<")
+        search = scanner._find_next_top_level_char
+        assert search(code, offset, ";") == code.rindex(";")
+        assert search(code, offset, ";", stop_at="=") is None
+        assert search(code, offset, ";", track_angles=False) == code.index(";", offset)
+
+    assert expressions.escape.call_count <= 4
