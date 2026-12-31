@@ -7396,6 +7396,10 @@ def test_generated_spirv_codegen_examples_validate_with_spirv_tools(tmp_path):
     assert validated >= 50
 
 
+# SampleCmpLevel needs Shader Model 6.7 but SampleCmpGrad needs 6.8.
+_CMP_PROFILE = "ps_6_8"
+
+
 def dxc_supports_sample_cmp_lod_grad(dxc, tmp_path):
     source = tmp_path / "sample_cmp_lod_grad_probe.hlsl"
     output = tmp_path / "sample_cmp_lod_grad_probe.dxil"
@@ -7412,17 +7416,23 @@ SamplerComparisonState shadowSampler : register(s0);
 	    float lodOffsetValue = shadowMap.SampleCmpLevel(shadowSampler, uv, 0.5, 1.0, offset);
 	    float gradValue = shadowMap.SampleCmpGrad(shadowSampler, uv, 0.5, ddx, ddy);
 	    float gradOffsetValue = shadowMap.SampleCmpGrad(shadowSampler, uv, 0.5, ddx, ddy, offset);
-	    return float4(lodValue + lodOffsetValue + gradValue + gradOffsetValue);
+	    return float4(lodValue, lodOffsetValue, gradValue, gradOffsetValue);
 	}
 """,
         encoding="utf-8",
     )
     result = subprocess.run(
-        [dxc, "-T", "ps_6_7", "-E", "PSMain", str(source), "-Fo", str(output)],
+        [dxc, "-T", _CMP_PROFILE, "-E", "PSMain", str(source), "-Fo", str(output)],
         capture_output=True,
         text=True,
     )
-    return result.returncode == 0
+    if result.returncode == 0:
+        return True
+    diagnostics = result.stdout + result.stderr
+    message = diagnostics.lower()
+    if "invalid profile" in message or "unable to parse shader model" in message:
+        return False
+    pytest.fail(diagnostics)
 
 
 INTEGER_GATHER_OFFSETS_FRAGMENT_SHADER = """
@@ -13363,7 +13373,7 @@ def test_generated_hlsl_fragment_shadow_compare_lod_grad_validates_with_dxc(
     if dxc is None:
         pytest.skip("dxc is not installed")
     if not dxc_supports_sample_cmp_lod_grad(dxc, tmp_path):
-        pytest.skip("dxc does not support SampleCmpLevel/SampleCmpGrad variants")
+        pytest.skip(f"dxc does not support {_CMP_PROFILE}")
 
     source = tmp_path / "fragment_shadow_compare_lod_grad.hlsl"
     output = tmp_path / "fragment_shadow_compare_lod_grad.dxil"
@@ -13371,10 +13381,11 @@ def test_generated_hlsl_fragment_shadow_compare_lod_grad_validates_with_dxc(
         crosstl.translator.parse(SHADOW_COMPARE_LOD_GRAD_FRAGMENT_SHADER),
         "fragment",
     )
+    assert ".SampleCmpLevel(" in code and ".SampleCmpGrad(" in code
     source.write_text(code, encoding="utf-8")
 
     run_validator(
-        [dxc, "-T", "ps_6_7", "-E", "PSMain", str(source), "-Fo", str(output)]
+        [dxc, "-T", _CMP_PROFILE, "-E", "PSMain", str(source), "-Fo", str(output)]
     )
 
 
@@ -13385,7 +13396,7 @@ def test_generated_hlsl_fragment_projected_shadow_compare_validates_with_dxc(
     if dxc is None:
         pytest.skip("dxc is not installed")
     if not dxc_supports_sample_cmp_lod_grad(dxc, tmp_path):
-        pytest.skip("dxc does not support SampleCmpLevel/SampleCmpGrad variants")
+        pytest.skip(f"dxc does not support {_CMP_PROFILE}")
 
     source = tmp_path / "fragment_projected_shadow_compare.hlsl"
     output = tmp_path / "fragment_projected_shadow_compare.dxil"
@@ -13393,10 +13404,11 @@ def test_generated_hlsl_fragment_projected_shadow_compare_validates_with_dxc(
         crosstl.translator.parse(PROJECTED_SHADOW_COMPARE_FRAGMENT_SHADER),
         "fragment",
     )
+    assert ".SampleCmpLevel(" in code and ".SampleCmpGrad(" in code
     source.write_text(code, encoding="utf-8")
 
     run_validator(
-        [dxc, "-T", "ps_6_7", "-E", "PSMain", str(source), "-Fo", str(output)]
+        [dxc, "-T", _CMP_PROFILE, "-E", "PSMain", str(source), "-Fo", str(output)]
     )
 
 
