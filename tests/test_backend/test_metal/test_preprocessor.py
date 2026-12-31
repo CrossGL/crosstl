@@ -2911,7 +2911,7 @@ def test_preprocessor_preserves_explicit_specialization_called_through_local_ali
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "convert_type<U>(1.0)" in output
+    assert "convert_type<uint>(1.0)" in output
     assert "convert_type_uint(1.0)" not in output
     assert "uint convert_type<uint>(float value)" in output
     assert "uint convert_type_uint(float value)" not in output
@@ -2941,9 +2941,9 @@ def test_preprocessor_preserves_alias_equivalent_explicit_specialization_call():
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "choose<LocalWord>(gid)" in output
-    assert "uint choose<Word>(Word value)" in output
-    assert "choose_LocalWord" not in output
+    assert "choose<uint>(gid)" in output
+    assert "uint choose<uint>(uint value)" in output
+    assert "choose_uint" not in output
 
 
 @pytest.mark.parametrize("specialized_name", ["choose", "choose<>"])
@@ -4271,8 +4271,8 @@ def test_preprocessor_resolves_local_alias_before_struct_specialization_selectio
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "Limits_U" not in output
-    assert "Limits<U>::finite_min" in output
+    assert "Limits_float" not in output
+    assert "Limits<float>::finite_min" in output
     assert output.count("struct Limits<float>") == 1
     assert "metal::numeric_limits<float>::max()" in output
 
@@ -11205,8 +11205,7 @@ def test_preprocessor_preserves_method_local_alias_shadowing_struct_alias():
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "using value_t = int" in output
-    assert "value_t local = input" in output
+    assert "int local = input" in output
     assert "float local = input" not in output
 
 

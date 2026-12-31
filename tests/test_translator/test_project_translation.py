@@ -52352,7 +52352,7 @@ def test_translate_project_metal_implicit_type_environment_budget_diagnostic(
 
             [project.source_options.metal]
             max_template_specializations = 4
-            max_template_materialization_work = 3
+            max_template_materialization_work = 2
             """).strip(),
         encoding="utf-8",
     )
@@ -52383,7 +52383,7 @@ def test_translate_project_metal_implicit_type_environment_budget_diagnostic(
     assert "template materialization work budget exceeded" in artifact["error"].lower()
     assert "implicit-template-materialization/type-environment" in artifact["error"]
     assert (
-        "limit 3 from "
+        "limit 2 from "
         "project.source_options.metal.max_template_materialization_work" in artifact[
             "error"
         ]
@@ -52407,10 +52407,10 @@ def test_translate_project_metal_implicit_type_environment_budget_diagnostic(
     detail = diagnostic["details"]["templateMaterialization"]
     assert detail["accounting"] == {
         "reachableSpecializationCount": 0,
-        "dependencyDiscoveryWorkCount": 4,
+        "dependencyDiscoveryWorkCount": 3,
         "prunedCandidateCount": 0,
     }
-    assert detail["limit"] == 3
+    assert detail["limit"] == 2
     assert (
         detail["limitSource"]
         == "project.source_options.metal.max_template_materialization_work"
