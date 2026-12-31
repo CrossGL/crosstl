@@ -68,11 +68,11 @@ class _Miss:
 def _declared_name(generator, name: str) -> bool:
     """Whether the program declares *name* in a way that changes its spelling."""
     return (
-        name in getattr(generator, "metal_type_aliases", ())
-        or name in getattr(generator, "enum_type_names", ())
-        or name in getattr(generator, "enum_struct_type_names", ())
-        or name in getattr(generator, "generic_struct_definitions", ())
-        or name in getattr(generator, "generic_enum_struct_definitions", ())
+        name in generator.metal_type_aliases
+        or name in generator.enum_type_names
+        or name in generator.enum_struct_type_names
+        or name in generator.generic_struct_definitions
+        or name in generator.generic_enum_struct_definitions
     )
 
 
@@ -89,23 +89,11 @@ def _uncached(generator, name: str) -> str:
     return generator.map_type(name, memoized=False)
 
 
-def _valid(generator, entry) -> bool:
-    if entry[0] is not getattr(generator, "program_type_names", None):
-        return False
-    if entry[1] != (getattr(generator, _FOREIGN, None) is None):
-        return False
-    type_mapping = generator.type_mapping
-    for name, mapped in entry[2]:
-        if type_mapping.get(name) != mapped or _declared_name(generator, name):
-            return False
-    return True
-
-
 def _replay(generator, entry) -> None:
     if entry[4]:
         getattr(generator, _SHAPES).update(entry[4])
     if entry[5]:
-        foreign = getattr(generator, _FOREIGN, None)
+        foreign = generator.written_foreign_type_names
         if foreign is not None:
             foreign.update(entry[5])
 
@@ -119,13 +107,24 @@ def memoized_bare_metal_type(generator, name: str) -> str:
     entry = memo.get(name)
     if entry is _NOT_MEMOIZED:
         return _uncached(generator, name)
-    if entry is not None and _valid(generator, entry):
-        misses = state.get(_MISSES)
-        if misses:
-            for miss in misses:
-                miss.names.extend(read for read, _ in entry[2])
-        _replay(generator, entry)
-        return entry[3]
+    if (
+        entry is not None
+        and entry[0] is generator.program_type_names
+        and entry[1] == (generator.written_foreign_type_names is None)
+    ):
+        # A mapping can read other names. Recheck every spelling and
+        # declaration, even when the same tables are still installed.
+        table = generator.type_mapping
+        for read, mapped in entry[2]:
+            if table.get(read) != mapped or _declared_name(generator, read):
+                break
+        else:
+            if _MISSES in state:
+                for miss in state[_MISSES]:
+                    miss.names.extend(read for read, _ in entry[2])
+            if entry[4] or entry[5]:
+                _replay(generator, entry)
+            return entry[3]
     if _declared_name(generator, name):
         return _uncached(generator, name)
     if entry is None and (
@@ -196,8 +195,8 @@ def _map_and_store(generator, name: str, memo: dict) -> str:
     if miss.storable:
         type_mapping = generator.type_mapping
         memo[name] = (
-            getattr(generator, "program_type_names", None),
-            getattr(generator, _FOREIGN, None) is None,
+            generator.program_type_names,
+            generator.written_foreign_type_names is None,
             tuple((read, type_mapping.get(read)) for read in dict.fromkeys(miss.names)),
             result,
             tuple(sorted(collected.get(_SHAPES, (None, ()))[1])),

@@ -6,6 +6,7 @@ from ..ast import (
     AssignmentNode,
     FunctionCallNode,
     IdentifierNode,
+    UnaryOpNode,
 )
 from .spirv_float_literals import (
     float_literal_value,
@@ -376,14 +377,31 @@ class SpirvExpressionKindMixin:
                 raise self.unsupported_pointer_dereference_error(expr)
             return self.load_from_variable(pointer, value_type)
 
-        operand = self.process_expression(expr.operand)
+        argument = expr.operand
+        paired = (
+            expr.op == "!"
+            and not getattr(expr, "is_postfix", False)
+            and isinstance(argument, UnaryOpNode)
+            and argument.op == "!"
+            and not argument.is_postfix
+        )
+        if paired:
+            argument = argument.operand
+        operand = self.process_expression(argument)
         if operand is None:
             self.refuse_lowering(
                 f"Operand of {expr.op!r} has no value: "
-                f"{self.diagnostic_expression(expr.operand)}"
+                f"{self.diagnostic_expression(argument)}"
             )
             float_type = self.register_primitive_type("float")
             return self.register_constant(0.0, float_type)
+
+        if paired:
+            # Reuse the value of !!b only after lowering the operand once.
+            # For other types the inner ! still has to convert to a Boolean.
+            if self.scalar_or_vector_component_type(operand.type) == "bool":
+                return operand
+            operand = self.unary_operation("!", operand.type, operand)
 
         return signed_float_literal_value(
             expr.op, operand, self.unary_operation(expr.op, operand.type, operand)

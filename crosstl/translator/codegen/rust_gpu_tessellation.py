@@ -30,7 +30,8 @@ entry-parameter record that :func:`.rust_resource_bindings.resource_parameters` 
 A user value keeps its explicit location, and the others take the first free ones in declaration order
 (:func:`.stage_io_semantic_locations.allocate_locations`). An unsized per-vertex input has ``gl_MaxPatchVertices``
 elements, 32, as glslang and the SPIR-V generator declare it (Vulkan's minimum ``maxTessellationPatchSize``); an
-unsized control-stage output has the output patch's vertex count.
+unsized control-stage output has the output patch's vertex count. An HLSL hull input instead keeps the declared
+``InputPatch`` length, and a domain input keeps its ``OutputPatch`` length, including per-vertex built-ins.
 
 The execution modes follow the SPIR-V generator (``spirv_stage_builtins``): the domain, spacing, vertex order and
 point mode come from the stage's attributes or input layout, and an evaluation stage takes those it does not state
@@ -66,7 +67,7 @@ from ..semantics.tessellation_patches import lower_tessellation_patches
 from .ast_walk import walk_ast_values
 from .rust_gpu_geometry import STAGE_INPUT_KIND, STAGE_OUTPUT_KIND
 from .rust_gpu_interface import workgroup_type_name
-from .rust_gpu_per_vertex import per_vertex_builtins
+from .rust_gpu_per_vertex import per_vertex_builtin_type, per_vertex_builtins
 from .stage_io_semantic_locations import allocate_locations
 from .stage_utils import normalize_stage_name
 
@@ -489,6 +490,8 @@ def _plan_stage(generator, ast, name, stage, other, stage_names, interface):
         **_INPUT_BUILTINS[name],
         **per_vertex_builtins("gl_in", MAX_PATCH_VERTICES),
     }
+    for symbol, member in getattr(stage, "rust_patch_inputs", {}).items():
+        inputs[symbol] = per_vertex_builtin_type(member, stage.rust_input_points)
     outputs = _OUTPUT_BUILTINS[name]
     if name == CONTROL and output_vertices:
         outputs = {**outputs, **per_vertex_builtins("gl_out", output_vertices)}

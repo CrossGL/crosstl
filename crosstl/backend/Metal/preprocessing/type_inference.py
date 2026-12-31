@@ -575,11 +575,8 @@ class MetalTypeInferenceMixin:
         structs_by_name: Optional[Dict[str, "_MetalStructDefinition"]],
     ) -> Optional[str]:
         # Conservatively resolve the result type of `struct::operator()(args)`.
-        concrete_ops = [method for method in struct.methods if method.is_operator_call]
-        template_ops = [
-            method for method in struct.template_methods if method.is_operator_call
-        ]
-        if not concrete_ops and not template_ops:
+        methods = [*struct.methods, *struct.template_methods]
+        if not any(method.is_operator_call for method in methods):
             return None
 
         argument_types = [
@@ -592,6 +589,49 @@ class MetalTypeInferenceMixin:
             )
             for argument in argument_exprs
         ]
+        return self._member_call_result_type(
+            struct, None, argument_types, structs_by_name
+        )
+
+    def _member_call_result_type(
+        self,
+        struct: "_MetalStructDefinition",
+        name: Optional[str],
+        argument_types: List[Optional[str]],
+        structs_by_name: Optional[Dict[str, "_MetalStructDefinition"]],
+    ) -> Optional[str]:
+        """The type of ``object.name(...)`` for an object of ``struct``, or of ``object(...)`` if ``name`` is None."""
+
+        def is_called(method: "_MetalStructMethod") -> bool:
+            if name is None:
+                return method.is_operator_call
+            return method.name == name and not method.is_operator_call
+
+        def takes_arguments(method: "_MetalStructMethod") -> bool:
+            parameters = [
+                parameter
+                for parameter in self._split_top_level_commas(method.parameters)
+                if parameter.strip() not in ("", "void")
+            ]
+            required = [
+                parameter
+                for parameter in parameters
+                if self._split_top_level_assignment(parameter)[1] is None
+            ]
+            return len(required) <= len(argument_types) <= len(parameters)
+
+        concrete_ops = [
+            method
+            for method in struct.methods
+            if is_called(method) and takes_arguments(method)
+        ]
+        template_ops = [
+            method
+            for method in struct.template_methods
+            if is_called(method) and takes_arguments(method)
+        ]
+        if not concrete_ops and not template_ops:
+            return None
         normalized_args = [
             self._normalize_inferred_type(argument) if argument is not None else None
             for argument in argument_types

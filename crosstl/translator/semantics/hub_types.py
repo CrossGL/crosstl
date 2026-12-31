@@ -411,7 +411,7 @@ _SHADOW_GATHER_CALLS = frozenset(
     {"textureGather", "textureGatherOffset", "texelFetch", "texelFetchOffset"}
 )
 _TEXEL_RESOURCE = re.compile(
-    r"([iu]?)(image|sampler|texture|subpassInput)\w*?(Shadow)?"
+    r"([iu]64(?=image)|[iu]?)(image|sampler|texture|subpassInput)\w*?(Shadow)?"
 )
 _SIZE_QUERIES = frozenset({"textureSize", "imageSize"})
 _RESOURCE_QUERIES = _SIZE_QUERIES | {
@@ -421,10 +421,16 @@ _RESOURCE_QUERIES = _SIZE_QUERIES | {
 }
 RESOURCE_VALUE_CALLS = _TEXEL_READ_CALLS | _RESOURCE_QUERIES
 _RESOURCE_SHAPE = re.compile(
-    r"[iu]?(?:image|sampler|texture)(1D|2DRect|2D|3D|Cube|Buffer)(?:MS)?(Array)?"
+    r"(?:[iu]64(?=image)|[iu]?)(?:image|sampler|texture)(1D|2DRect|2D|3D|Cube|Buffer)(?:MS)?(Array)?"
 )
 _SIZE_LANES = {"1D": 1, "Buffer": 1, "2D": 2, "2DRect": 2, "Cube": 2, "3D": 3}
-_TEXEL_KINDS = {"": FLOAT32, "i": INT32, "u": UINT32}
+_TEXEL_KINDS = {
+    "": FLOAT32,
+    "i": INT32,
+    "u": UINT32,
+    "i64": HubType("i", 64),
+    "u64": HubType("u", 64),
+}
 
 
 def _constant_block_value(declared):
@@ -435,10 +441,16 @@ def _constant_block_value(declared):
 
 # Subgroup operations whose result has the type of their first operand.
 _WAVE_OPERATIONS_OF_THEIR_VALUE = frozenset(
-    "WaveActiveSum WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor "
-    "WavePrefixSum WavePrefixProduct WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor "
-    "WaveShuffleAndFillUp QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
-)
+    "WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor WaveShuffleAndFillUp WaveRotate "
+    "WaveClusteredRotate QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
+) | {
+    f"{lanes}{operation}"
+    for lanes in (
+        "WaveActive WavePrefix WavePrefixInclusive WavePrefixExclusive WaveClustered WaveMulti WaveMultiPrefix "
+        "WaveMultiPrefixInclusive WaveMultiPrefixExclusive QuadActive"
+    ).split()
+    for operation in "Sum Product Min Max BitAnd BitOr BitXor".split()
+}
 
 # CUDA's warp functions that give another lane's value, their second argument.
 _WARP_MOVES = frozenset(
@@ -613,7 +625,9 @@ class TypeScope:
         declared = self.node_type(access.object_expr)
         if declared is None and isinstance(access.object_expr, A.FunctionCallNode):
             name = call_name(access.object_expr)
-            if name in self.structs and name not in self.functions:
+            if name in self.functions:
+                declared = self.functions[name]
+            elif name in self.structs:
                 return A.NamedType(name)  # a structure built in place
         if _is_pointer(declared):
             return element_type_node(declared)
@@ -648,7 +662,10 @@ class TypeScope:
                 return type_from_node(self.node_type(expr))
             if expr.op == "&":
                 return None  # an address, not a value of the operand's type
-            return self.infer(expr.operand)
+            operand = self.infer(expr.operand)
+            if expr.op in ("-", "~", "+") and operand and not self.keeps_narrow:
+                return promote(operand)
+            return operand
         if isinstance(expr, A.TernaryOpNode):
             return self._infer_selection(
                 expr.condition, expr.true_expr, expr.false_expr
@@ -836,6 +853,8 @@ class TypeScope:
         if name in SAME_AS_ARGUMENTS and arguments:
             result = first
             for value in map(self.infer, arguments[1:]):
+                if value is not None and value == result and value.kind in "iu":
+                    continue  # These functions exist for every integer type.
                 kept = (
                     _narrow_result(name, result, value) if self.keeps_narrow else None
                 )

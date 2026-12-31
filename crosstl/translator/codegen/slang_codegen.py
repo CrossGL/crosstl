@@ -99,7 +99,7 @@ from .generic_pointer_spaces import (
 from .global_specialization_constants import split_global_specialization_constants
 from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .hlsl_array_value_arguments import HlslArrayValueArguments
-from .hlsl_image_formats import texel_shape
+from .hlsl_image_formats import SLANG_WIDE_IMAGE_TYPES, texel_shape
 from .hlsl_matrix_initializers import without_double_transpose
 from .hlsl_matrix_orientation import HLSLMatrixOrientation
 from .hlsl_storage_array_elements import HlslStorageArrayElements
@@ -2205,6 +2205,7 @@ class SlangCodeGen(
             "uimageCubeArray": "RWTexture2DArray<uint4>",
             "uimage2DMS": "RWTexture2DMS<uint4>",
             "uimage2DMSArray": "RWTexture2DMSArray<uint4>",
+            **SLANG_WIDE_IMAGE_TYPES,
             "image1D": "RWTexture1D<float4>",
             "image1DArray": "RWTexture1DArray<float4>",
             "image2D": "RWTexture2D<float4>",

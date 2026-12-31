@@ -39,6 +39,7 @@ from ..MetalAst import (
 )
 from ..ordered_atomics import fenced_atomic_statement
 from ..sparse_color import import_sparse_color_assignment
+from ..structured_bindings import BindingPartNode, resolve_binding_part
 from ..texture_atomics import is_texture_fence, render_texture_atomic
 from ..threadgroup_initializers import without_threadgroup_zero
 from ..vote_masks import vote_mask_default_initializer
@@ -600,6 +601,10 @@ class MetalFunctionMixin:
                         decl += f" = {initializer}"
                 code += f"{decl};\n"
             elif isinstance(stmt, AssignmentNode):
+                if isinstance(stmt.right, BindingPartNode):
+                    stmt = AssignmentNode(
+                        stmt.left, resolve_binding_part(self, stmt.right)
+                    )
                 sparse_color = import_sparse_color_assignment(
                     self, stmt, is_main, indent
                 )
