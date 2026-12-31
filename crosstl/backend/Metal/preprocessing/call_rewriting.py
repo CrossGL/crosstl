@@ -10,6 +10,7 @@ from typing import (
 )
 
 from ..array_element_receivers import array_rank_at
+from ..forwarding_reference_accessors import reads_through_value_method
 from ..receiver_visibility import visible_receiver_declaration
 from .support import (
     IDENTIFIER_RE,
@@ -382,6 +383,14 @@ class MetalCallRewriteMixin:
                 if access == "->":
                     receiver = f"{receiver}[0]"
                 owner_struct = structs_by_name.get(current_struct_name)
+                receiver_is_const = self._receiver_constness(
+                    code,
+                    current_struct_name,
+                    ident,
+                    ident_start,
+                    current_receiver_contract,
+                    struct_type_aliases,
+                )
                 reference_methods = (
                     self._concrete_reference_methods(
                         owner_struct, member, code, arg_open
@@ -398,28 +407,16 @@ class MetalCallRewriteMixin:
                     )
                     and not re.search(r"\+\+|--", receiver)
                     and access == "."
+                    and not reads_through_value_method(
+                        self, owner_struct, member, code, arg_open, receiver_is_const
+                    )
                 ):
                     method = self._select_direct_reference_method(
                         code,
                         owner_struct,
                         reference_methods,
                         arg_open,
-                        receiver_is_const=(
-                            None
-                            if current_receiver_contract is not None
-                            and "constant" in current_receiver_contract.address_spaces
-                            else (
-                                current_receiver_contract.is_readonly
-                                if current_receiver_contract is not None
-                                else self._simple_receiver_constness(
-                                    code,
-                                    current_struct_name,
-                                    ident,
-                                    ident_start,
-                                    type_aliases=struct_type_aliases,
-                                )
-                            )
-                        ),
+                        receiver_is_const=receiver_is_const,
                     )
                     return self._build_direct_reference_accessor_rewrite(
                         code,
@@ -467,22 +464,7 @@ class MetalCallRewriteMixin:
                         struct,
                         template_overloads,
                         receiver=receiver,
-                        receiver_is_const=(
-                            None
-                            if current_receiver_contract is not None
-                            and "constant" in current_receiver_contract.address_spaces
-                            else (
-                                current_receiver_contract.is_readonly
-                                if current_receiver_contract is not None
-                                else self._simple_receiver_constness(
-                                    code,
-                                    current_struct_name,
-                                    ident,
-                                    ident_start,
-                                    type_aliases=struct_type_aliases,
-                                )
-                            )
-                        ),
+                        receiver_is_const=receiver_is_const,
                         arg_open=arg_open,
                         buffer_element_types=buffer_element_types,
                         local_variable_types=local_variable_types,

@@ -90,6 +90,7 @@ from .explicit_specialization_aliases import (
     resolve_explicit_specialization_aliases,
 )
 from .floating_point import NO_CONTRACTION_PRAGMA, contraction_requirement
+from .forwarding_reference_accessors import reads_through_value_method
 from .free_template_overloads import binding_references
 from .function_arguments import (
     names_function_argument,
@@ -437,7 +438,10 @@ class MetalPreprocessor(
         # (source, rewrite) for each active call-site scan, innermost last;
         # rewrite(start, end) returns source[start:end] with its member calls
         # rewritten in place.
-        self._call_argument_rewriters: List[Tuple[str, Callable[[int, int], str]]] = []
+        # The text that is rewritten, how to rewrite a part of it, and what the method returns whose body it is.
+        self._call_argument_rewriters: List[
+            Tuple[str, Callable[[int, int], str], Optional[str]]
+        ] = []
         self._inferred_bitcast_shadowed = False
         self._instantiated_template_member_calls: Dict[
             str,
@@ -2358,23 +2362,21 @@ class MetalPreprocessor(
                 if owner_struct is not None
                 else []
             )
-            if reference_methods and explicit_template_arguments is None:
-                receiver_is_const = (
-                    None
-                    if receiver_contract is not None
-                    and "constant" in receiver_contract.address_spaces
-                    else (
-                        receiver_contract.is_readonly
-                        if receiver_contract is not None
-                        else self._simple_receiver_constness(
-                            code,
-                            struct_type,
-                            ident,
-                            ident_start,
-                            type_aliases=struct_type_aliases,
-                        )
-                    )
+            receiver_is_const = self._receiver_constness(
+                code,
+                struct_type,
+                ident,
+                ident_start,
+                receiver_contract,
+                struct_type_aliases,
+            )
+            if (
+                reference_methods
+                and explicit_template_arguments is None
+                and not reads_through_value_method(
+                    self, owner_struct, member, code, arg_open, receiver_is_const
                 )
+            ):
                 method = self._select_direct_reference_method(
                     code,
                     owner_struct,
@@ -2459,22 +2461,7 @@ class MetalPreprocessor(
                     structs_by_name[struct_type],
                     template_overloads,
                     receiver=receiver,
-                    receiver_is_const=(
-                        None
-                        if receiver_contract is not None
-                        and "constant" in receiver_contract.address_spaces
-                        else (
-                            receiver_contract.is_readonly
-                            if receiver_contract is not None
-                            else self._simple_receiver_constness(
-                                code,
-                                struct_type,
-                                ident,
-                                ident_start,
-                                type_aliases=struct_type_aliases,
-                            )
-                        )
-                    ),
+                    receiver_is_const=receiver_is_const,
                     arg_open=arg_open,
                     buffer_element_types=buffer_element_types,
                     local_variable_types=local_variable_types,

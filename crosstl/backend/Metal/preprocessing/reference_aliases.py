@@ -864,7 +864,11 @@ class MetalReferenceAliasMixin:
         )
 
     def _enclosing_function_returns_reference(self, code: str, position: int) -> bool:
-        """Whether the free function around ``position`` returns a reference; ``True`` when there is none."""
+        """Whether the function around ``position`` returns a reference; ``True`` when there is none."""
+        if self._call_argument_rewriters:
+            source, _rewrite, returned = self._call_argument_rewriters[-1]
+            if returned is not None and source is code:
+                return returned.rstrip().endswith("&")
         for function in self._find_non_template_function_definitions(
             code, self._find_template_declaration_spans(code)
         ):
