@@ -262,7 +262,9 @@ def _converted(codegen, value, like):
     """``value`` as a value of the type of ``like``."""
     expected = codegen.type_name_string(codegen.expression_result_type(like))
     actual = codegen.type_name_string(codegen.expression_result_type(value))
-    if not expected or not actual or expected == actual:
+    # An inferred pointee can still be spelled auto here. Its assignment
+    # converts the value, but C++17 does not allow an auto(value) cast.
+    if not expected or expected == "auto" or not actual or expected == actual:
         return value
     return FunctionCallNode(IdentifierNode(expected), [value])
 
