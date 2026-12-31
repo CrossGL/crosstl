@@ -12,6 +12,7 @@ import pytest
 
 import crosstl
 from tests.conformance import toolchains
+from tests.kernel_value_helpers import vulkan_environment
 from tests.test_translator.test_memory_pointers import _vulkan_runtime
 
 STAGES = {"vertex": "vert", "geometry": "geom", "fragment": "frag"}
@@ -173,14 +174,20 @@ def _translations(tmp_path, sources, target):
     return again, "vulkan"
 
 
+def _draw_environment():
+    """Use the selected ICD and runner with the same loader paths as the Vulkan probe."""
+    environment = _vulkan_runtime()
+    if environment is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    return vulkan_environment(environment)
+
+
 def linked_pixels(tmp_path, sources, target):
     """The pixels that ``sources`` draw in ``target``: ``{".hlsl": program}``, or ``{".vert": ..., ".frag": ...}``.
 
     A program with a function ``GSMain`` draws points, of which that geometry shader makes triangles.
     """
-    environment = _vulkan_runtime()
-    if environment is None:
-        pytest.skip("no host Vulkan runtime with vkrun")
+    environment = _draw_environment()
     has_geometry = any("GSMain" in source for source in sources.values())
     codes, target = _translations(tmp_path, sources, target)
     whole = next(iter(codes.values()))
@@ -214,9 +221,7 @@ def mesh_pixels(tmp_path, sources, target):
     ``sources`` is ``{suffix: program}`` or ``{".mesh": ..., ".frag": ...}``. One workgroup draws. The programs
     must not write single components of outputs, which lavapipe 25.2 loses.
     """
-    environment = _vulkan_runtime()
-    if environment is None:
-        pytest.skip("no host Vulkan runtime with vkrun")
+    environment = _draw_environment()
     codes, target = _translations(tmp_path, sources, target)
     whole = next(iter(codes.values()))
     modules = [
