@@ -16,7 +16,7 @@ void main() {
 """
 
 
-def control(*, hull_modes=False, domain="triangles"):
+def control(*, hull_modes=False, domain="triangles", single_first=False):
     """HLSL and Slang specify partitioning and triangle winding on the hull stage."""
     # Supply SpacingEqual (1) and VertexOrderCcw (5) on the fixture only.
     layouts = (
@@ -27,7 +27,12 @@ spirv_execution_mode(5);
         if hull_modes
         else ""
     )
+    if single_first and domain != "isolines":
+        raise ValueError("Only isolines can vary line count")
     if domain != "triangles":
+        # Two lines on every patch cannot expose a shader that exchanges
+        # their Y coordinates because the reader slots them by their values.
+        lines = "(i == 1.0 ? 1.0 : 2.0)" if single_first else "2.0"
         corners = {"quads": 4, "isolines": 2}[domain]
         # Always read the first of the three supplied points. A fourth quad
         # corner is generated here, never loaded from the preceding stage.
@@ -39,7 +44,7 @@ void main() {{
     float i = supplied[0].x + float(gl_InvocationID);
     position[gl_InvocationID] = vec4(i, i*i, 37.0 - 2.0*i, 1.0 + i*i*i);
     if (gl_InvocationID == 0) {{
-        gl_TessLevelOuter[0] = {2.0 if domain == "isolines" else 1.0};
+        gl_TessLevelOuter[0] = {lines if domain == "isolines" else 1.0};
         gl_TessLevelOuter[1] = 1.0;
         gl_TessLevelOuter[2] = 1.0;
         gl_TessLevelOuter[3] = 1.0;
@@ -158,8 +163,17 @@ void main() {{
 """
 
 
-def expected(*, levels=False, clockwise=False, domain="triangles", points=False):
+def expected(
+    *,
+    levels=False,
+    clockwise=False,
+    domain="triangles",
+    points=False,
+    single_first=False,
+):
     """Predict lavapipe's ordered corners, patch IDs and guards."""
+    if single_first and domain != "isolines":
+        raise ValueError("Only isolines can vary line count")
     if points and (domain != "triangles" or levels or clockwise):
         raise ValueError("The point fixture requires the standard triangle patch")
     if domain != "triangles":
@@ -169,7 +183,8 @@ def expected(*, levels=False, clockwise=False, domain="triangles", points=False)
             if domain == "quads":
                 rows.extend(((1, 2, 3, patch), guard, guard, (0, 2, 1, patch)))
             elif domain == "isolines":
-                rows.extend(((0, 1, -1, patch), (2, 3, -1, patch), guard, guard))
+                second = guard if single_first and patch == 0 else (2, 3, -1, patch)
+                rows.extend(((0, 1, -1, patch), second, guard, guard))
             else:
                 raise ValueError("Unknown patch domain")
         return [word for pixel in rows for word in pixel]
