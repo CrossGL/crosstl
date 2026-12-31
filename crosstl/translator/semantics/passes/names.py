@@ -107,6 +107,7 @@ from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..table_arguments import pass_tables_by_value
 from ..template_assertions import resolve_template_assertions
+from ..tessellation_factors import write_tessellation_factor_functions
 from ..texel_storage_buffers import write_texel_buffers_as_storage
 from ..text_literals import write_character_literals, write_text_arguments
 from ..texture_buffers import read_texture_buffers
@@ -191,6 +192,7 @@ def run(program, report, entry_point=None) -> None:
         lower_cooperative_vectors(program, report.target)
     state_atomic_image_formats(program, report.target)
     write_texel_buffers_as_storage(program, report.target)
+    write_tessellation_factor_functions(program, report.target)
     lower_struct_methods(program, report.target)
     pass_resources_beside_values(program, report.target)
     if report.may_use({"buffer_store"}):

@@ -156,6 +156,7 @@ from .slang_integer_promotion import (
     SlangIntegerPromotionMixin,
     source_promotes_narrow_scalars,
 )
+from .slang_keyword_names import rename_slang_keyword_names
 from .slang_mesh_outputs import SlangMeshOutputsMixin
 from .slang_numeric_types import slang_unrepresentable_type_reason
 from .slang_pointer_declarations import refuse_slang_pointer_declarations
@@ -446,6 +447,9 @@ class SlangCodeGen(
             "gl_ClipDistance": "SV_ClipDistance",
             "gl_CullDistance": "SV_CullDistance",
             "gl_VertexID": "SV_VertexID",
+            # Of a member: a parameter and a read are rewritten before (semantics/slang_vertex_indices.py).
+            "gl_VertexIndex": "SV_VulkanVertexID",
+            "gl_InstanceIndex": "SV_VulkanInstanceID",
             "gl_InstanceID": "SV_InstanceID",
             "gl_BaseVertex": "SV_StartVertexLocation",
             "gl_BaseInstance": "SV_StartInstanceLocation",
@@ -535,6 +539,7 @@ class SlangCodeGen(
         """
         if self._generating:
             return self.generate_program(ast)
+        ast = rename_slang_keyword_names(ast)
         refuse_cooperative_matrices(ast, label="Slang", target="slang")
         ast = bind_raw_entry_inputs(ast, "slang")
         self.slang_narrow_scalars_promote = source_promotes_narrow_scalars(ast)
@@ -1436,7 +1441,7 @@ class SlangCodeGen(
             semantic_str,
             stencil,
         )
-        self.variable_types = saved_variable_types
+        self.variable_types = self.local_variable_types = saved_variable_types
         self.image_resource_types = saved_image_resource_types
         self.image_resource_accesses = saved_image_resource_accesses
         self.buffer_resource_types = saved_buffer_resource_types
