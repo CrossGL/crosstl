@@ -112,7 +112,7 @@ kernel void k(device float2* o [[buffer(0)]], device const float* n [[buffer(1)]
     w[0] = mulhi(u, m);
     w[1] = mad24(3, u, u);
     w[2] = rotate(u, 1);
-    w[3] = absdiff(3, u);
+    w[3] = int2(absdiff(3, u));
     w[4] = hadd(u, 3);
     w[5] = subsat(u, m);
 }
