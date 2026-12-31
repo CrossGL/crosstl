@@ -87,6 +87,7 @@ from .minifloats import MINIFLOAT
 from .numeric_limits import NUMERIC_LIMITS
 from .parameter_packs import expanded, pack_length
 from .record_reference_calls import exact_record_overload
+from .record_sizes import adjusted_parameter
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
 from .record_types import parameter_type, walk, with_anonymous_members
 from .std_array_types import array_parts, extents_spelling
@@ -905,6 +906,7 @@ class _Instances:
         values = dict(zip(names, bound))
         self.keep_value_types(clone, template, values)
         _substitute(clone, values)
+        self.keep_arrays(clone, template, values, arguments, caller)
         write_type_calls(clone)
         # Arguments have been substituted. The unqualified names left in
         # the signature are looked up where the function was declared.
@@ -926,6 +928,27 @@ class _Instances:
         self.instances.setdefault(id(template), []).append(clone)
         self.pending.append(clone)
         return spelled
+
+    def keep_arrays(self, clone, template, bound, arguments, caller):
+        """Declare the parameters that take an array by value as ``short x[3]``, another spelling of ``short *x``.
+
+        :mod:`.array_parameters` reads from it that the function gets a whole array.
+        """
+        for own, declared, argument in zip(
+            clone.params or [], template.params or [], arguments
+        ):
+            words = _type_words(_parameter(declared)[1])
+            given = (self.types.type_of(argument, caller) or "").rstrip("& ")
+            if (
+                len(words) == 1
+                and words[0] in bound
+                and (pointer := adjusted_parameter(given)) != given
+                and _type_words(pointer) == _type_words(bound[words[0]])
+            ):
+                if isinstance(own, dict):
+                    own["type"] = given
+                else:
+                    own.vtype = given
 
     def drop_inactive_guard(self, kernel):
         """Remove an initial early return only when this specialization cannot take it.
@@ -1157,6 +1180,11 @@ class _Instances:
         if len(names) != 1:
             return None, None
         text = self.types.type_of(argument, caller) or ""
+        if not levels and "&" not in words and "&&" not in words:
+            # A parameter by value is a pointer to the first element ([temp.deduct.call]p2).
+            text = adjusted_parameter(text.rstrip("& "))
+            if "(*)" in text:
+                return names[0], text
         if levels and "*" not in text and _pointee(text) is not None:
             text = f"{_pointee(text)} *"  # an array decays ([temp.deduct.call]p2)
         given = _type_words(text)

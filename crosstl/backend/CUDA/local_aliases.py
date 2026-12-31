@@ -80,10 +80,10 @@ def _can_mislead(nodes, templates, types):
                 return True
             names.add(node.name)
     for node in nodes:
-        if isinstance(node, FunctionCallNode) and (
-            node.name == "lambda" or str(node.name).partition("<")[0] in templates
-        ):
-            return True
+        if isinstance(node, FunctionCallNode):
+            called = str(getattr(node.name, "member", node.name)).partition("<")[0]
+            if called == "lambda" or called in templates:
+                return True
         for value in vars(node).values():
             for text in value if isinstance(value, list) else (value,):
                 if (
@@ -98,7 +98,14 @@ def _can_mislead(nodes, templates, types):
 def _functions(item):
     if isinstance(item, FunctionNode):
         yield item
-    for field in ("members", "methods", "static_methods", "constructors"):
+    fields = (
+        "members",
+        "methods",
+        "static_methods",
+        "constructors",
+        "method_templates",
+    )
+    for field in fields:
         for member in getattr(item, field, None) or []:
             if isinstance(member, FunctionNode):
                 yield member
@@ -234,9 +241,11 @@ class _Aliases:
         """The type ``kind`` with ``qualifiers`` and the declarator ``behind`` it, or ``None`` if it has no spelling here."""
         array = _ARRAY.fullmatch(kind)
         if array is not None:
+            element = _Aliases.combined(array[1], qualifiers, "")
+            if behind == "&":
+                return f"{element} & {array[2].strip()}"
             if behind and not behind.startswith("["):
                 return None
-            element = _Aliases.combined(array[1], qualifiers, "")
             return f"{element}{behind}{array[2].strip()}"
         outer = _outer_pointer(kind)
         if outer.startswith("&"):

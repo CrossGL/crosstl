@@ -131,17 +131,88 @@ PROGRAMS = {
 }
 
 
+# A parameter by value of an array type is a pointer to the first element ([dcl.fct]p5, [temp.deduct.call]p2).
+ARRAYS_DECLARED = """
+template <class T> __device__ int width(T x) { return (int)sizeof(T); }
+template <class T> __device__ int whole(const T& x) { return (int)sizeof(T) + 10 * (int)sizeof(x); }
+template <class T> __device__ int both(T x) { return 10 * (int)sizeof(T) + (int)sizeof(x); }
+template <class T> __device__ int element(T x) { return 10 * (int)sizeof(x[0]) + x[1]; }
+template <class T> __device__ int passed_on(T x) { return width(x) + x[2]; }
+template <class T> __device__ int through_a_copy(T x) { T y = x; y[1] = 7; return x[1]; }
+template <class T> __device__ void set(T x) { x[1] = 7; }
+__device__ int plain(short x[3]) { return (int)sizeof(x); }
+__device__ int hidden(short x[3]) { int s = 10 * (int)sizeof(x); { short x[3] = {1, 2, 3}; s += (int)sizeof(x); } return s; }
+struct P {
+    template <class T> __device__ int size(T x) const { return (int)sizeof(T) + x[1]; }
+};
+struct Q {
+    __device__ int plain(short x[3]) const { return (int)sizeof(x) + x[1]; }
+};
+"""
+ARRAYS = {
+    "a template": ("o[0] = width(a);", 8),
+    "a template that takes a reference": ("o[0] = whole(a);", 66),
+    "a template with the type given": ("o[0] = both<W>(a);", 68),
+    "two lengths": (
+        "using V = short[4]; V b = {4, 5, 6, 7}; o[0] = width(a) + both(b);",
+        96,
+    ),
+    "an array and a pointer": ("short* p = a; o[0] = width(a) + both(p);", 96),
+    "two dimensions": (
+        "using M = short[2][3]; M m = {{1, 2, 3}, {4, 5, 6}}; o[0] = both(m);",
+        88,
+    ),
+    "a constant array": ("const W c = {1, 2, 3}; o[0] = both(c);", 88),
+    "an element": ("o[0] = element(a);", 22),
+    "a template that passes it on": ("o[0] = passed_on(a);", 11),
+    "a copy of the pointer": ("o[0] = through_a_copy(a);", 7),
+    "a template that writes it": ("set(a); o[0] = a[1];", 7),
+    "a function": ("o[0] = plain(a);", 8),
+    "a function with another one in a block": ("o[0] = hidden(a);", 86),
+    "a member template": ("P p; o[0] = p.size(a);", 10),
+    "a member function": ("Q q; o[0] = q.plain(a);", 10),
+    "a lambda expression": (
+        "auto f = [](W y) { return (int)sizeof(y); }; o[0] = f(a);",
+        8,
+    ),
+    "a lambda expression that takes any type": (
+        "auto f = [](auto y) { return (int)sizeof(y); }; o[0] = f(a);",
+        8,
+    ),
+    "a lambda expression that takes a reference": (
+        "auto f = [](const W& y) { return (int)sizeof(y); }; o[0] = f(a);",
+        6,
+    ),
+    "a lambda expression that writes it": (
+        "auto f = [](W& y) { y[1] = 7; }; f(a); o[0] = a[1];",
+        7,
+    ),
+}
+
+
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])
 @pytest.mark.parametrize("body, expected", PROGRAMS.values(), ids=PROGRAMS)
 def test_an_alias_means_its_type_wherever_the_code_goes(
     tmp_path, body, expected, suffix
 ):
+    assert _stored(tmp_path, DECLARED, body, suffix) == expected
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("body, expected", ARRAYS.values(), ids=ARRAYS)
+def test_an_array_by_value_is_a_pointer(tmp_path, body, expected, suffix):
+    body = f"using W = short[3]; W a = {{1, 2, 3}}; {body}"
+    assert _stored(tmp_path, ARRAYS_DECLARED, body, suffix) == expected
+
+
+def _stored(tmp_path, declared, body, suffix):
+    """What a kernel with the statements ``body`` stores in ``o[0]``."""
     path = tmp_path / f"program{suffix}"
     path.write_text(
-        f'{DECLARED}extern "C" __global__ void k(int* o) {{ {body} }}', encoding="utf-8"
+        f'{declared}extern "C" __global__ void k(int* o) {{ {body} }}', encoding="utf-8"
     )
     code = crosstl.translate(str(path), backend="cuda", format_output=False)
     code += (
         "\nfloat* o;\nvoid compute_main() { int v[2] = {0, 0}; k(v); o[0] = v[0]; }\n"
     )
-    assert run_on_host(tmp_path, code, {"o": [-1]})["o"] == [expected]
+    return run_on_host(tmp_path, code, {"o": [-1]})["o"][0]
