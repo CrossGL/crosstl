@@ -60,8 +60,7 @@ def test_byte_address_buffer_loads_and_stores_index_words(tmp_path):
     assert "src: &[u32]" in code, code
     assert "dst: &mut [u32]" in code, code
     assert (
-        "dst[(offset >> 2) as usize] = ((src[(offset >> 2) as usize] + 1) as u32);"
-        in code
+        "dst[(offset >> 2) as usize] = (src[(offset >> 2) as usize] + 1);" in code
     ), code
     assert "(src.len() as u32) * 4" in code, code
     assert_generated_rust_smoke_compiles(code, tmp_path)
