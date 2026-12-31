@@ -90,6 +90,7 @@ from .metal_constant_initializers import (
     metal_constant_initializer,
     restore_static_initializer_helpers,
 )
+from .metal_debug_printf import metal_debug_printf_expression
 from .metal_entry_return import (
     metal_entry_return_semantic_key,
 )
@@ -2779,6 +2780,9 @@ class MetalCodeGen(
         wide_atomic = discarded_wide_atomic_call(self, expr)
         if wide_atomic is not None:
             return wide_atomic
+        printed = metal_debug_printf_expression(self, expr)
+        if printed is not None:
+            return printed
         expr = self.metal_matrix_builtins.step(expr) or expr
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
             return self.generate_assignment(expr, as_expression=True)
