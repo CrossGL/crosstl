@@ -141,7 +141,7 @@ def _store(args, pointers, remaining, definitions):
         _require(kind == "OpConstant" and value[1] in ("1", "0.5"))
 
 
-def _check_lane(lane, ids, definitions, blocks, supplied):
+def _check_lane(lane, ids, definitions, blocks, supplied, *, rust_hull):
     # Only integer indices and control flow are evaluated here. All observed
     # floating-point results still come from the shader's original arithmetic.
     values = {
@@ -166,10 +166,14 @@ def _check_lane(lane, ids, definitions, blocks, supplied):
         pointers[ids["extra"]] = ("extra", None)
     uninitialized = set()
     arrays = set()
+    barrier = False
     seen = set()
+    before_barrier = []
     label = next(iter(blocks))
     while label not in seen:
         seen.add(label)
+        if rust_hull and not barrier:
+            before_barrier.append(label)
         for key, op, args in blocks[label]:
             if op == "OpVariable":
                 _require(args[1:] == ["Function"])
@@ -197,7 +201,21 @@ def _check_lane(lane, ids, definitions, blocks, supplied):
                     _require(args[1] in values)
                     builtins[args[0]] = values[args[1]]
             elif op == "OpStore":
+                if rust_hull:
+                    position = pointers.get(args[0]) == ("position", lane)
+                    _require(position != barrier)
                 _store(args, pointers, remaining, definitions)
+            elif op == "OpControlBarrier":
+                # The optimized typed hull reads one full input patch. All
+                # three invocations must reach this same barrier after writing
+                # their own position and before invocation zero writes levels.
+                _require(
+                    rust_hull and not barrier and ("position", lane) not in remaining
+                )
+                _require(
+                    len(arrays) == 1 and [values.get(arg) for arg in args] == [2, 4, 0]
+                )
+                barrier = True
             elif op == "OpBitcast":
                 _require(definitions[args[0]] in vertices._INT and args[1] in values)
                 _require(0 <= values[args[1]] < 2**31)
@@ -220,8 +238,8 @@ def _check_lane(lane, ids, definitions, blocks, supplied):
             elif op == "OpBranch":
                 label = args[0]
             elif op == "OpReturn":
-                _require(not remaining)
-                return
+                _require(not remaining and barrier == rust_hull)
+                return tuple(before_barrier)
             else:
                 _require(
                     op in (
@@ -236,7 +254,7 @@ def _check_lane(lane, ids, definitions, blocks, supplied):
     raise vertices.IndirectOutput("Loop in tessellation control")
 
 
-def entry(text, name, language, *, supplied=3):
+def entry(text, name, language, *, supplied=3, hull=False):
     from tests.conformance.interface import InterfaceChanged
 
     entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
@@ -244,12 +262,41 @@ def entry(text, name, language, *, supplied=3):
         raise InterfaceChanged("Expected one tessellation control shader")
     _, entry_id, symbol, slots = entries[0]
     modes = re.findall(r"^\s*OpExecutionMode(?:Id)? (.*)$", text, re.M)
-    if modes != [entry_id + " OutputVertices 3"]:
-        raise InterfaceChanged("Expected three control points per triangle")
-    _require(text.count("= OpFunction ") == 1 and "= OpUndef" not in text)
+    expected = [entry_id + " OutputVertices 3"]
+    if hull:
+        _require(
+            name in PROBES
+            and name != VERTICES
+            and supplied == 3
+            and language in ("glsl", "spirv", "rust")
+        )
+        # The CrossGL hull templates explicitly request these modes. A GLSL
+        # control shader leaves them to the paired evaluation fixture.
+        if language != "glsl":
+            expected.extend(
+                entry_id + " " + mode
+                for mode in ("Triangles", "SpacingEqual", "VertexOrderCw")
+            )
+    if sorted(modes) != sorted(expected):
+        raise InterfaceChanged(
+            "Expected three control points per triangle and matching hull modes"
+        )
+    _require("= OpUndef" not in text)
     _require(supplied in (3, 32))
     ids, definitions = _interface(text, set(slots.split()), name, language, supplied)
+    if hull and language != "rust":
+        from .vulkan_control_helpers import check
+
+        check(text, entry_id, ids, definitions)
+        return symbol
+    _require(text.count("= OpFunction ") == 1)
+    if hull:
+        _require(name == "tessellation-control" and text.count("OpControlBarrier") == 1)
     blocks = _blocks(text)
-    for lane in range(3):
-        _check_lane(lane, ids, definitions, blocks, supplied)
+    # Every bounds check before the barrier must take the same path.
+    paths = {
+        _check_lane(lane, ids, definitions, blocks, supplied, rust_hull=hull)
+        for lane in range(3)
+    }
+    _require(len(paths) == 1)
     return symbol

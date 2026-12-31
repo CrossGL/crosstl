@@ -206,7 +206,7 @@ def expected(
     return [word for pixel in pixels for word in pixel]
 
 
-def evaluation(*, patch_output):
+def evaluation(*, patch_output, clockwise=False):
     """Expose all three positions, poisoning the frame on bad patch constants.
 
     An outer or inner level of 1/2 also yields a single triangle. Check the
@@ -220,7 +220,7 @@ def evaluation(*, patch_output):
         else ""
     )
     return f"""#version 450
-layout(triangles, equal_spacing, ccw) in;
+layout(triangles, equal_spacing, {"cw" if clockwise else "ccw"}) in;
 layout(location = 0) in vec4 position[];
 {declaration}
 void main() {{
@@ -234,7 +234,7 @@ void main() {{
 """
 
 
-def control_expected(*, patch_vertices, input_points=3):
+def control_expected(*, patch_vertices, input_points=3, clockwise=False):
     """Scale the three active pixels on each row, retaining every guard."""
     if input_points not in (3, 32):
         raise ValueError("Unsupported input patch size")
@@ -242,7 +242,9 @@ def control_expected(*, patch_vertices, input_points=3):
     pixels = []
     for patch in range(4):
         start = 1 + input_points * patch
-        for i in (start + 1, start, start + 2):
+        order = (1, 2, 0) if clockwise else (1, 0, 2)
+        for offset in order:
+            i = start + offset
             pixels.extend(scale * x for x in _point(i))
         pixels.extend((-11, -12, -13, -14))
     return pixels
