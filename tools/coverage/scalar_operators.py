@@ -11,26 +11,39 @@ FOUR_BLOCKS = frozenset(
         "unsigned-wraparound",
     }
 )
-NAMES = FOUR_BLOCKS | frozenset(
+_TYPES = frozenset(
     {
-        "signed-comparison",
-        "unsigned-comparison",
-        "float-comparison",
-        "integer-to-float",
-        "signed-to-unsigned",
-        "chained-assignment",
+        "array-copy",
+        "diagonal-matrix",
         "integer-literal-limits",
-        "unsigned-vector-arithmetic",
-        "unsigned-division",
-        "unsigned-shift",
+        "matrix-from-vectors",
+        "non-square-matrix",
     }
+)
+NAMES = (
+    FOUR_BLOCKS
+    | _TYPES
+    | frozenset(
+        {
+            "signed-comparison",
+            "unsigned-comparison",
+            "float-comparison",
+            "integer-to-float",
+            "signed-to-unsigned",
+            "chained-assignment",
+            "vector-compound-assignment",
+            "unsigned-vector-arithmetic",
+            "unsigned-division",
+            "unsigned-shift",
+        }
+    )
 )
 TIE_LANE = 3
 TIE_INPUT = 8 - (1 << 31)
 
 
 def category(name):
-    return "type" if name == "integer-literal-limits" else "operator"
+    return "type" if name in _TYPES else "operator"
 
 
 def accepts(feature):
@@ -98,6 +111,16 @@ def seed(name, values, threads):
 
 
 def _rule(name):
+    if name == "diagonal-matrix":
+        return "diagonal matrix sums"
+    if name == "vector-compound-assignment":
+        return "vector compound assignments"
+    if name == "matrix-from-vectors":
+        return "matrix columns"
+    if name == "array-copy":
+        return "array copies"
+    if name == "non-square-matrix":
+        return "rectangular matrix products"
     if name == "unsigned-vector-arithmetic":
         return "unsigned vector arithmetic"
     if name == "integer-literal-limits":
@@ -127,6 +150,21 @@ def _rule(name):
 
 def value(name, sample):
     """Compute a scalar result independently of the shader's operations."""
+    if name == "diagonal-matrix":
+        # The diagonal of d is s and the diagonal of e is s + 2.
+        return 69_633 * int(sample) + 131_072
+    if name == "vector-compound-assignment":
+        # The final vector is (s/2, 9/8, 2, 3).
+        return int(sample) / 2 + 204_872
+    if name == "matrix-from-vectors":
+        # The columns are (s, 1) and (2, 3).
+        return int(sample) + 120
+    if name == "array-copy":
+        # a[0] stays s. The copy has 9 at the front and s + 3 at the end.
+        return 11 * int(sample) + 12
+    if name == "non-square-matrix":
+        # The products are (s + 6, 9, 12) and (s + 5, 17).
+        return 257 * int(sample) + 398_790
     if name == "unsigned-vector-arithmetic":
         # b.y wraps to UINT_MAX. Its quotient by 7 is 613566756,
         # with upper byte 36, and its remainder modulo 3 is zero.

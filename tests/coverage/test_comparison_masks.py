@@ -120,7 +120,16 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
 
 @pytest.mark.parametrize(
     "name",
-    ["chained-assignment", "integer-literal-limits", "unsigned-vector-arithmetic"],
+    [
+        "chained-assignment",
+        "integer-literal-limits",
+        "unsigned-vector-arithmetic",
+        "non-square-matrix",
+        "array-copy",
+        "diagonal-matrix",
+        "matrix-from-vectors",
+        "vector-compound-assignment",
+    ],
 )
 def test_exact_summary_keeps_the_original_result_on_every_input(name):
     feature = construct_feature("hlsl", name)
@@ -149,6 +158,34 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
 @pytest.mark.parametrize(
     "name,old,new",
     [
+        # The first row in HLSL corresponds to the formerly unread elements.
+        ("diagonal-matrix", " + d;", " + d; e[0][1] = 1.0;"),
+        ("diagonal-matrix", " + d;", " + d; e[0][0] = asfloat(asuint(e[0][0]) ^ 1u);"),
+        # Adding w and then subtracting twice w after doubling can cancel.
+        *[
+            (
+                "vector-compound-assignment",
+                "v += w;",
+                f"v += w; v.{lane} = asfloat(asuint(v.{lane}) ^ 1u);",
+            )
+            for lane in "xyzw"
+        ],
+        # The last component of the second column used to go unread.
+        ("matrix-from-vectors", "float2(1.0, 3.0)", "float2(1.0, 0.0)"),
+        (
+            "matrix-from-vectors",
+            "float2(1.0, 3.0)",
+            "float2(1.0, 3.0000002384185791015625)",
+        ),
+        # Check the copy before b[0] is overwritten, and both untouched middle elements.
+        ("array-copy", "first = b[0]", "first = b[1]"),
+        ("array-copy", "b[0] = 9.0;", "b[1] = b[0]; b[0] = 9.0;"),
+        ("array-copy", "b[0] = 9.0;", "b[2] = b[3]; b[0] = 9.0;"),
+        # The second row only contributes to v.y in the matrix-vector product.
+        ("non-square-matrix", "float2 w", "v.y = 0.0; float2 w"),
+        ("non-square-matrix", "float2 w", "v = v.xzz; float2 w"),
+        ("non-square-matrix", "float2 w", "v.y = asfloat(0x41100001u); float2 w"),
+        ("non-square-matrix", "float2 w", "v.z = 0.0; float2 w"),
         # None of these low-order changes can alter the shifted summaries.
         ("integer-literal-limits", "hi = 2147483647", "hi = 2147483646"),
         ("integer-literal-limits", "-2147483647 - 1", "-2147483646 - 1"),
@@ -246,6 +283,11 @@ def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, n
         assert broken.outcome == "supported" and not broken.runtime
         assert "its native probe diverged from the expected output" in broken.unrun
         rule = {
+            "array-copy": "array copies",
+            "diagonal-matrix": "diagonal matrix sums",
+            "vector-compound-assignment": "vector compound assignments",
+            "matrix-from-vectors": "matrix columns",
+            "non-square-matrix": "rectangular matrix products",
             "unsigned-vector-arithmetic": "unsigned vector arithmetic",
             "integer-literal-limits": "integer literal boundaries",
             "chained-assignment": "chained assignments",

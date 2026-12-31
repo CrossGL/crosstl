@@ -1070,6 +1070,11 @@ def rows(
 
 
 _OPERATOR_REFERENCES = {
+    "array-copy": "array copies",
+    "diagonal-matrix": "diagonal matrix sums",
+    "vector-compound-assignment": "vector compound assignments",
+    "matrix-from-vectors": "matrix columns",
+    "non-square-matrix": "rectangular matrix products",
     "unsigned-vector-arithmetic": "unsigned vector arithmetic",
     "integer-literal-limits": "integer literal boundaries",
     "chained-assignment": "chained assignments",
