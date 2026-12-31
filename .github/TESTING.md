@@ -185,6 +185,12 @@ reports from the same workflow. This requires unique job and step names
 on first attempts from the same repository and branch. An unfinished run
 cannot create a new finding, change a diagnosis or close an issue.
 
+When Coverage publishes a result for the current tip of main, it also
+checks unclaimed reports from the issue tracker. It closes a report only
+if this run measured every listed item and the tracker confirms the fix.
+A matrix or backend row carried over from another revision cannot close
+a report. A new merge or publication stops the remaining changes.
+
 The daily tracker reads the published coverage branch and the newest
 completed scheduled or manual run on `main` with usable artifacts for each
 of Corpus and Fuzz. A run that failed its checks can still supply results.

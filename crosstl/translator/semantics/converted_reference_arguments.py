@@ -21,7 +21,7 @@ from .hub_types import call_name, iter_functions, type_from_node
 from .rewrite import call, child_slots, get_child, is_pure
 from .scoped_walk import ScopedWalker
 
-__all__ = ["TARGETS", "convert_reference_arguments"]
+__all__ = ["TARGETS", "convert_reference_arguments", "copy_vector_parts"]
 
 TARGETS = frozenset({"metal", "opengl", "spirv", "vulkan", "wgsl"})
 _CONDITIONAL = (A.BlockNode, A.TernaryOpNode)
@@ -92,23 +92,31 @@ class _Arguments(ScopedWalker):
             statements += [*before, statement, *after]
         node.statements[:] = statements
 
+    def copies(self, argument, wanted, actual):
+        """Whether the call needs a copy of ``argument``."""
+        return wanted != actual
+
     def _convert(self, statement, node, before, after):
         overloads = self.functions.get(call_name(node), [])
         if len(overloads) != 1 or len(overloads[0].parameters or []) != len(
             node.arguments or []
         ):
             return
+        # The other arguments of ``f(v.x, v.yz);`` are read before the call as well, whatever they are.
+        alone = getattr(statement, "expression", None) is node and all(
+            map(is_pure, node.arguments)
+        )
         for index, parameter in enumerate(overloads[0].parameters):
             argument = node.arguments[index]
             if not _writes(parameter) or not is_pure(argument):
                 continue
             wanted = type_from_node(parameter.param_type)
             actual = self.scope.infer(argument)
-            if None in (wanted, actual) or wanted == actual:
+            if None in (wanted, actual) or not self.copies(argument, wanted, actual):
                 continue
             if wanted.lanes != actual.lanes:
                 continue
-            if _mentions(statement, _root(argument)) > _mentions(
+            if not alone and _mentions(statement, _root(argument)) > _mentions(
                 argument, _root(argument)
             ):
                 # The statement reads or writes the variable next to the call, in an order the copies would change.
@@ -127,6 +135,39 @@ class _Arguments(ScopedWalker):
             returned = call(value_spelling(actual), [A.IdentifierNode(name)])
             after.append(A.AssignmentNode(argument, returned))
             self.count += 1
+
+
+class _VectorParts(_Arguments):
+    """Copies ``v.zw`` and ``v[i]`` of the vectors that the target holds as structures, which are no places there."""
+
+    def __init__(self, program, is_held):
+        super().__init__(program)
+        self.is_held = is_held
+
+    def copies(self, argument, wanted, actual):
+        if isinstance(argument, (A.MemberAccessNode, A.SwizzleNode)):
+            return (
+                self.is_held(actual)
+                and actual.lanes > 1
+                and _is_swizzle(argument, self.scope)
+            )
+        if isinstance(argument, A.ArrayAccessNode):
+            held = self.scope.infer(argument.array_expr)
+            return self.is_held(held) and held.lanes > 1
+        return False
+
+
+def _is_swizzle(node, scope):
+    base = node.vector_expr if isinstance(node, A.SwizzleNode) else node.object_expr
+    known = scope.infer(base)
+    return known is not None and known.lanes > 1
+
+
+def copy_vector_parts(program, is_held) -> int:
+    """Copy the arguments that a function writes and that are a part of a vector ``is_held`` names."""
+    walker = _VectorParts(program, is_held)
+    walker.run_program()
+    return walker.count
 
 
 def convert_reference_arguments(program, target) -> int:

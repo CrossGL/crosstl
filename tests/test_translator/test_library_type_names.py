@@ -60,3 +60,38 @@ def test_mojo_has_no_form_for_discarded_fragments(tmp_path):
         if (a < 0.5) { discard; } return vec4(a); } } }"""
     with pytest.raises(Exception, match="discards fragments"):
         _translated(tmp_path, source, "mojo", "s.cgl")
+
+
+NAMED_LIKE_TYPES = """
+shader S {
+    generic<T, N> struct Vec { T v[N]; };
+    struct Int { uint i; float k; };
+    struct Bool { uint i; float k; };
+    struct Texture2d { uint i; float k; };
+    struct Char { uint i; float k; };
+    struct Short { uint i; float k; };
+    RWStructuredBuffer<uint> o @binding(0);
+    uint read(Texture2d t) { return t.i + uint(t.k); }
+    compute { @numthreads(1, 1, 1) void main() {
+        Vec<uint, 3> v; v.v[2] = o[0]; o[1] = v.v[2] + 1u;
+        Int a = Int(o[0], 1.5); a.i += 2u; o[2] = a.i;
+        Bool b = Bool(3u, 1.5); o[3] = b.i + uint(b.k * 2.0);
+        Texture2d c = Texture2d(o[0], 4.0); o[4] = read(c);
+        Char d = Char(o[0], 2.0); o[5] = d.i * uint(d.k);
+        Short e = Short(o[0], 3.0); o[6] = e.i * uint(e.k);
+    } }
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_structures_named_like_other_types(tmp_path, target):
+    """WGSL read ``Vec<uint, 3>`` as a vector and ``Int`` as an integer, SPIR-V ``Texture2d`` as a texture, HLSL and
+    GLSL ``Char(a, b)`` as a conversion.
+    """
+    values = [("I", [5] + [0] * 7)]
+    dx_layout = target == "directx"
+    result = kernel_values(
+        tmp_path, NAMED_LIKE_TYPES, target, values, 1, ".cgl", dx_layout=dx_layout
+    )
+    assert result == [[5, 6, 7, 6, 9, 10, 15, 0]]

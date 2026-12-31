@@ -447,6 +447,11 @@ class MetalExpressionTypeMixin:
             if left_element == right_element == "bool" and expr.op in {"&", "|", "^"}:
                 # Only a scalar ``bool`` is promoted to ``int``.
                 return f"bool{vector[1]}"
+            if left_vector is not None and right_vector is not None:
+                info = self.metal_scalar_arithmetic_type_info(left_element)
+                if left_element == right_element and info and info[0] == "integer":
+                    # Nor are the components of two vectors: ``char2 * char2`` is a ``char2``.
+                    return self.metal_vector_type_from_element(*vector)
             result_element = self.metal_scalar_binary_result_type(
                 expr.op, left_element, right_element
             )
@@ -1079,7 +1084,12 @@ class MetalExpressionTypeMixin:
                 return self.metal_pointer_pointee_type_once(
                     self.expression_metal_type(expr.operand)
                 )
-            return self.expression_metal_type(expr.operand)
+            operand_type = self.expression_metal_type(expr.operand)
+            if expr.op in ("-", "~", "+"):
+                operand_info = self.metal_scalar_arithmetic_type_info(operand_type)
+                if operand_info is not None and operand_info[0] == "integer":
+                    return self.promoted_metal_integer_type(operand_info)[0]
+            return operand_type
         if isinstance(expr, CastNode):
             return self.resolve_type_alias(expr.target_type)
         if isinstance(expr, VectorConstructorNode):

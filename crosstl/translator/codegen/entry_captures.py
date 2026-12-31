@@ -7,7 +7,9 @@ outside its functions is not the entry point's: the function reads that declarat
 
 from __future__ import annotations
 
-__all__ = ["visible_in_helpers"]
+from ..semantics.declaration_scopes import FreeReads
+
+__all__ = ["read_in_helper", "visible_in_helpers"]
 
 
 def visible_in_helpers(program, stage, entry_values):
@@ -22,3 +24,10 @@ def visible_in_helpers(program, stage, entry_values):
         for declaration in getattr(owner, field, None) or []
     }
     return {name: node for name, node in entry_values.items() if name not in outer}
+
+
+def read_in_helper(function, stage_parameters):
+    """A loop or local declaration hides the stage value only inside its scope."""
+    if not stage_parameters:
+        return set()
+    return set(FreeReads(function, stage_parameters).reads)

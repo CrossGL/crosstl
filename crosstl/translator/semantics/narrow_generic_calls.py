@@ -32,6 +32,7 @@ from .hub_types import (
     type_from_node,
 )
 from .rewrite import clone, set_child
+from .sizeof_operands import is_sizeof_call, literal_int, operand_spelling
 
 __all__ = ["NarrowGenericCalls", "call_names_narrow_type_arguments"]
 
@@ -100,7 +101,24 @@ class _Binding:
     def same(self, other) -> bool:
         if self.value is not None or other.value is not None:
             return self.value == other.value
-        return self.spelling == other.spelling
+        return _argument_key(self.spelling) == _argument_key(other.spelling)
+
+
+def _name_part(spelling):
+    """An argument in the name of an instance: ``float``, ``vec3_half``, ``minus_1``."""
+    text = f"minus_{spelling[1:]}" if spelling.startswith("-") else spelling
+    return re.sub(r"\W+", "_", text)
+
+
+def _argument_key(spelling):
+    """What tells one argument from another: ``2``, ``2u`` and ``0x2`` are one value, as are ``1`` and ``true``."""
+    text = str(spelling).strip().lower()
+    if text in ("true", "false"):
+        return int(text == "true")
+    try:
+        return int(text.rstrip("ul"), 0)
+    except ValueError:
+        return str(spelling)
 
 
 def _spelled_value(value: HubType):
@@ -143,6 +161,16 @@ def _type_spelling(node):
     return None
 
 
+def _is_structure(type_node):
+    """Whether ``type_node`` names a generic structure with its arguments."""
+    return (
+        isinstance(type_node, A.NamedType)
+        and bool(type_node.generic_args)
+        and sized_vector(type_node) is None
+        and not _is_pointer(type_node)
+    )
+
+
 def _substituted(node, bindings):
     """``node`` with each type parameter replaced by its binding; ``None`` when nothing changes."""
     if isinstance(node, (A.PrimitiveType, A.NamedType)):
@@ -172,12 +200,26 @@ def _substituted(node, bindings):
         inner = getattr(node, field, None)
         if isinstance(inner, A.TypeNode):
             replaced = _substituted(inner, bindings)
-            if replaced is None:
+            size = getattr(node, "size", None)
+            sized = _reads_a_parameter(size, bindings)
+            if replaced is None and not sized:
                 return None
             duplicate = copy.copy(node)
-            setattr(duplicate, field, replaced)
+            setattr(duplicate, field, inner if replaced is None else replaced)
+            if sized and isinstance(size, A.ASTNode):
+                duplicate.size = clone(size)  # Each copy gets its own values there.
             return duplicate
     return None
+
+
+def _reads_a_parameter(size, bindings):
+    """Whether the array size ``size``, such as ``N * 2 + 1``, depends on a parameter of the generic function."""
+    if not isinstance(size, A.ASTNode):
+        return str(size) in bindings
+    return any(
+        isinstance(node, A.IdentifierNode) and node.name in bindings
+        for node in (size, *size.walk())
+    )
 
 
 def _substitute_callee(node, bindings):
@@ -199,15 +241,30 @@ def _substitute_callee(node, bindings):
         )
         concrete = f"{head}<{tail}"
         sized = re.fullmatch(r"vec<\s*(\w+)\s*,\s*([234])\s*>", concrete)
-        value = sized and type_from_node(f"{sized[1]}{sized[2]}")
+        element, lanes = sized.groups() if sized else (None, None)
+        if sized is None:
+            sized = re.fullmatch(r"vec([234])<\s*(\w+)\s*>", concrete)
+            lanes, element = sized.groups() if sized else (None, None)
+        value = sized and type_from_node(f"{element}{lanes}")
         spelled = _spelled_value(value) if value else None
         if sized:
-            # ``vec<T, N>(x)`` with ``T = float`` and ``N = 3`` constructs a ``vec3``.
-            concrete = spelled[1] if spelled else f"vec{sized[2]}<{sized[1]}>"
+            # ``vec<T, N>(x)`` and ``vec3<T>(x)`` with ``T = float`` and ``N = 3`` construct a ``vec3``.
+            concrete = spelled[1] if spelled else f"vec{lanes}<{element}>"
     else:
         return
     if concrete != name:
         set_child(node, "function", None, A.IdentifierNode(concrete))
+
+
+def _substitute_operand(call, bindings):
+    """``sizeof(T)`` and ``sizeof(Pair<T>[2])`` name the bound type."""
+    for node in call.arguments[0].walk() if call.arguments else ():
+        if isinstance(node, A.IdentifierNode):
+            node.name = node.identifier = re.sub(
+                r"\b\w+\b",
+                lambda m: bindings[m[0]].spelling if m[0] in bindings else m[0],
+                str(node.name),
+            )
 
 
 def instantiate(template, name, bindings):
@@ -243,6 +300,8 @@ def instantiate(template, name, bindings):
                 )
         if isinstance(node, A.FunctionCallNode):
             _substitute_callee(node, bindings)
+        if is_sizeof_call(node):
+            _substitute_operand(node, bindings)
     return function
 
 
@@ -293,6 +352,8 @@ class NarrowGenericCalls:
         if value is not None:
             return _binding_from_value(value)
         spelling = _type_spelling(type_node)
+        if spelling is None and isinstance(type_node, A.NamedType):
+            spelling = operand_spelling(type_node)  # ``Pair<float, 2>``
         return _Binding(None, type_node, spelling) if spelling is not None else None
 
     def _argument_binding(self, argument):
@@ -321,18 +382,18 @@ class NarrowGenericCalls:
             self._bind(bindings, name, found, node)
             return
         if isinstance(parameter_type, A.ArrayType):
-            element = _type_spelling(parameter_type.element_type)
             declared = self.legalizer.scope.node_type(argument)
-            if element in parameters and isinstance(declared, A.ArrayType):
-                found = self._type_binding(declared.element_type)
-                if found is not None:
-                    self._bind(bindings, element, found, node)
+            self._deduce_node(parameter_type, declared, parameters, bindings, node)
             return
         if _is_pointer(parameter_type):
             pointee = self._pointee_of(argument)
             if pointee is not None:
                 named = element_type_node(parameter_type)
                 self._deduce_node(named, pointee, parameters, bindings, node)
+            return
+        if _is_structure(parameter_type):
+            declared = self._structure_of(argument)
+            self._deduce_members(parameter_type, declared, parameters, bindings, node)
             return
         sized = sized_vector(parameter_type)
         if sized is not None:
@@ -348,6 +409,33 @@ class NarrowGenericCalls:
             if found is None or found.value is None or found.value.lanes == 1:
                 return
             self._bind(bindings, element, _binding_from_value(found.value.scalar), node)
+
+    def _structure_of(self, argument):
+        """The type node of a structure value: of a place, a call or either side of ``c ? a : b``."""
+        if isinstance(argument, A.TernaryOpNode):
+            return self._structure_of(argument.true_expr) or self._structure_of(
+                argument.false_expr
+            )
+        scope = self.legalizer.scope
+        declared = scope.node_type(argument)
+        if declared is None and isinstance(argument, A.FunctionCallNode):
+            declared = scope.functions.get(call_name(argument))
+        return declared
+
+    def _deduce_members(self, parameter_type, type_node, parameters, bindings, node):
+        """Bind ``T`` and ``N`` of a parameter ``Pair<T, N>`` from the type ``Pair<float, 2>`` of its argument."""
+        if isinstance(type_node, A.ReferenceType):
+            type_node = type_node.referenced_type
+        named = parameter_type.generic_args
+        found = getattr(type_node, "generic_args", None) or []
+        if len(named) != len(found) or type_node.name != parameter_type.name:
+            return
+        for wanted, given in zip(named, found):
+            if isinstance(given, A.TypeNode):
+                self._deduce_node(wanted, given, parameters, bindings, node)
+            elif _type_spelling(wanted) in parameters:
+                bound = _Binding(None, given, str(getattr(given, "value", given)))
+                self._bind(bindings, _type_spelling(wanted), bound, node)
 
     def _bind_sized(self, sized, value, parameters, bindings, node):
         """Bind ``T`` and ``N`` of ``vec<T, N>`` from the vector type ``value``."""
@@ -375,6 +463,19 @@ class NarrowGenericCalls:
 
     def _deduce_node(self, parameter_type, type_node, parameters, bindings, node):
         """Bind the type parameters ``parameter_type`` names from the type ``type_node`` in its place."""
+        if isinstance(parameter_type, A.ArrayType):
+            if isinstance(type_node, A.ArrayType):
+                elements = parameter_type.element_type, type_node.element_type
+                self._deduce_node(*elements, parameters, bindings, node)
+                size, count = parameter_type.size, literal_int(type_node.size)
+                if isinstance(size, A.IdentifierNode) and size.name in parameters:
+                    if count is not None:
+                        found = _Binding(None, type_node.size, str(count))
+                        self._bind(bindings, size.name, found, node)
+            return
+        if _is_structure(parameter_type):
+            self._deduce_members(parameter_type, type_node, parameters, bindings, node)
+            return
         name = _type_spelling(parameter_type)
         sized = sized_vector(parameter_type)
         if sized is not None:
@@ -446,7 +547,19 @@ class NarrowGenericCalls:
         for parameter, argument in zip(primary.parameters or [], node.arguments or []):
             declared = getattr(parameter, "param_type", None)
             self._deduce(declared, argument, deduced, bindings, node)
+        for name, parameter in zip(parameters, primary.generic_params):
+            default = getattr(parameter, "default_type", None)
+            if name not in bindings and default is not None:
+                spelled = _type_spelling(default)
+                bound = bindings.get(spelled) or self._default_binding(default)
+                if bound is not None:
+                    bindings[name] = bound
         return parameters, bindings
+
+    def _default_binding(self, default):
+        if isinstance(default, A.LiteralNode):
+            return _Binding(None, default, str(default.value))
+        return self._type_binding(default) if isinstance(default, A.TypeNode) else None
 
     # Resolution ---------------------------------------------------------------------------------------------
     def resolve(self, node):
@@ -517,9 +630,7 @@ class NarrowGenericCalls:
                 "generic-definition",
                 node,
             )
-        stem = "_".join(
-            [primary.name, *(re.sub(r"\W+", "_", b.spelling) for b in arguments)]
-        )
+        stem = "_".join([primary.name, *(_name_part(b.spelling) for b in arguments)])
         name, ordinal = stem, 1
         while name in self.taken:
             name, ordinal = f"{stem}_{ordinal}", ordinal + 1

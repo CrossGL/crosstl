@@ -63,13 +63,23 @@ template <class To, class From> To as_type(From value) {
     return result;
 }
 
+struct packed_float3 {
+    float x, y, z;
+};
+template <class R> R vector_of(packed_float3 packed) { return R{packed.x, packed.y, packed.z}; }
+
 struct float4x3 {
     float3 columns[4];
+    float4x3() = default;
+    float4x3(float3 a, float3 b, float3 c, float3 d) : columns{a, b, c, d} {}
 };
 struct float3x4 {
     float4 columns[3];
 };
 
+inline bool all(int3 v) { return v.x && v.y && v.z; }
+using std::abs;
+inline float3 abs(float3 a) { return float3{std::fabs(a.x), std::fabs(a.y), std::fabs(a.z)}; }
 inline float dot(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline float dot(float4 a, float4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
 inline float3 cross(float3 a, float3 b) { return a.yzx * b.zxy - a.zxy * b.yzx; }
@@ -112,9 +122,10 @@ struct ray {
     ray(float3 o, float3 d, float low, float high) : origin(o), direction(d), min_distance(low), max_distance(high) {}
 };
 
-// A triangle a b c, or a box with the corners a and b.
+// A triangle a b c, or a box with the corners a and b. The primitive data of a triangle are its corners.
 struct Primitive {
     float3 a, b, c;
+    packed_float3 data[3] = {{a.x, a.y, a.z}, {b.x, b.y, b.z}, {c.x, c.y, c.z}};
 };
 struct Geometry {
     bool boxes, opaque;
@@ -178,6 +189,7 @@ template <class... Tags> struct intersector {
         float2 triangle_barycentric_coord;
         bool triangle_front_facing;
         float4x3 world_to_object_transform, object_to_world_transform;
+        const void* primitive_data;
     };
     triangle_cull_mode triangles = triangle_cull_mode::none;
     geometry_cull_mode geometries = geometry_cull_mode::none;
@@ -239,7 +251,7 @@ template <class... Tags> struct intersector {
                     closest = candidate.distance;
                     result = {geometry.boxes ? intersection_type::bounding_box : intersection_type::triangle,
                               closest, p, g, i, instance.user_id, candidate.barycentrics, candidate.front_facing,
-                              instance.world_to_object, instance.object_to_world};
+                              instance.world_to_object, instance.object_to_world, geometry.primitives[p].data};
                     if (any || !decision.continue_search)
                         return result;
                 }

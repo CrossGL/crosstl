@@ -367,7 +367,9 @@ RUST = {
         for name, (_, _, _, builtin, _, field, value) in _BUILTINS.items()
     },
     "mesh-task-payload": _rust(
-        types="pub struct Payload {\n    pub value: u32,\n}\n\n",
+        # Preserve the one-field task interface. Rust layout alone can
+        # flatten Payload into a bare u32 in the generated SPIR-V.
+        types="#[repr(C)]\npub struct Payload {\n    pub value: u32,\n}\n\n",
         params=", #[spirv(task_payload_workgroup_ext)] payload: &Payload",
         second=_PAYLOAD_X["rust"],
     ),

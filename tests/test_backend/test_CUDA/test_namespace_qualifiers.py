@@ -2,8 +2,9 @@
 
 The importers declare every namespace member at program scope under its own name, since CrossGL has no namespaces,
 but kept the qualifier on each reference (``cfg::scale(x)``, ``cfg::bias[i]``, ``cfg::inner::KM``), which no target
-declares. A qualifier that names a namespace the program declares is now dropped; two namespaces that declare the
-same name are refused with a typed diagnostic instead of declaring it twice.
+declares. A qualifier that names a namespace the program declares is now dropped. test_shared_namespace_names.py covers
+namespaces that declare the same name. Two functions of one name that only some of its calls see are refused with a
+typed diagnostic.
 """
 
 from __future__ import annotations
@@ -49,16 +50,12 @@ extern "C" __global__ void k(float* values) {
 }
 """
 
-TWO_NAMESPACES = """
-namespace a { __device__ float f(float x) { return x; } }
-namespace b { __device__ float f(float x) { return x + 1.0f; } }
-extern "C" __global__ void k(float* v) { v[0] = a::f(v[0]) + b::f(v[1]); }
-"""
-
-NAMESPACE_AND_GLOBAL = """
-__device__ float f(float x) { return x; }
-namespace a { constexpr float f = 2.0f; }
-extern "C" __global__ void k(float* v) { v[0] = f(v[0]) + a::f; }
+# ``f(v)`` sees both functions, and ``f(2.75f)`` only the second one.
+SEEN_IN_ONE_FUNCTION = """
+namespace a { __device__ float f(float x) { return x * 10.0f; } }
+__device__ float f(int x) { return x + 0.5f; }
+__device__ float g(float x) { using namespace a; return f(x) + f(2); }
+extern "C" __global__ void k(float* v) { v[0] = g(v[0]) + f(2.75f); }
 """
 
 REDECLARED = """
@@ -124,18 +121,10 @@ def test_namespace_members_translate_to_each_target(tmp_path, source, backend):
 
 
 @pytest.mark.parametrize("source", SOURCES)
-@pytest.mark.parametrize(
-    ("code", "owners"),
-    [
-        (TWO_NAMESPACES, "namespace 'a' and namespace 'b'"),
-        (NAMESPACE_AND_GLOBAL, "the global namespace and namespace 'a'"),
-    ],
-)
-def test_one_name_in_two_namespaces_is_refused(tmp_path, source, code, owners):
-    with pytest.raises(
-        NamespaceMemberCollisionError, match=f"'f' is declared in {owners}"
-    ):
-        _import(tmp_path, source, code)
+def test_functions_that_only_some_calls_see_are_refused(tmp_path, source):
+    message = "'f' is declared in namespace 'a' and the global namespace"
+    with pytest.raises(NamespaceMemberCollisionError, match=message):
+        _import(tmp_path, source, SEEN_IN_ONE_FUNCTION)
 
 
 @pytest.mark.parametrize("source", SOURCES)

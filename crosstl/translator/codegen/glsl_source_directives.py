@@ -254,6 +254,22 @@ def _profile_version_line(codegen, version_line):
     return f"#version {DESKTOP_VERSIONS_OF_ES.get(number, 450)} core"
 
 
+def _software_subgroup_request(line):
+    """The software implementation of these operations needs no hardware extension."""
+    match = _EXTENSION_LINE.match(line)
+    return (
+        match is not None
+        and match.group(1)
+        in {
+            "GL_KHR_shader_subgroup_basic",
+            "GL_KHR_shader_subgroup_rotate",
+            "GL_KHR_shader_subgroup_shuffle",
+            "GL_KHR_shader_subgroup_arithmetic",
+        }
+        and match.group(2) in {"require", "enable"}
+    )
+
+
 def glsl_source_directives(codegen, ast, target_stage):
     """Return ``(version_line, lines)``: the ``#version`` line output starts from and the other preprocessor lines.
 
@@ -295,6 +311,12 @@ def glsl_source_directives(codegen, ast, target_stage):
         # It adds nothing to the other stages: ray queries and acceleration structures are GL_EXT_ray_query's there.
         # glslang refuses it for an OpenGL shader of another stage.
         lines = [line for line in lines if not _names_extension(line, _RAY_TRACING)]
+    annotations = getattr(ast, "annotations", None) or {}
+    if (
+        annotations.get("glsl_software_subgroups")
+        and codegen.software_subgroup_width is not None
+    ):
+        lines = [line for line in lines if not _software_subgroup_request(line)]
     lines, minimum = _profile_lines(
         version_line,
         lines,

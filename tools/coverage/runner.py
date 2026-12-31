@@ -24,6 +24,7 @@ from . import (
     opencl_atomics,
     opencl_fp64,
     opencl_image_queries,
+    opencl_image_texels,
     opencl_wide,
     optix,
     placeholders,
@@ -364,6 +365,31 @@ def _native_verdict(
     return feature, verdict
 
 
+def _webgl_probe(
+    feature: Feature, language: str, *, output_reference: bool
+) -> probes.Probe:
+    """Use legal structure selection for the browser without changing the CrossGL source."""
+    from . import webgl
+
+    if language == "webgl" and feature == Feature(
+        "webgl", "control-flow", "struct-conditional", None, group=feature.group
+    ):
+        from .templates.values import BRANCHED_PAIR, WEBGL_PAIR
+
+        pair = BRANCHED_PAIR if output_reference else WEBGL_PAIR
+        dialect = probes.DIALECTS[language]
+        source = dialect.kernel(
+            [("float", "fin"), ("int", "iin"), ("float", "outp")],
+            pair.body.splitlines(),
+            declarations=pair.declarations.splitlines(),
+            fragment_color=webgl.projection(feature),
+        )
+        return probes.Probe(language, source, dialect.entry, dialect.suffix)
+    if color := webgl.projection(feature):
+        return probes.build(feature, language, fragment_color=color)
+    return probes.build(feature, language)
+
+
 def _row_probe(feature: Feature, language: str) -> probes.Probe:
     """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
     if language in ("opencl", "crossgl") and (
@@ -427,32 +453,15 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
         source, reads = opencl_fp64.kernel(feature, dialect)
         return probes.Probe(language, source, dialect.entry, dialect.suffix, reads)
     if feature.language == "webgl" and language in ("webgl", "crossgl-es"):
-        from . import webgl
-
-        if color := webgl.projection(feature):
-            return probes.build(feature, language, fragment_color=color)
+        return _webgl_probe(feature, language, output_reference=False)
     return probes.build(feature, language)
 
 
 def _output_reference(feature: Feature, language: str) -> probes.Probe:
     if language == "wgsl" and (query := wgsl_queries.reference(feature)):
         return query
-    if language == "webgl" and feature == Feature(
-        "webgl", "control-flow", "struct-conditional", None, group=feature.group
-    ):
-        # WebGL rejects ?: with structure operands. The CrossGL source keeps
-        # both selections. Only its native output reference uses branches.
-        from . import webgl
-        from .templates.values import BRANCHED_PAIR
-
-        dialect = probes.DIALECTS[language]
-        source = dialect.kernel(
-            [("float", "fin"), ("int", "iin"), ("float", "outp")],
-            BRANCHED_PAIR.body.splitlines(),
-            declarations=BRANCHED_PAIR.declarations.splitlines(),
-            fragment_color=webgl.projection(feature),
-        )
-        return probes.Probe(language, source, dialect.entry, dialect.suffix)
+    if feature.language == language == "webgl":
+        return _webgl_probe(feature, language, output_reference=True)
     return _row_probe(feature, language)
 
 
@@ -489,6 +498,32 @@ def _missing_validator(language: str, target: str) -> str:
     if tool == optix.INCLUDE:
         return f"needs the OptiX SDK headers in {optix.INCLUDE}"
     return f"{tool} is not installed"
+
+
+def _es_fence_exchange(row: Result) -> Result:
+    """Supplement the one-invocation program without replacing either checked shader."""
+    from . import gles_fences
+
+    f = row.feature
+    native = gles_fences.source(f.name, probes.DIALECTS["gles"])
+    _keep(f, row.direction, "gles", "exchange.comp", native)
+    try:
+        if row.direction == "input":
+            crossgl = translate(
+                native, ".comp", "cgl", INPUT_BACKENDS["gles"], **probe_options(f)
+            )
+        else:
+            crossgl = gles_fences.source(f.name, probes.DIALECTS["crossgl"])
+        _keep(f, row.direction, "gles", "exchange.cgl", crossgl)
+        if row.direction == "input":
+            translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS["gles"], "cgl")
+        else:
+            probe = probes.Probe("crossgl", crossgl, "main", ".cgl")
+            translated = _checked_translation(probe, OUTPUT_BACKENDS["gles"])
+    except (Broken, Refused) as error:
+        return replace(row, unrun=f"the fence exchange did not translate\n{error}")
+    _keep(f, row.direction, "gles", "translated-exchange.comp", translated)
+    return replace(row, companion_sources=(native, translated))
 
 
 def _check_glsl_fence(result: Result, text: str, *, native: bool) -> Result | None:
@@ -536,6 +571,8 @@ def _with_sources(
         )
         if gap:
             return gap
+        if result.feature.language == "gles":
+            return _es_fence_exchange(replace(result, sources=(native, translated)))
     if result.feature.language == "opencl" and (
         detail := opencl_output_difference(native, translated, result.feature)
     ):
@@ -778,9 +815,12 @@ def run_output(feature: Feature, language: str) -> Result:
             )
             or linking.links(feature, language)
         ):
-            return _with_sources(
-                result("supported"), native.source, translated, original, verdict
-            )
+            row = result("supported")
+            if language == "opencl":
+                row.storage_format = opencl_image_texels.storage_format(
+                    feature, probe.source
+                )
+            return _with_sources(row, native.source, translated, original, verdict)
     return result("supported")
 
 

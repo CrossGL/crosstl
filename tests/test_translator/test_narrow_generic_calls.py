@@ -13,6 +13,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.generic_prototypes import GenericDefinitionMissingError
 from crosstl.translator.semantics import NarrowIntegerUnsupportedError
 from crosstl.translator.semantics.narrow import NARROW_TARGETS
 from tests.spirv_friendly_names import friendly_spirv
@@ -231,6 +232,7 @@ REFUSED = {
     "conflicting-deduction": (
         "    generic<T> T add(T a, T b) { return a + b; }",
         "q[id] = uint(add(uint8(q[id]), int16(q[id])));",
+        NarrowIntegerUnsupportedError,
         "deduce both uint8 and int16",
     ),
     "declaration-only-primary": (
@@ -238,6 +240,7 @@ REFUSED = {
     generic<T> T f(T x);
     float f_float(float x) @explicit_specialization(f, float) { return x; }""",
         "q[id] = uint(f(uint8(q[id])));",
+        GenericDefinitionMissingError,
         "declared without a definition",
     ),
 }
@@ -246,8 +249,8 @@ REFUSED = {
 @pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize("case", sorted(REFUSED))
 def test_unresolvable_narrow_generic_calls_are_refused(tmp_path, case, target):
-    helpers, body, message = REFUSED[case]
-    with pytest.raises(NarrowIntegerUnsupportedError, match=re.escape(message)):
+    helpers, body, error, message = REFUSED[case]
+    with pytest.raises(error, match=re.escape(message)):
         translate(tmp_path, helpers, "            " + body, target)
 
 

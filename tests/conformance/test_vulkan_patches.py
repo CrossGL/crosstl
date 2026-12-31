@@ -1,4 +1,4 @@
-"""Read every pre-raster position of a triangle-domain evaluation shader."""
+"""Read pre-raster positions from the three Vulkan tessellation domains."""
 
 import os
 import struct
@@ -12,7 +12,7 @@ from .test_vulkan_draw import _module
 @pytest.mark.parametrize(
     "change",
     [
-        {"route": "quads"},
+        {"route": "patches"},
         {"route": "vertex"},
         {"route": "layer"},
         {"evaluation": "abc"},
@@ -40,11 +40,13 @@ def test_patch_draw_requires_all_three_stages_and_one_color(change):
         )
 
 
+@pytest.mark.parametrize("route", ["triangles", "quads", "isolines", "control"])
 def test_a_missing_tessellation_feature_never_falls_back_to_a_triangle(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, route
 ):
     def unavailable(command, **kwargs):
-        assert command[1:5] == ["--evaluate-triangles", "v.spv", "f.spv", "domain"]
+        mode = "--control-triangles" if route == "control" else "--evaluate-" + route
+        assert command[1:5] == [mode, "v.spv", "f.spv", "domain"]
         assert command[6:] == ["c.spv", "e.spv", "g.spv", "--vulkan-memory-model"]
         return process.CommandResult(
             tuple(command),
@@ -62,7 +64,7 @@ def test_a_missing_tessellation_feature_never_falls_back_to_a_triangle(
                 binary="f.spv",
                 entry="domain",
                 colors=1,
-                route="triangles",
+                route=route,
                 evaluation=["c.spv", "e.spv", "g.spv"],
                 vulkan_memory_model=True,
             )
@@ -123,6 +125,25 @@ void main() {{
     reader = vulkan_patches.reader(4)
     if change == "guard":
         reader = reader.replace("float(i)", "float(i + 1)")
+    pixels = _capture(
+        tmp_path, runtime, device, "triangles", vertex, control, evaluation, reader
+    )
+    oracle = vulkan_patches.expected(levels=levels, clockwise=clockwise)
+    assert (pixels == struct.pack("<64f", *oracle)) == (not change)
+
+
+def _capture(
+    tmp_path,
+    runtime,
+    device,
+    domain,
+    vertex,
+    control,
+    evaluation,
+    reader,
+    *,
+    entry="main",
+):
     geometry = _module(tmp_path, "capture.geom", reader)
     fragment = _module(tmp_path, "read.frag", vulkan_draw.CAPTURE_FRAGMENT)
     job = vulkan_draw.stage(
@@ -130,14 +151,156 @@ void main() {{
         runtime,
         vertex,
         fragment,
-        "main",
+        entry,
         1,
         evaluation=(control, evaluation, geometry),
-        route="triangles",
+        route=domain,
     )
     [result] = runtimes.execute(device, [job], tmp_path)
     assert result["status"] == "executed", result
     assert result["runtime"] == runtime.id and runtime.expect in result["device"]
-    pixels = (job.parent / "pixels.bin").read_bytes()
-    oracle = vulkan_patches.expected(levels=levels, clockwise=clockwise)
+    return (job.parent / "pixels.bin").read_bytes()
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize("domain", ["quads", "isolines"])
+@pytest.mark.parametrize("change", ["", "corner", "coordinates", "component", "guard"])
+def test_two_primitives_per_patch(tmp_path, domain, change):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    vertex = _module(tmp_path, "position.vert", vulkan_patches.VERTEX)
+    control = _module(tmp_path, "patch.tesc", vulkan_patches.control(domain=domain))
+    first = 1 if change == "corner" else 0
+    last = 3 if domain == "quads" else 1
+    x, y = ("y", "x") if change == "coordinates" else ("x", "y")
+    modify = "gl_Position.w += 1.0;" if change == "component" else ""
+    evaluation = _module(
+        tmp_path,
+        "probe.tese",
+        f"""#version 450
+layout({domain}, equal_spacing, ccw) in;
+layout(location = 0) in vec4 position[];
+void main() {{
+    gl_Position = position[{first}] * gl_TessCoord.{x} + position[{last}] * gl_TessCoord.{y};
+    {modify}
+}}
+""",
+    )
+    reader = vulkan_patches.reader(4, domain=domain)
+    if change == "guard":
+        reader = reader.replace("float(slot)", "float((slot + 1) % 4)")
+    pixels = _capture(
+        tmp_path, runtime, device, domain, vertex, control, evaluation, reader
+    )
+    oracle = vulkan_patches.expected(domain=domain)
     assert (pixels == struct.pack("<64f", *oracle)) == (not change)
+
+
+def test_points_require_the_matching_triangular_patch():
+    with pytest.raises(ValueError, match="point fixture"):
+        vulkan_patches.reader(4, domain="isolines", points=True)
+    with pytest.raises(ValueError, match="point fixture"):
+        vulkan_patches.expected(levels=True, points=True)
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize(
+    "change", ["", "duplicate", "component", "coordinate", "guard"]
+)
+def test_each_patch_has_three_distinct_points(tmp_path, change):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    vertex = _module(tmp_path, "position.vert", vulkan_patches.VERTEX)
+    control = _module(tmp_path, "patch.tesc", vulkan_patches.control())
+    last = 0 if change == "duplicate" else 2
+    axis = "x" if change == "coordinate" else "y"
+    modify = "gl_Position.w -= 1.0;" if change == "component" else ""
+    evaluation = _module(
+        tmp_path,
+        "probe.tese",
+        f"""#version 450
+layout(triangles, equal_spacing, ccw, point_mode) in;
+layout(location = 0) in vec4 position[];
+void main() {{
+    gl_Position = position[0] * gl_TessCoord.x + position[1] * gl_TessCoord.{axis}
+                + position[{last}] * gl_TessCoord.z;
+    {modify}
+}}
+""",
+    )
+    reader = vulkan_patches.reader(4, points=True)
+    if change == "guard":
+        reader = reader.replace("float(slot)", "float(slot + 1)")
+    pixels = _capture(
+        tmp_path, runtime, device, "triangles", vertex, control, evaluation, reader
+    )
+    assert (pixels == struct.pack("<64f", *vulkan_patches.expected(points=True))) == (
+        not change
+    )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize(
+    "change", ["", "vertices", "patch", "scale", "extra", "inner", "outer", "guard"]
+)
+def test_control_stores_and_patch_values_are_observable(tmp_path, change):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    vertices = change == "vertices"
+    patch = change in ("patch", "extra")
+    scale = "float(gl_PatchVerticesIn)" if vertices else "2.0"
+    declaration = "layout(location = 1) patch out vec4 extra;" if patch else ""
+    extra = "extra = supplied[0];" if patch else ""
+    source = f"""#version 450
+layout(vertices = 3) out;
+layout(location = 0) in vec4 supplied[];
+layout(location = 0) out vec4 position[];
+{declaration}
+void main() {{
+    position[gl_InvocationID] = supplied[gl_InvocationID] * {scale};
+    if (gl_InvocationID == 0) {{
+        {extra}
+        gl_TessLevelOuter[0] = 1.0;
+        gl_TessLevelOuter[1] = 1.0;
+        gl_TessLevelOuter[2] = 1.0;
+        gl_TessLevelInner[0] = 1.0;
+    }}
+}}
+"""
+    if change == "scale":
+        source = source.replace("* 2.0", "* 3.0")
+    if change == "extra":
+        source = source.replace("supplied[0]", "supplied[1]")
+    if change == "inner":
+        source = source.replace("Inner[0] = 1.0", "Inner[0] = 0.5")
+    if change == "outer":
+        source = source.replace("Outer[2] = 1.0", "Outer[2] = 0.5")
+    reader = vulkan_patches.reader(4)
+    if change == "guard":
+        reader = reader.replace("float(i)", "float(i + 1)")
+    pixels = _capture(
+        tmp_path,
+        runtime,
+        device,
+        "control",
+        _module(tmp_path, "probe.vert", vulkan_patches.VERTEX),
+        _module(tmp_path, "probe.tesc", source, entry="hull"),
+        _module(tmp_path, "probe.tese", vulkan_patches.evaluation(patch_output=patch)),
+        reader,
+        entry="hull",
+    )
+    oracle = vulkan_patches.control_expected(patch_vertices=vertices)
+    matches = pixels == struct.pack("<64f", *oracle)
+    assert matches == (change in ("", "vertices", "patch"))

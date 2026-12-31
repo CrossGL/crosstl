@@ -8,6 +8,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.refusals import DirectXRefusal
+from tests.kernel_value_helpers import vulkan_environment
 from tests.test_translator.test_device_addresses import _need
 
 _SHADER = """#version 460
@@ -150,7 +151,7 @@ def test_single_combined_binding_matches_glsl_on_vulkan(tmp_path, index, helper)
                 f"0:inout:{result}",
                 f"res:{manifest}",
             ],
-            env=env,
+            env=vulkan_environment(env),
             capture_output=True,
             text=True,
         )

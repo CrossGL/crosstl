@@ -494,9 +494,18 @@ class OpenGLTableMixin:
     GLSL_RESERVED_IDENTIFIER_PREFIXES = ("gl_",)
     # GLSL ES rejects a global or a function that spells a built-in function; desktop GLSL only a call it hides.
     GLSL_RESERVES_BUILTIN_FUNCTION_NAMES = False
-    GLSL_BUILTIN_INTERFACE_BLOCK_NAMES = {"gl_PerVertex"}
+    GLSL_BUILTIN_INTERFACE_BLOCK_NAMES = {
+        "gl_PerVertex",
+        "gl_MeshPerVertexEXT",
+        "gl_MeshPerPrimitiveEXT",
+    }
     # Its instances; a redeclared block must keep the instance's name.
-    GLSL_BUILTIN_INTERFACE_BLOCK_INSTANCES = {"gl_in", "gl_out"}
+    GLSL_BUILTIN_INTERFACE_BLOCK_INSTANCES = {
+        "gl_in",
+        "gl_out",
+        "gl_MeshVerticesEXT",
+        "gl_MeshPrimitivesEXT",
+    }
     COMPOUND_ASSIGNMENT_BINARY_OPERATORS = {
         "+=": "+",
         "-=": "-",

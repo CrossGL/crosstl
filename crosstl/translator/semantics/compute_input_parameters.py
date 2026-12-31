@@ -12,7 +12,7 @@ built-in fewer components than it has, or signed ones (``int2 id : SV_DispatchTh
 - a built-in inside a nested structure is one HLSL and Slang alone accept, and WGSL and SPIR-V give each built-in
   one type; their output kept both and failed validation;
 - CUDA, HIP, Rust, Mojo and Slang output refused most built-ins declared with another type than their own, and GLSL,
-  HLSL and Metal output signed ones;
+  HLSL and Metal output signed ones (Metal's attributes take ``uint`` and ``ushort``);
 - OpenCL C output refused every built-in parameter, although it reads the built-in variables.
 
 There :func:`lower_compute_input_parameters` replaces the parameter with a local variable of the same name and type at
@@ -43,7 +43,7 @@ from .builtin_input_reads import (
 )
 from .builtin_stage_identifiers import _stage_functions
 from .builtin_values import glsl_builtin_name
-from .declaration_scopes import FreshNames, ScopedRenamer, declared_names
+from .declaration_scopes import FreeReads, FreshNames, declared_names
 from .hub_types import iter_functions, iter_structs, type_from_node
 from .stage_varyings import stage_name, stages
 
@@ -133,8 +133,12 @@ def _places_value(target, builtin, declared):
         return False
     shape = _shape(declared)
     signed = shape is not None and shape[0]
-    if target == "slang" and _narrow_shape(declared) is not None:
+    narrow = _narrow_shape(declared)
+    if target == "slang" and narrow is not None:
         return False
+    if target == "metal" and narrow is not None:
+        # An attribute takes ``ushort`` components as well as ``uint`` ones (MSL 4.1 section 5.2.3.6).
+        return narrow[:2] == (16, False)
     if target in _KERNEL_ARGUMENT_TARGETS and builtin not in _COMPUTE_INPUTS:
         return False
     if target in _NARROWED_INPUTS:
@@ -165,22 +169,6 @@ def _value(builtin, declared):
         constructor = "int" if count == 1 else f"ivec{count}"
         value = A.FunctionCallNode(A.IdentifierNode(constructor), [value])
     return value
-
-
-class _AliasReads(ScopedRenamer):
-    """Find free variable reads, respecting local declarations and keeping called functions intact."""
-
-    def __init__(self, function, aliases):
-        super().__init__(set(), lambda _: False)
-        self.reads = {}
-        names = set(aliases) - {p.name for p in function.parameters or []}
-        self.visit(function.body, dict.fromkeys(names))
-
-    def visit(self, node, renames):
-        if isinstance(node, A.IdentifierNode) and node.name in renames:
-            self.reads.setdefault(node.name, []).append(node)
-        else:
-            super().visit(node, renames)
 
 
 def _aliases(stage, target):
@@ -256,7 +244,7 @@ def _full_inputs(entry, aliases, target):
 
 
 def _collect_reads(function, aliases, globals_, pending, target):
-    reads = _AliasReads(function, aliases).reads
+    reads = FreeReads(function, aliases).reads
     if not reads:
         return
     hidden = declared_names(function.body) | globals_
@@ -418,7 +406,15 @@ def _lower_parameter(function, parameter, structures, target):
             else []
         )
     builtin = _builtin_of(parameter)
-    if builtin not in _INPUTS or _places_value(target, builtin, parameter.param_type):
+    if builtin not in _INPUTS:
+        return None
+    if _places_value(target, builtin, parameter.param_type) and not (
+        # Metal reads the built-in variable from this parameter, which has to hold all of it then.
+        target == "metal"
+        and builtin != parameter.name
+        and not _has_own_type(builtin, parameter.param_type)
+        and _reads(function, builtin)
+    ):
         return None
     value = _value(builtin, parameter.param_type)
     if value is None:

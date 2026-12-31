@@ -255,10 +255,16 @@ class FunctionWrites:
             name.lower().startswith(("atomic", "interlocked")) or name == "buffer_store"
         )
 
-    def writes(self, expression):
-        """What evaluating ``expression`` can change."""
+    def writes(self, expression, *, reads=None, callees=None):
+        """Yield what evaluating ``expression`` can change.
+
+        When collecting expression effects, also record the identifiers and calls
+        during this walk. Callers interested only in writes still stream them.
+        """
         for node in iter_subtree_nodes(expression):
-            if isinstance(node, A.AssignmentNode):
+            if reads is not None and isinstance(node, A.IdentifierNode):
+                reads.add(node.name)
+            elif isinstance(node, A.AssignmentNode):
                 yield _Write(_place(node.target))
             elif isinstance(node, A.UnaryOpNode):
                 if node.operator in _STEPS:
@@ -266,6 +272,8 @@ class FunctionWrites:
             elif isinstance(node, A.FunctionCallNode):
                 arguments = node.arguments or []
                 callee = self.key(node)
+                if callees is not None:
+                    callees.add(callee[0])
                 if callee not in self.groups:
                     for argument in arguments:
                         if self._changes(node, argument):

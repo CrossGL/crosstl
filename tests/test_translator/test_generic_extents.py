@@ -5,6 +5,7 @@ import re
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tools.coverage import validators
 
 TARGETS = ["hlsl", "glsl", "cuda", "hip", "opencl", "rust", "mojo", "wgsl", "spirv"]
@@ -27,6 +28,26 @@ shader main {
             results[1] = float(both<int, WIDTH>(2));
         }
     }
+}
+"""
+
+# Every instance has arrays of its own sizes; an index past the end gives another value in WGSL.
+SIZES = """
+shader main {
+    RWStructuredBuffer<uint> o @binding(0);
+    uint fill<n>(uint x) {
+        uint s[n]; for (uint i = 0u; i < uint(n); i++) { s[i] = x + i; }
+        return s[n - 1];
+    }
+    uint twice<n>(uint x) {
+        uint s[n * 2 + 1]; for (uint i = 0u; i < uint(n * 2 + 1); i++) { s[i] = x + i; }
+        return s[n * 2];
+    }
+    T ends<T, n>(T x) { T s[(n > 2) ? n : 2]; s[1] = x; s[n - 1] = x; return s[1]; }
+    uint all<n>(uint x) {
+        return fill<n>(x) + fill<n + 2>(x) + twice<n>(x) + twice<n + 1>(x) + ends<uint, n>(x) + ends<uint, n + 1>(x);
+    }
+    compute { @numthreads(1, 1, 1) void main() { o[0] = all<3>(1u); o[1] = all<5>(1u); } }
 }
 """
 
@@ -138,3 +159,15 @@ def test_the_host_says_whether_a_bound_buffer_is_null(tmp_path, source, target):
 def test_a_bound_buffer_has_no_null_state_in_mojo(tmp_path, source):
     with pytest.raises(Exception, match="null"):
         _check(tmp_path, source, "mojo", "cu")
+
+
+@pytest.mark.parametrize("target", sorted(VALUE_TARGETS))
+def test_instances_have_arrays_of_their_own_sizes(tmp_path, target):
+    values = kernel_values(tmp_path, SIZES, target, [("I", [0, 0])], 1, ".cgl")
+    assert values == [[26, 38]]
+
+
+def test_sizes_of_rust_arrays(tmp_path):
+    code = _check(tmp_path, SIZES, "rust", "cgl")
+    sizes = {int(size) for size in re.findall(r"let mut s: \[u32; (\d+)\]", code)}
+    assert sizes == {3, 4, 5, 6, 7, 9, 11, 13}

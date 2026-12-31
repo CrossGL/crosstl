@@ -32,6 +32,7 @@ from .wgsl_boolean_xor import (
     wgsl_boolean_xor_assignment_statement,
 )
 from .wgsl_buffer_atomics import WGSLCompareExchangeLoop, WGSLFloatUpdateLoop
+from .wgsl_image_atomics import wgsl_image_atomic_statement
 from .wgsl_integer_operands import (
     BITWISE_OPERATORS,
     MIXED_INTEGER_OPERATORS,
@@ -124,6 +125,9 @@ class WGSLStatementMixin:
         if isinstance(stmt, ExpressionStatementNode):
             if isinstance(stmt.expression, AssignmentNode):
                 return self.generate_assignment_statement(stmt.expression, indent)
+            texel_atomic = wgsl_image_atomic_statement(self, stmt.expression)
+            if texel_atomic is not None:
+                return f"{pad}{texel_atomic};"
             assignment = self.increment_assignment(stmt.expression)
             if assignment is not None:
                 return self.generate_assignment_statement(assignment, indent)

@@ -23,6 +23,7 @@ from collections import ChainMap
 from dataclasses import dataclass
 
 from ..common_ast import (
+    ArrayAccessNode,
     BinaryOpNode,
     CastNode,
     EnumNode,
@@ -144,6 +145,12 @@ def _needs_instances(ast):
     ]
     if any(_is_template(method) for method in methods):
         return True
+    declared = structs + list(ast.functions or [])
+    if any(_is_template(node) for node in declared) and any(
+        str(method.name).startswith("operator") for method in methods
+    ):
+        # ``a + b`` of a type parameter may be a call.
+        return True
     if any(
         getattr(struct, "partial_specialization_arguments", None) is not None
         for struct in structs
@@ -154,10 +161,22 @@ def _needs_instances(ast):
         for function in ast.functions or []
         if _is_template(function) and not getattr(function, "is_prototype", False)
     }
+    if any(
+        parameter.default is not None and not parameter.is_type
+        for function in ast.functions or []
+        for parameter in _parameters(function) or []
+    ):
+        return True
+    # ``h<K>`` and ``h<N - 1>`` call the specialization ``h<2>`` when that is their value.
+    valued = {
+        function.name
+        for function in ast.functions or []
+        if any(not parameter.is_type for parameter in _parameters(function) or [])
+    }
     for function in ast.functions or []:
         if _is_specialization(function):
             base = split_templated_name(function.name)[0] or function.name
-            if base not in defined:
+            if base not in defined or base in valued:
                 return True
     for struct in structs:
         # CrossGL structures declare no types, so the names of their member types are replaced.
@@ -182,10 +201,14 @@ def _needs_instances(ast):
     }
     for node in structs + list(ast.functions or []):
         names = {parameter.name for parameter in _parameters(node) or []}
-        if names and _spells_dependent_form(node, names):
+        if names and (
+            _spells_dependent_form(node, names) or _calls_methods_of(node, names)
+        ):
             return True
     if not templates:
         return False
+    if _stores_instances(ast, structs, templates):
+        return True
     if any(
         _spells_value_expression(text, structs, value_names)
         for text in strings([ast.structs, ast.functions, ast.global_variables])
@@ -194,7 +217,81 @@ def _needs_instances(ast):
     scoped = re.compile(
         r"\b(?:" + "|".join(sorted(map(re.escape, templates))) + r")\s*<.*>\s*::"
     )
-    return any(scoped.search(text) for text in strings(ast.functions))
+    return any(
+        scoped.search(text) or _moves_bytes_of(text, templates)
+        for text in strings(ast.functions)
+    )
+
+
+def _stores_instances(ast, structs, templates):
+    """Whether a buffer holds an instance of a structure template, whose members need their places in memory."""
+    holding, known = set(templates), None
+    while known != len(holding):
+        known = len(holding)
+        for struct in structs:
+            members = struct.members or []
+            if any(_depends(getattr(m, "vtype", None), holding) for m in members):
+                holding.add(struct.name)
+    declared = list(getattr(ast, "global_variables", None) or [])
+    declared += getattr(ast, "global_vars", None) or []
+    for function in ast.functions or []:
+        declared += function.params or []
+    stored = [
+        variable.vtype
+        for variable in declared
+        if "Buffer" in str(getattr(variable, "vtype", ""))
+    ]
+    for cbuffer in getattr(ast, "cbuffers", None) or []:
+        stored += [getattr(member, "vtype", None) for member in cbuffer.members or []]
+    return any(_depends(text, holding) for text in stored)
+
+
+def _moves_bytes_of(text, names):
+    """Whether ``text`` is a typed load or store of one of ``names``, or a store that takes its value's type."""
+    if text == "Store":
+        return True
+    return (
+        "<" in text
+        and text.startswith(("vk::", "Load", "Store"))
+        and _depends(text.split("<", 1)[1], names)
+    )
+
+
+def _calls_methods_of(node, names):
+    """Whether a template calls a method of a value whose type is one of its parameters, as in ``f.eval(a)``."""
+    nodes = list(_nodes(node))
+    values = {
+        item.name
+        for item in nodes
+        if isinstance(item, VariableNode)
+        and str(item.vtype).split("[", 1)[0].strip() in names
+    }
+    for call in nodes:
+        callee = getattr(call, "name", None)
+        if not isinstance(call, FunctionCallNode) or not isinstance(
+            callee, MemberAccessNode
+        ):
+            continue
+        owner = callee.object
+        while isinstance(owner, ArrayAccessNode):
+            owner = owner.array
+        owner = getattr(owner, "member", owner)
+        if str(getattr(owner, "name", owner)) in values:
+            return True
+    return False
+
+
+def _nodes(value):
+    """Each node in ``value``, itself included."""
+    seen, pending = set(), [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, (list, tuple)):
+            pending += item
+        elif is_node(item) and id(item) not in seen:
+            seen.add(id(item))
+            yield item
+            pending += [child for _, child in fields(item)]
 
 
 def _spells_value_expression(text, structs, bound):
@@ -217,11 +314,14 @@ def _spells_value_expression(text, structs, bound):
 
 
 def _spells_dependent_form(node, names):
-    """Whether a template names ``vector<T, N>``, ``matrix<T, R, C>``, ``vk::RawBufferLoad<T>`` or ``T::member``."""
+    """Whether a template names ``vector<T, N>``, ``matrix<T, R, C>``, ``T::member`` or a load of ``T``.
+
+    The loads are ``vk::RawBufferLoad<T>`` and a byte-address buffer's ``Load<T>`` and ``Store<T>``.
+    """
     for text in strings(node):
         if "::" in text and _depends(text.split("::", 1)[0], names):
             return True
-        if text.startswith("vk::") and "<" in text and _depends(text, names):
+        if _moves_bytes_of(text, names):
             return True
         for match in re.finditer(r"\b(vector|matrix)\s*<", text):
             end = _matching_bracket(text, match.end() - 1)

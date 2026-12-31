@@ -49,6 +49,7 @@ from .hlsl_byteaddress_typed_access import (
 from .hlsl_float_atomics import FLOAT_ATOMICS
 from .hlsl_glsl_block_registers import HLSL_SCALAR_TYPES
 from .hlsl_image_formats import (
+    HLSL_WIDE_IMAGE_TYPES,
     declared_texel_type,
     normalized_texel_type,
     texel_attribute,
@@ -257,6 +258,10 @@ class DirectXGlslBlockMixin:
 
     def map_image_base_type_with_format(self, vtype, node=None):
         base_type = self.resource_base_type(vtype)
+        if base_type in HLSL_WIDE_IMAGE_TYPES:
+            return self.rasterizer_ordered_resource_type(
+                HLSL_WIDE_IMAGE_TYPES[base_type], node
+            )
         explicit_format = (
             explicit_image_format(node, self.attribute_value_to_string)
             if node is not None

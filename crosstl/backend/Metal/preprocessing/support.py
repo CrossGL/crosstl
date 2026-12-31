@@ -131,6 +131,8 @@ METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATES = frozenset(
         "patch_control_point",
         "sparse_color",
         "simdgroup_matrix",
+        # A fragment input at the three vertices (vertex_values.py).
+        "vertex_value",
         "texture1d",
         "texture1d_array",
         "texture2d",

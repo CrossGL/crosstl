@@ -4,8 +4,10 @@ The phases emit the module header and base types, declare the types and constant
 their metadata, declare the globals, and emit the helper and entry functions in order.
 """
 
-from ..ast import ConstantNode, EnumNode, IdentifierNode, StructNode
+from ..ast import ArrayType, ConstantNode, EnumNode, IdentifierNode, StructNode
+from ..entry_names import output_entry_name
 from ..host_workgroup_size import function_entry_execution_config
+from ..semantics.push_constant_stages import stages_share_no_push_constants
 from .array_utils import collect_literal_int_constants
 from .ast_walk import WalkedProgram, walk_ast_values
 from .enum_utils import (
@@ -18,13 +20,28 @@ from .generic_function_utils import (
     generic_function_parameters,
     prepare_generic_function_specializations,
 )
+from .specialization_constants import specialized_member_extents
 from .spirv_entry_bindings import entry_buffer_table_bindings
 from .spirv_entry_workgroup_sizes import plan_entry_workgroup_sizes
 from .spirv_fragment_interlock import plan_fragment_interlock
+from .spirv_library_linkage import external_function_names
 from .spirv_mesh_builtins import is_glsl_mesh_builtin_output_declaration
 from .workgroup_size_extents import EXTENT_CONSTANT_ATTRIBUTE, WORKGROUP_SIZE_BUILTIN
 
 _CONSTANT = frozenset({"const", "constant", "constexpr"})
+
+
+def global_array_element_names(program):
+    """The names of the types that array variables at module scope have as elements."""
+    names = set()
+    for variable in getattr(program, "global_variables", None) or []:
+        element = getattr(variable, "var_type", None)
+        if not isinstance(element, ArrayType):
+            continue
+        while isinstance(element, ArrayType):
+            element = element.element_type
+        names.add(getattr(element, "name", None))
+    return frozenset(names - {None})
 
 
 class SpirvModulePhaseMixin:
@@ -41,6 +58,7 @@ class SpirvModulePhaseMixin:
         self.emit("; Schema: 0")
 
         self.emit("OpCapability Shader")
+        self.external_function_names = external_function_names(ast)
 
         self.glsl_std450_id = self.get_id()
         self.emit(f'%{self.glsl_std450_id} = OpExtInstImport "GLSL.std.450"')
@@ -89,10 +107,17 @@ class SpirvModulePhaseMixin:
                     self.enum_declarations.setdefault(node.name, node)
 
         collect_type_declarations(struct_declarations)
-        # Generic parameters are unbound where a generic body is read; instances naming them stay generic.
-        self.program_generic_parameter_names = frozenset(
-            collect_generic_parameter_names(ast)
-        ) - set(self.struct_declarations)
+        # Only generic structures need to distinguish concrete arguments
+        # from unbound parameters elsewhere in the program. Include nested
+        # and stage-local structures already registered above.
+        self.program_generic_parameter_names = frozenset()
+        if any(
+            getattr(node, "generic_params", None)
+            for node in self.struct_declarations.values()
+        ):
+            self.program_generic_parameter_names = frozenset(
+                collect_generic_parameter_names(ast)
+            ) - set(self.struct_declarations)
         self.generic_struct_instance_spellings = {}
         self.glsl_buffer_block_type_names = self.collect_glsl_buffer_block_type_names(
             ast
@@ -193,7 +218,7 @@ class SpirvModulePhaseMixin:
         self.register_generic_enum_metadata()
 
         # A constant that reads gl_WorkGroupSize (including the extent constants of a
-        # specialized array size) is declared before the structs, so a struct member array
+        # specialized array size), or that follows a specialization constant and sizes a member, is declared before the structs, so a struct member array
         # sized by it resolves; its scalar dependencies come with it, in dependency order.
         constants_by_name = {
             constant.name: constant
@@ -223,15 +248,21 @@ class SpirvModulePhaseMixin:
                 self.process_named_constant_declaration(constant)
                 preprocessed_specialization_constant_declarations.add(id(constant))
 
+        extents = specialized_member_extents(ast)
         for constant in getattr(ast, "constants", []) or []:
             if not isinstance(constant, ConstantNode):
                 continue
-            if any(
-                getattr(attr, "name", None) == EXTENT_CONSTANT_ATTRIBUTE
-                for attr in getattr(constant, "attributes", None) or []
-            ) or any(
-                isinstance(node, IdentifierNode) and node.name == WORKGROUP_SIZE_BUILTIN
-                for node in walk_ast_values(getattr(constant, "value", None))
+            if (
+                constant.name in extents
+                or any(
+                    getattr(attr, "name", None) == EXTENT_CONSTANT_ATTRIBUTE
+                    for attr in getattr(constant, "attributes", None) or []
+                )
+                or any(
+                    isinstance(node, IdentifierNode)
+                    and node.name == WORKGROUP_SIZE_BUILTIN
+                    for node in walk_ast_values(getattr(constant, "value", None))
+                )
             ):
                 declare_early(constant, set())
 
@@ -357,6 +388,8 @@ class SpirvModulePhaseMixin:
     ):
         """Declare the constant buffers, the default uniform block and the global variables that are not specialization constants."""
         self.awaited_entry_bindings = entry_buffer_table_bindings(self, ast)
+        self.push_constants_of_stages = stages_share_no_push_constants(ast)
+        self.array_element_struct_names = global_array_element_names(ast)
         for cbuffer in getattr(ast, "cbuffers", []) or []:
             self.process_cbuffer_declaration(cbuffer)
         self.declare_default_uniform_block(ast)
@@ -484,7 +517,12 @@ class SpirvModulePhaseMixin:
                 stage_name = self.stage_key(stage_type)
                 execution_model = self.spirv_execution_model(stage_name)
                 entry_points.append(
-                    (execution_model, function_id, entry_function.name, stage)
+                    (
+                        execution_model,
+                        function_id,
+                        output_entry_name(entry_function),
+                        stage,
+                    )
                 )
         else:
             self.entry_point_resource_binding_baseline = self.resource_binding_state()

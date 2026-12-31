@@ -1,5 +1,6 @@
 """Resource block and interface layouts, descriptor and location qualifiers, and SPIR-V type names in the SPIR-V parser."""
 
+from ....translator.wide_image_types import WIDE_IMAGE_FORMATS
 from ..assembly_validation import literal_number
 from ..block_arrays import (
     SpirvBlockArrayUnsupportedError,
@@ -7,7 +8,7 @@ from ..block_arrays import (
 )
 from ..block_layout_import import spirv_block_layout
 from ..buffer_memory_qualifiers import storage_block_memory_qualifiers
-from ..image_formats import crossgl_image_format
+from ..image_formats import SpirvImageFormatUnsupportedError, crossgl_image_format
 from ..import_exact_lookups import (
     builtin_variable_name,
     constant_or_literal,
@@ -646,8 +647,11 @@ class VulkanLayoutMixin:
         if base_name is None:
             return None
 
+        wide = sampled_type if sampled_type in WIDE_IMAGE_FORMATS else None
         if sampled == "2":
-            return f"{prefix}image{base_name}"
+            return f"{wide or prefix}image{base_name}"
+        if wide:
+            raise SpirvImageFormatUnsupportedError(f"of sampled {sampled_type} texels")
 
         if sampled == "1" and not combined:
             # An OpTypeImage read through a separate sampler is Vulkan GLSL's texture2D: only an OpTypeSampledImage

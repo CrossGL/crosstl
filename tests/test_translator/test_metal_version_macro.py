@@ -77,3 +77,48 @@ kernel void k(device brain *o [[buffer(0)]], uint i [[thread_position_in_grid]])
     defines = {"defines": {"__METAL_VERSION__": version}} if version else {}
     metal = crosstl.translate(str(path), backend="metal", **defines)
     assert ("device bfloat" in metal) == native
+
+
+PLATFORM = """
+#include <metal_stdlib>
+using namespace metal;
+#if defined(__METAL_MACOS__)
+#define PLATFORM 1u
+#elif defined(__METAL_IOS__)
+#define PLATFORM 2u
+#else
+#error "Can't identify the compiler"
+#endif
+kernel void k(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]]) { out[i] = i + PLATFORM; }
+"""
+
+
+@pytest.mark.parametrize("defines, number", [(None, 1), ({"__METAL_IOS__": "1"}, 2)])
+def test_a_source_is_compiled_for_a_mac_unless_the_caller_says_ios(
+    tmp_path, defines, number
+):
+    path = tmp_path / "platform.metal"
+    path.write_text(PLATFORM)
+    options = {"defines": defines} if defines else {}
+    for target in ("cgl", "metal", "opengl"):
+        code = crosstl.translate(str(path), backend=target, **options)
+        assert f"i + {number}u" in code
+
+
+@pytest.mark.parametrize("target", ["opengl", "directx", "vulkan", "metal"])
+def test_a_source_that_requires_a_macro_of_the_host(tmp_path, target):
+    """Every target but Metal was refused with the source's own ``#error``."""
+    path = tmp_path / "host.metal"
+    path.write_text("""#include <metal_stdlib>
+#ifndef WIDTH
+#error "define WIDTH"
+#endif
+template <typename T, int N> T scaled(T x) { return x * T(N); }
+kernel void k(device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    out[i] = scaled<float, WIDTH>(out[i]);
+}
+""")
+    with pytest.raises(SyntaxError, match="define WIDTH"):
+        crosstl.translate(str(path), backend=target)
+    code = crosstl.translate(str(path), backend=target, defines={"WIDTH": "48"})
+    assert "WIDTH" not in code and "48" in code

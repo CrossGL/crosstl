@@ -9,6 +9,10 @@ matches one exactly (:func:`is_metal_library_struct`), because Metal code that d
 every unqualified use ambiguous under ``using namespace metal``.
 """
 
+from ..ast import ParameterNode, VariableNode
+
+SWIFT_UI_LAYER = "SwiftUI_Layer"
+
 # name -> ((element type, member name, array length or None), ...), in declaration order, as the Metal
 # standard library headers declare them.
 METAL_LIBRARY_STRUCTS = {
@@ -117,6 +121,37 @@ def _member_matches(member, expected):
         if element is None or _array_length(member_type) != length:
             return False
     return _type_name(element) in _CROSSGL_ELEMENT_SPELLINGS.get(element_type, ())
+
+
+def _is_swift_ui_layer(node):
+    if getattr(node, "name", None) != SWIFT_UI_LAYER:
+        return False
+    members = list(getattr(node, "members", None) or [])
+    types = [
+        getattr(member, "member_type", None) or getattr(member, "vtype", None)
+        for member in members
+    ]
+    return (
+        [member.name for member in members] == ["tex", "info"]
+        and str(_type_name(types[0])).lower() in {"texture2d", "sampler2d"}
+        and _array_length(types[1]) == 5
+    )
+
+
+def takes_swift_ui_layers(program, nodes_of):
+    """Return whether ``program``, with ``nodes_of(program)`` in it, gets layers from SwiftUI, as the Metal importer declares them.
+
+    SwiftUI hands a layer only to a function whose parameter has its own type, ``SwiftUI::Layer``, so the Metal
+    generator names that type. A program that has a variable of the type fills the members itself.
+    """
+    return any(
+        map(_is_swift_ui_layer, getattr(program, "structs", None) or [])
+    ) and not any(
+        isinstance(node, VariableNode)
+        and not isinstance(node, ParameterNode)
+        and _type_name(node.var_type) == SWIFT_UI_LAYER
+        for node in nodes_of(program)
+    )
 
 
 def is_metal_library_struct(node):

@@ -1,0 +1,1 @@
+- A debug print whose last value has more components than its conversion prints, such as `printf("%v3f", position)` with four components, is translated to Metal.

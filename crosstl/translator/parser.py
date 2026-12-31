@@ -25,6 +25,7 @@ from .ast import (
     VariableNode,
     VectorType,
 )
+from .entry_names import SOURCE_NAME, entry_source_name, restore_entry_names
 from .explicit_specializations import (
     EXPLICIT_SPECIALIZATION_ATTRIBUTE,
     explicit_specialization_annotation,
@@ -43,6 +44,7 @@ from .parsing.type_arguments import ParserTypeArgumentMixin
 from .parsing.type_declarations import ParserTypeDeclarationMixin
 from .parsing.variable_declarations import ParserVariableDeclarationMixin
 from .parsing.vocabulary import (
+    POINTER_SUFFIXES,
     SHADER_STAGE_TOKEN_TYPES,
     TEXTURE_TYPE_NAMES,
 )
@@ -209,6 +211,7 @@ class Parser(
         self.settle_shorthand_constructors()
         shader.static_assertions = list(self.static_assertions)
         shader = hold_argument_marks(validate_shader_cbuffers(shader))
+        restore_entry_names(shader)
         # Resolving a host size consumes the marker. A named block can call
         # helpers outside it, so resolve only after the unit has been assembled.
         if defer_workgroup_sizes:
@@ -396,6 +399,7 @@ class Parser(
         linkage_qualifiers = set()
         source_licenses = set()
         explicit_specialization = None
+        source_name = entry_source_name(attributes + post_attributes)
         for attribute in attributes + post_attributes:
             if attribute.name == "source_license":
                 arguments = attribute.arguments
@@ -443,6 +447,7 @@ class Parser(
                         if explicit_specialization
                         else {}
                     ),
+                    **({SOURCE_NAME: source_name} if source_name else {}),
                 }
                 or None
             ),
@@ -693,10 +698,14 @@ class Parser(
             sizes.append(size)
         base_type = self.wrap_array_dimensions(base_type, sizes)
 
-        while self.current_token[0] in {"MULTIPLY", "BITWISE_AND"}:
+        while self.current_token[0] in POINTER_SUFFIXES:
             if self.current_token[0] == "MULTIPLY":
                 self.eat("MULTIPLY")
                 base_type = PointerType(base_type)
+                continue
+            if self.current_token[0] == "POWER":
+                self.eat("POWER")
+                base_type = PointerType(PointerType(base_type))
                 continue
 
             self.eat("BITWISE_AND")

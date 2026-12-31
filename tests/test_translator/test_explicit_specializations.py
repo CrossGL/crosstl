@@ -2,8 +2,8 @@
 
 ``float twice_f(float x) @explicit_specialization(twice, float)`` plays the part of C++'s
 ``template <> float twice<float>(float)`` ([temp.expl.spec]/1). Every instantiation of ``twice`` for ``float``,
-including one reached only through another generic (``apply<float>``), calls ``twice_f``. Targets with native
-generics that cannot select a body per argument refuse the program.
+including one reached only through another generic (``apply<float>``), calls ``twice_f``. Rust's generic functions
+cannot select a body for some arguments, so these calls get functions of their own.
 """
 
 import re
@@ -40,6 +40,7 @@ MONOMORPHIZING_TARGETS = [
     "hip",
     "slang",
     "mojo",
+    "rust",
 ]
 
 
@@ -82,13 +83,6 @@ def test_spirv_runs_the_specialized_body(tmp_path):
     code = _translate(tmp_path, "vulkan", SOURCE.replace("int m = twice(n);", ""))
     # Only the primary's body multiplies; every float instantiation is the specialization.
     assert "OpFMul" not in code
-
-
-def test_rust_generics_refuse_explicit_specializations(tmp_path):
-    from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
-
-    with pytest.raises(RustLoweringRefused, match="explicit specialization twice_f"):
-        _translate(tmp_path, "rust")
 
 
 VECTOR_SOURCE = """

@@ -186,6 +186,8 @@ def stage(
     capture=None,
     geometry=None,
     evaluation=None,
+    mesh=None,
+    task=None,
     draw_parameters=False,
 ):
     """Stage validated modules. Entry names the probe stage, all fixed stages use main."""
@@ -201,7 +203,9 @@ def stage(
                 runtime=runtime.id,
                 expect=runtime.expect,
                 directory=str(directory),
-                vertex=str(vertex),
+                vertex=str(vertex) if vertex is not None else None,
+                mesh=str(mesh) if mesh is not None else None,
+                task=str(task) if task is not None else None,
                 binary=str(fragment),
                 entry=entry,
                 colors=colors,

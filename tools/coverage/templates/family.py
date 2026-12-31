@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from . import integer_outputs
 from .base import Template
 
 PAIR = "struct Pair {\n    float a;\n    float b;\n};"
@@ -83,9 +84,7 @@ OPERATORS = {
     "unsigned-shift": Template(
         "uint a = uint(iin[i]) | 2147483648u;\noutp[i] = float((a >> 28u) + (uint(iin[i]) << 3u));"
     ),
-    "bitwise-logic": Template(
-        "int a = iin[i];\noutp[i] = float(((a & 6) | (a ^ 5)) + ~a);"
-    ),
+    "bitwise-logic": integer_outputs.bitwise(),
     "negation": Template("int a = -iin[i];\noutp[i] = -fin[i] + float(a);"),
     # Each comparison adds its own power of two, so the output says which of them held. The unsigned probe compares
     # wrapped negative values, which a signed comparison would order first.
@@ -118,16 +117,13 @@ OPERATORS = {
         "outp[i] = float(int(fin[i])) + float(uint(fin[i] + 4.0));"
     ),
     "integer-to-float": Template(
-        "int a = iin[i] - 8;\noutp[i] = float(a) * 0.5 + float(uint(iin[i]));"
+        "int bias = 8 - int(uint(iin[i]) >> 31u) * 8;\n"
+        "int a = iin[i] - bias;\noutp[i] = float(a) * 0.5 + float(uint(iin[i]));"
     ),
     "signed-to-unsigned": Template(
         "uint a = uint(iin[i] - 8);\noutp[i] = float(a >> 28u) + float(int(a) + 8);"
     ),
-    # Unsigned arithmetic wraps modulo 2^32: b comes back to the input, and c and d keep their wrapped top bits.
-    "unsigned-wraparound": Template(
-        "uint a = 4294967295u;\nuint n = uint(iin[i]);\nuint b = a + n + 1u;\nuint c = n * 2654435761u;\n"
-        "uint d = n - 16u;\noutp[i] = float(b) + float(c >> 28u) * 16.0 + float(d >> 28u) * 256.0;"
-    ),
+    "unsigned-wraparound": integer_outputs.wraparound(),
     "compound-assignment": Template(
         "int a = iin[i];\na += 3;\na -= 1;\na *= 5;\na /= 2;\na %= 7;\na <<= 2;\na >>= 1;\na &= 13;\na |= 16;\n"
         "a ^= 5;\noutp[i] = float(a);"
@@ -244,7 +240,9 @@ C_FAMILY = {
     "array-copy": Template(
         "float a[4];\n"
         + _FILL.format("a")
-        + "float b[4] = a;\nb[0] = 9.0;\noutp[i] = a[0] * 10.0 + b[0] + b[3];"
+        + "float b[4] = a;\nfloat first = b[0];\nb[0] = 9.0;\nfloat start = float(iin[i]);\n"
+        "bool copied = first == start && b[1] == start + 1.0 && b[2] == start + 2.0 && b[3] == start + 3.0;\n"
+        "outp[i] = a[0] * 10.0 + b[0] + b[3] + (copied ? 0.0 : 256.0);"
     ),
     "nested-struct": Template(
         "Frame s;\ns.p.a = float(iin[i]);\ns.p.b = 2.0;\ns.w = 3.0;\noutp[i] = s.p.a * s.w + s.p.b;",
@@ -271,7 +269,7 @@ C_FAMILY = {
     # The columns are (f, 1) and (2, 3), so m[0][1] is 1 and m[1][0] is 2.
     "matrix-from-vectors": Template(
         "float f = float(iin[i]);\n$mat2 m = $mat2($vec2(f, 1.0), $vec2(2.0, 3.0));\n"
-        "outp[i] = m[0][1] * 100.0 + m[1][0] * 10.0 + m[0][0];"
+        "outp[i] = m[0][1] * 100.0 + m[1][0] * 10.0 + m[0][0] + (m[1][1] == 3.0 ? 0.0 : 256.0);"
     ),
     # lt is (fin[i] < 0, iin[i] < 8) and eq is (true, iin[i] == 4); each test that holds adds its own power of two.
     "vector-comparison": Template(
@@ -422,7 +420,8 @@ C_FAMILY = {
     "non-square-matrix": Template(
         "float a = float(iin[i]);\n$mat2x3 m = $mat2x3(a, 1.0, 2.0, 3.0, 4.0, 5.0);\n"
         "$vec3 v = m * $vec2(1.0, 2.0);\n$vec2 w = $vec3(1.0, 1.0, 2.0) * m;\n"
-        "outp[i] = v.x + v.z * 16.0 + w.x * 256.0 + w.y * 4096.0 + m[1].z * 65536.0;"
+        "outp[i] = v.x + v.z * 16.0 + w.x * 256.0 + w.y * 4096.0 + m[1].z * 65536.0"
+        " + (v.y == 9.0 ? 0.0 : 524288.0);"
     ),
     # Swizzles read and write vector members; the weights keep the sum below 2^24, so it is exact.
     "struct-vector-member": Template(
@@ -466,8 +465,9 @@ C_FAMILY = {
     # A matrix built from one scalar has the scalar on its diagonal and zeros elsewhere.
     "diagonal-matrix": Template(
         "float f = float(iin[i]);\n$mat2 d = $mat2(f);\n$mat2 e = $mat2(2.0) + d;\n"
+        "bool added = e[0][0] == f + 2.0 && e[1][0] == 0.0;\n"
         "outp[i] = d[0][0] + d[0][1] * 16.0 + d[1][0] * 256.0 + d[1][1] * 4096.0 + e[1][1] * 65536.0"
-        " + e[0][1] * 1048576.0;"
+        " + e[0][1] * 1048576.0 + (added ? 0.0 : 2097152.0);"
     ),
     # Both loops have no condition of their own and end only through their break.
     "infinite-loop": Template(
@@ -492,8 +492,9 @@ C_FAMILY = {
     # Vector compound assignments work component by component, with a scalar operand applied to every component.
     "vector-compound-assignment": Template(
         "$vec4 v = $vec4(float(iin[i]), 1.0, 2.0, 3.0);\n$vec4 w = $vec4(0.5, 0.25, 4.0, 1.0);\n"
-        "v += w;\nv *= 2.0;\nv -= w * 2.0;\nv /= $vec4(2.0, 4.0, 8.0, 2.0);\nv *= w;\nv.y += 1.0;\n"
-        "outp[i] = v.x + v.y * 64.0 + v.z * 4096.0 + v.w * 65536.0;"
+        "v += w;\nbool added = v.x == float(iin[i]) + 0.5 && v.y == 1.25 && v.z == 6.0 && v.w == 4.0;\n"
+        "v *= 2.0;\nv -= w * 2.0;\nv /= $vec4(2.0, 4.0, 8.0, 2.0);\nv *= w;\nv.y += 1.0;\n"
+        "outp[i] = v.x + v.y * 64.0 + v.z * 4096.0 + v.w * 65536.0 + (added ? 0.0 : 524288.0);"
     ),
     # Stores through a member of an array element of a struct, with indices the input picks.
     "nested-member-assignment": Template(
@@ -509,17 +510,13 @@ C_FAMILY = {
         "outp[i] = (flags[1] ? 1.0 : 0.0) + (flags[2] ? 2.0 : 0.0) + (either ? 4.0 : 0.0) + float(iin[i]) * 8.0;"
     ),
     # Values from 2^31 up do not fit an int, so they convert correctly only as unsigned, and float to uint truncates.
-    "unsigned-float-conversion": Template(
-        "uint k = uint(iin[i] & 15);\nfloat big = float(k) * 268435456.0;\nuint u = uint(big);\n"
-        "uint v = u + 2147483648u;\nfloat back = float(v);\n"
-        "outp[i] = float(u >> 24u) + float(v >> 28u) * 512.0 + float(uint(float(k) * 2.75)) * 8192.0"
-        " + (back >= 2147483648.0 ? 524288.0 : 0.0);"
-    ),
+    "unsigned-float-conversion": integer_outputs.unsigned_float(),
     # An assignment is an expression whose value is the value stored, and chained assignments store right to left.
     "chained-assignment": Template(
         "float a;\nfloat b;\nfloat c;\na = b = c = float(iin[i]) * 2.0;\nint j;\nint k;\nj = k = iin[i] + 1;\n"
         "$vec2 v;\n$vec2 w;\nv = w = $vec2(1.0, float(j));\nc = (b = c + 1.0) * 2.0;\n"
-        "outp[i] = a + b * 32.0 + c * 1024.0 + float(k) * 65536.0 + (v.y == w.y ? 2097152.0 : 0.0);"
+        "bool stored = j == k && v.x == 1.0 && w.x == 1.0 && v.y == w.y && v.y == float(k);\n"
+        "outp[i] = a + b * 32.0 + c * 1024.0 + float(k) * 65536.0 + (stored ? 2097152.0 : 0.0);"
     ),
     # The default label comes first, and a case may be negative or share its statements with another.
     "switch-default-position": Template(
@@ -565,19 +562,25 @@ C_FAMILY = {
         "for (int k = 0; k < 3; k++) {\n    last = iin[i] + k;\n}\n$vec2 v;\nv.x = x;\nv.y = float(last);\n"
         "outp[i] = v.x + v.y * 16.0;"
     ),
-    # The extremes of int and uint, written in decimal and in hexadecimal.
+    # Shifts only expose the upper bits. Check each full literal against
+    # values assembled from smaller parts, retaining the signed-cast term.
     "integer-literal-limits": Template(
         "int hi = 2147483647;\nint lo = -2147483647 - 1;\nuint top = 4294967295u;\nuint mask = 0x80000000u;\n"
+        "bool intact = hi == ((65535 << 15) | 32767) && lo == -1073741824 - 1073741824"
+        " && top == ((65535u << 16u) | 65535u) && mask == (1u << 31u);\n"
         "int k = iin[i];\noutp[i] = float((hi - k) >> 24) + float(lo >> 28) * 256.0"
         " + float((top - uint(k)) >> 28u) * 4096.0 + float(mask >> 31u) * 65536.0"
-        " + float(int(0xFFFFFFF0u) + k) * 131072.0;"
+        " + float(int(0xFFFFFFF0u) + k) * 131072.0 + (intact ? 0.0 : 4194304.0);"
     ),
     # Unsigned vectors wrap, shift logically and divide without a sign.
+    # The high byte of d.y loses the remainder and can mask a bad b.y.
     "unsigned-vector-arithmetic": Template(
         "$uvec2 a = $uvec2(uint(iin[i]), 4294967295u);\n$uvec2 b = a * 3u + $uvec2(1u, 2u);\n"
         "$uvec2 c = (b >> $uvec2(1u, 28u)) | (a & $uvec2(8u, 8u));\n"
         "$uvec2 d = b / $uvec2(5u, 7u) + b % $uvec2(4u, 3u);\n"
-        "outp[i] = float(c.x) + float(c.y) * 64.0 + float(d.x) * 1024.0 + float(d.y >> 24u) * 65536.0;"
+        "bool intact = b.y == 0xffffffffu && d.y == 613566756u;\n"
+        "outp[i] = float(c.x) + float(c.y) * 64.0 + float(d.x) * 1024.0 + float(d.y >> 24u) * 65536.0"
+        " + (intact ? 0.0 : 4194304.0);"
     ),
     # Increments of an array element the input picks, of an index inside a subscript, and of vector components.
     "lvalue-increment": Template(

@@ -69,6 +69,7 @@ from .import_tables import (
 )
 from .inline_spirv_builtins import builtin_conversions, place_builtins
 from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
+from .local_template_constants import write_local_constants_in_template_arguments
 from .memory_barriers import write_memory_barriers
 from .min_precision_storage import store_min_precision
 from .multiplication import HLSLProductMixin
@@ -79,6 +80,7 @@ from .precise_arithmetic import HLSLPreciseArithmeticMixin
 from .push_constant_offsets import cbuffer_member_offset
 from .push_constant_offsets import member_offsets as push_constant_member_offsets
 from .raw_gather_textures import collect_raw_gather_texture_declaration_ids
+from .ray_values import ray_value_raw_type
 from .resource_element_types import HLSLResourceElementTypeMixin
 from .shader_record_import import is_hlsl_shader_record, shader_record_layout
 from .stage_struct_parameters import HLSLStageStructParameterMixin
@@ -621,9 +623,10 @@ class HLSLToCrossGLConverter(
                 hit_object_type = self.hit_object_static_call_raw_type(expr)
                 if hit_object_type is not None:
                     return hit_object_type
-                raytracing_matrix = self.raytracing_matrix_call_raw_type(expr)
-                if raytracing_matrix is not None:
-                    return raytracing_matrix
+                ray_value = self.raytracing_matrix_call_raw_type(expr)
+                ray_value = ray_value or ray_value_raw_type(self, expr)
+                if ray_value is not None:
+                    return ray_value
                 type_name = self.resolve_integer_alias(expr.name)
                 if source_integer_shape(type_name) is not None:
                     return type_name
@@ -673,9 +676,10 @@ class HLSLToCrossGLConverter(
         )
         if method is not None and method.definition is not None:
             return method.definition.return_type
-        raytracing_matrix = self.raytracing_matrix_call_raw_type(expr)
-        if raytracing_matrix is not None:
-            return raytracing_matrix
+        ray_value = self.raytracing_matrix_call_raw_type(expr)
+        ray_value = ray_value or ray_value_raw_type(self, expr)
+        if ray_value is not None:
+            return ray_value
         if member in {"Load", "Load2", "Load3", "Load4"}:
             if resource_base in {
                 "ByteAddressBuffer",
@@ -764,6 +768,7 @@ class HLSLToCrossGLConverter(
         self.name_resource_element_types(ast)
         # Calls of namespaced functions name their function only now.
         lower_default_arguments(ast)
+        write_local_constants_in_template_arguments(ast)
         instantiate_templates(ast, self.refuse_import)
         convert_narrow_operands(ast)
         write_memory_barriers(ast, self.iter_ast_children)
@@ -1060,13 +1065,11 @@ class HLSLToCrossGLConverter(
                     code += self.generate_patch_constant_interface_outputs(
                         func, functions_by_name, self.structs_by_name
                     )
-                entry_name = "main" if stage_name.startswith("ray_") else None
                 code += self.generate_function(
                     func,
                     skip_attribute_names={"shader"},
-                    entry_name=entry_name,
                     stage_entry=self.should_emit_stage_entry_attribute(
-                        func, stage_name, entry_name
+                        func, stage_name
                     ),
                 )
                 code += "    }\n\n"

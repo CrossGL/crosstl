@@ -189,8 +189,9 @@ def test_spirv_module_scope_holds_no_instructions(tmp_path):
     )
 
 
-def test_undefined_initializers_are_refused(tmp_path):
-    program = "shader S { const int D = 1 / 0; compute { void main() {} } }"
+@pytest.mark.parametrize("value", ["1 / 0", "5 % (2 - 2)", "3 + 1 / 0 * 2"])
+def test_undefined_initializers_are_refused(tmp_path, value):
+    program = f"shader S {{ const int D = {value}; compute {{ void main() {{}} }} }}"
     with pytest.raises(ValueError, match="D has an initializer that is not a constant"):
         _raw_spirv(tmp_path, program)
 

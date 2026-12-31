@@ -3,6 +3,11 @@
 import re
 from functools import lru_cache
 
+from ....translator.wide_image_types import (
+    WIDE_IMAGE_FORMATS,
+    wide_element_kind,
+    wide_image_type,
+)
 from ..dependent_builtins import (
     dependent_subscript_selection,
     unbound_template_type_names,
@@ -15,6 +20,7 @@ from ..MetalAst import (
     MemberAccessNode,
     VariableNode,
 )
+from ..structured_bindings import MetalStructuredBindingError
 from ..texture_atomics import atomic_texel_format
 from ..type_layout import metal_type_layout
 from .support import (
@@ -272,6 +278,15 @@ class MetalDeclarationTypeMixin:
             return_type = deduced_call_return_type(
                 self, declaration, initializer, selected_callable, return_type
             )
+        # A call returning a reference can alias existing storage. Taking a
+        # value copy here would detach even a read-only binding from later writes.
+        if getattr(declaration, "structured_binding_temporary", False) and (
+            not return_type
+            or self.reference_element_type(self.resolve_type_alias(return_type))
+        ):
+            raise MetalStructuredBindingError(
+                "Metal cannot bind structured references to a call that may return a reference"
+            )
         inferred_type = self.metal_source_overload_value_type(return_type)
         if self.metal_auto_pointer_depth(declared_type):
             array_element = self.split_outer_metal_declarator_array_type(inferred_type)
@@ -421,9 +436,12 @@ class MetalDeclarationTypeMixin:
             return ""
         return _unqualified_value_type(str(metal_type))
 
-    def is_storage_texture_access(self, base_name, access):
+    def is_storage_texture_access(self, base_name, access, element_type=""):
         if access == "access::read" and self.read_textures_are_sampled:
-            return base_name == "texture_buffer"
+            # No sampled texture of the other languages has 64-bit texels.
+            return base_name == "texture_buffer" or bool(
+                wide_element_kind(self.normalized_metal_type(element_type))
+            )
         return access in self.storage_texture_accesses
 
     def access_qualified_texture_parts(self, metal_type):
@@ -434,7 +452,7 @@ class MetalDeclarationTypeMixin:
         if len(generic_args) < 2:
             return None, generic_args
         access = self.normalized_access_qualifier(generic_args[1])
-        if not self.is_storage_texture_access(base_name, access):
+        if not self.is_storage_texture_access(base_name, access, generic_args[0]):
             return None, generic_args
         generic_args = [*generic_args]
         generic_args[1] = access
@@ -512,6 +530,9 @@ class MetalDeclarationTypeMixin:
                 return f"@{fmt}{marker}"
         if element_type == "half":
             return "@rgba16f @metal_texture_element_half"
+        wide = wide_element_kind(element_type)
+        if wide:
+            return f"@{WIDE_IMAGE_FORMATS[wide]}"
         return atomic_texel_format(var, element_type)
 
     def split_generic_arguments(self, inner):
@@ -543,7 +564,7 @@ class MetalDeclarationTypeMixin:
             return None
 
         access = self.normalized_access_qualifier(generic_args[1])
-        if not self.is_storage_texture_access(base_name, access):
+        if not self.is_storage_texture_access(base_name, access, generic_args[0]):
             return None
 
         image_type = {
@@ -558,6 +579,9 @@ class MetalDeclarationTypeMixin:
             return None
 
         element_type = generic_args[0].strip()
+        wide = wide_image_type(image_type, self.normalized_metal_type(element_type))
+        if wide:
+            return wide
         integer_prefix = self.integer_resource_prefix(element_type)
         if integer_prefix == "u":
             return f"u{image_type}"

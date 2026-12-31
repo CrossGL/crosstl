@@ -129,12 +129,16 @@ def _round(value, alignment):
     return -(-value // alignment) * alignment
 
 
-def _value(kind, bits, lanes, rules):
+def _value(kind, bits, lanes, rules, packed=False):
     if kind == "b":
-        bits = 32
+        # A ``bool`` of MSL takes one byte.
+        bits = 8 if rules == "metal" else 32
     scalar, vector = _VECTORS["u" if kind == "b" else kind, bits]
     size, alignment, _ = _vector_layout(
-        bits // 8, lanes, "hlsl" if rules == "scalar" else "std430"
+        bits // 8,
+        lanes,
+        {"scalar": "hlsl", "metal": "metal"}.get(rules, "std430"),
+        packed,
     )
     one = _Layout("value", bits // 8, bits // 8, scalar, kind, 1, bits)
     if lanes == 1:
@@ -145,7 +149,7 @@ def _value(kind, bits, lanes, rules):
 
 
 class _Layouts:
-    """The layouts of a program's types under GLSL's ``std430``, ``std140`` and ``scalar`` rules."""
+    """The layouts of a program's types under GLSL's ``std430``, ``std140`` and ``scalar`` rules, and under MSL's."""
 
     def __init__(self, program, references):
         self.structs = {struct.name: struct for struct in program.structs}
@@ -187,13 +191,13 @@ class _Layouts:
             row_major,
         )
 
-    def of(self, node, rules, row_major=False):
+    def of(self, node, rules, row_major=False, packed=False):
         if isinstance(node, A.ArrayType):
             size = node.size
             while isinstance(size, A.IdentifierNode):
                 size = self.constants.get(size.name)
             count = getattr(size, "value", size) or 0
-            element = self.of(node.element_type, rules, row_major)
+            element = self.of(node.element_type, rules, row_major, packed)
             return self.array(element, int(count), rules)
         name = getattr(node, "name", None)
         if name in self.references:
@@ -202,7 +206,7 @@ class _Layouts:
         if value is not None and (
             value.kind == "b" or (value.kind, value.bits) in _VECTORS
         ):
-            return _value(value.kind, value.bits, value.lanes, rules)
+            return _value(value.kind, value.bits, value.lanes, rules, packed)
         matrix = _matrix_spelling(name)
         if isinstance(node, A.MatrixType):
             element = type_from_node(node.element_type)
@@ -223,7 +227,10 @@ class _Layouts:
         if key not in self.cache:
             offset, alignment, members = 0, 1, []
             for member in self.structs[name].members:
-                layout = self.of(member.member_type, rules, member_is_row_major(member))
+                packed = rules == "metal" and "packed" in member_attribute_names(member)
+                layout = self.of(
+                    member.member_type, rules, member_is_row_major(member), packed
+                )
                 placed = self.placement(member)
                 least = max(layout.alignment, placed.get("align", 1))
                 offset = _round(max(offset, placed.get("offset", 0)), least)
@@ -414,7 +421,24 @@ class _Lowering(ScopedWalker):
             return self.reference(node.true_expr)
         if isinstance(node, A.AssignmentNode):
             return self.reference(node.target)
-        return self.blocks.get(getattr(self.scope.node_type(node), "name", None))
+        held = self.scope.node_type(node) or self.held_type(node)
+        return self.blocks.get(getattr(held, "name", None))
+
+    def held_type(self, node):
+        """The declared type of a member or element behind a reference that was moved, as in ``(nodes + i).value.next``.
+
+        The scope knows no type for ``nodes + i``.
+        """
+        if isinstance(node, A.MemberAccessNode):
+            owner = self.reference(node.object_expr) or self.scope.structs.get(
+                getattr(self.held_type(node.object_expr), "name", None)
+            )
+            members = owner if isinstance(owner, dict) else _member_types(owner)
+            return members.get(node.member)
+        if isinstance(node, A.ArrayAccessNode):
+            held = self.held_type(node.array_expr)
+            return held.element_type if isinstance(held, A.ArrayType) else None
+        return None
 
     def block_layout(self, block):
         """``(layout, alignment)`` of a block: a reference is a multiple of 16 bytes unless the block says otherwise."""
@@ -910,16 +934,25 @@ class _Lowering(ScopedWalker):
         return name
 
     def atomic(self, name, place, operands, node):
-        if self.target in ("directx", "hlsl"):
-            self.refuse(f"{name} through a buffer reference", node)
         type_ = place.layout.text
         if type_ not in _ATOMIC_TYPES or place.lanes is not None:
             self.refuse(
                 f"{name} on a {type_ or place.layout.form} behind a buffer reference",
                 node,
             )
+        hlsl = self.target in ("directx", "hlsl")
+        if hlsl:
+            if self.is_volatile(place):
+                self.refuse("a coherent or volatile buffer reference", node)
+            if len(operands) != (2 if name == "atomicCompSwap" else 1):
+                self.refuse(
+                    f"{name} with explicit memory operands through a buffer reference",
+                    node,
+                )
         values = [call(type_, [self.value(operand)]) for operand in operands]
         result = call(f"device_{name}_{type_}", [place.expression(), *values])
+        if hlsl:
+            result.annotations["hlsl_device_access"] = (name, type_)
         result.annotations["cgl_rule_type"] = type_from_node(A.NamedType(type_))
         return result
 
@@ -931,6 +964,13 @@ class _Lowering(ScopedWalker):
             for position, parameter in enumerate(function.parameters)
             if _OUTPUTS & {str(q).lower() for q in parameter.qualifiers or []}
         }
+
+
+def _member_types(struct):
+    return {
+        member.name: getattr(member, "member_type", None)
+        for member in getattr(struct, "members", None) or []
+    }
 
 
 def _functions(program):

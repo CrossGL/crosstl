@@ -9,6 +9,7 @@ components of every argument fill the matrix column by column, and a single scal
 from __future__ import annotations
 
 from ..ast import FunctionCallNode
+from .spirv_constant_folding import spirv_matrix_shape
 
 __all__ = ["constant_matrix_constructor"]
 
@@ -17,14 +18,12 @@ def constant_matrix_constructor(gen, expr, callee_name, target_type):
     """The ``OpConstantComposite`` for a matrix constructor of constants, or None when it is not one."""
     if not isinstance(expr, FunctionCallNode):
         return None
+    if spirv_matrix_shape(gen, callee_name) is None:
+        # ``inverse(m)``, or a function of the program that returns a matrix.
+        return None
     matrix_type = target_type
     if matrix_type is None or gen.matrix_type_info_from_type(matrix_type) is None:
-        if not isinstance(callee_name, str):
-            return None
-        try:
-            matrix_type = gen.map_crossgl_type(callee_name)
-        except Exception:  # noqa: BLE001 - an unknown callee is not a matrix type
-            return None
+        matrix_type = gen.map_crossgl_type(callee_name)
     matrix_info = gen.matrix_type_info_from_type(matrix_type)
     if matrix_info is None:
         return None

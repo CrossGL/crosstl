@@ -76,6 +76,12 @@ class _Reordered(ValueStepTypes):
             for declaration in getattr(owner, field, None) or []
         }
 
+    visit_empty_slots = True
+
+    def visit_slots(self, node, slots):
+        if not isinstance(node, A.VariableNode):
+            self.visit(node, slots)
+
     def splits_access(self, node, subscripts):
         parts = [access.index_expr for access in subscripts]
         if self.target not in _SUBSCRIPTS and parts == indices(node):

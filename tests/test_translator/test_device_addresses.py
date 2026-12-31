@@ -11,6 +11,7 @@ import crosstl
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.semantics.device_addresses import DeviceAddressError
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 from tools.coverage import execution, lowering
 
 HEADER = """#version 460
@@ -128,6 +129,7 @@ def _module(tmp_path, source, target, extension):
         elif target == "slang":
             assembly = execution.as_spirv(target, assembly)
         elif target == "hlsl-vulkan":
+            (tmp_path / "translated.hlsl").write_text(assembly)
             diagnostics = []
             assembly = execution.as_spirv("hlsl", assembly, diagnostics=diagnostics)
             assert assembly, diagnostics
@@ -173,7 +175,7 @@ def _run(tmp_path, env, source, target, extension="comp"):
         capture_output=True,
         text=True,
         timeout=120,
-        env=env,
+        env=vulkan_environment(env),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return [
@@ -517,6 +519,16 @@ SLANG_PROGRAMS = {
         o[1] = (*a)->v.y; o[2] = a == b + 1 ? 1 : 2; uint2 z = uint2(0); q->last = nullptr; q->k[1] = nullptr;
         """,
     ),
+    "members_of_moved_pointers": (
+        """
+        struct Q { Node* k[2]; Node* last; };
+        """,
+        """
+        Q* q = (Q*)f; q[1].last = n; q->k[1] = n; uint i = id.x + 1; o[0] = q[i].last->v.x;
+        o[1] = q[i - 1].k[i]->v.y + n[i - 1].items[1].p.x; (q + i)->last->v.y = 5; o[2] = n->v.y;
+        q[1].last = nullptr; q->k[1] = nullptr;
+        """,
+    ),
     "operators": (
         """
         struct V { float2 v; }; V operator+(V a, V b) { V r; r.v = a.v + b.v; return r; }
@@ -711,7 +723,7 @@ def test_an_address_needs_a_target_with_device_memory(tmp_path):
         crosstl.translate(str(path), backend="wgsl", format_output=False)
 
 
-@pytest.mark.parametrize("name", ["values", "structures", "steps"])
+@pytest.mark.parametrize("name", list(BODIES))
 @pytest.mark.parametrize("extension", ["comp", "spvasm"])
 def test_vulkan_hlsl_reaches_the_same_addressed_words(tmp_path, name, extension):
     env = _need("glslangValidator", "dxc", "spirv-dis", "spirv-as", "spirv-val")
@@ -764,7 +776,11 @@ void main() { value = device_load_float(value); }
 @pytest.mark.parametrize(
     ("source", "reason"),
     [
-        (HEADER + "void main() { atomicAdd(at.node.count, 1u); }", "atomicAdd"),
+        (
+            HEADER.replace("buffer Node {", "volatile buffer Node {")
+            + "void main() { atomicAdd(at.node.count, 1u); }",
+            "coherent or volatile",
+        ),
         (
             HEADER.replace("buffer Words", "coherent buffer Words")
             + "void main() { o[0] = float(at.words.w[0]); }",
@@ -778,3 +794,132 @@ def test_vulkan_hlsl_refuses_unrepresentable_accesses(tmp_path, source, reason):
     path.write_text(source)
     with pytest.raises(DeviceAddressError, match=reason):
         crosstl.translate(str(path), backend="hlsl-vulkan", format_output=False)
+
+
+def test_vulkan_hlsl_preserves_the_scope_check_on_reference_atomics(tmp_path):
+    from crosstl.backend.GLSL.scoped_atomics import ScopedAtomicUnsupportedError
+
+    source = (
+        HEADER.replace(
+            "#version 460",
+            "#version 460\n#extension GL_KHR_memory_scope_semantics : require",
+        )
+        + """
+void main() {
+    o[0] = at.node.v.x;
+    o[1] = float(atomicAdd(at.node.count, 2u, gl_ScopeDevice,
+                           gl_StorageSemanticsBuffer, gl_SemanticsAcquireRelease));
+}
+"""
+    )
+    path = tmp_path / "ordered.comp"
+    path.write_text(source)
+    with pytest.raises(
+        ScopedAtomicUnsupportedError, match="gl_SemanticsAcquireRelease"
+    ):
+        crosstl.translate(str(path), backend="hlsl-vulkan", format_output=False)
+
+    env = _need("glslangValidator", "dxc", "spirv-dis", "spirv-as", "spirv-val")
+    relaxed = source.replace(
+        "gl_StorageSemanticsBuffer, gl_SemanticsAcquireRelease",
+        "gl_StorageSemanticsNone, gl_SemanticsRelaxed",
+    )
+    expected = _run(tmp_path, env, relaxed, "reference")
+    assert expected[0][34] == 3
+    assert _run(tmp_path, env, relaxed, "hlsl-vulkan") == expected
+
+
+def test_vulkan_hlsl_updates_a_reference_even_if_the_result_is_unused(tmp_path):
+    source = HEADER + "void main() { atomicAdd(at.node.count, 1u); }"
+    path = tmp_path / "unused.comp"
+    path.write_text(source)
+    with pytest.raises(TranslationDiagnostic, match="64-bit address"):
+        crosstl.translate(str(path), backend="directx", format_output=False)
+    code = crosstl.translate(str(path), backend="hlsl-vulkan", format_output=False)
+    assert "InterlockedAdd(vk::BufferPointer<uint, 4>(address).Get()," in code
+    env = _need("glslangValidator", "dxc", "spirv-dis", "spirv-as", "spirv-val")
+    # Verify a load from a different field next to the discarded result.
+    source = source.replace("atomicAdd(", "o[0] = at.node.v.y; atomicAdd(")
+    expected = _run(tmp_path, env, source, "reference")
+    assert expected[0][34] == 2
+    assert _run(tmp_path, env, source, "hlsl-vulkan") == expected
+
+
+@pytest.mark.parametrize("scalar", ["uint", "int", "uint64_t", "int64_t"])
+def test_vulkan_hlsl_addressed_atomics_return_the_previous_word(tmp_path, scalar):
+    env = _need("glslangValidator", "dxc", "spirv-dis", "spirv-as", "spirv-val")
+    source = """#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+layout(local_size_x = 1) in;
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Words { T values[]; };
+layout(binding = 0, std430) readonly buffer Addresses { Words w; } at;
+layout(binding = 3, std430) buffer Output { T results[]; };
+void main() {
+    // Keep the first and last words around the updated element unchanged.
+    T ones = ~T(0);
+    uint index = 1u;
+    atomicExchange(at.w.values[index++], ones);
+    results[0] = atomicMin(at.w.values[1], T(7));
+    results[1] = atomicMax(at.w.values[1], T(9));
+    results[2] = atomicAdd(at.w.values[1], T(3));
+    atomicXor(at.w.values[1], T(1));
+    atomicAnd(at.w.values[1], T(15));
+    atomicOr(at.w.values[1], T(16));
+    results[3] = atomicCompSwap(at.w.values[1], T(29), T(5));
+    results[4] = atomicCompSwap(at.w.values[1], T(29), T(18));
+    results[5] = index == 2u ? at.w.values[0] : T(0);
+}
+"""
+    source = re.sub(r"\bT\b", scalar, source)
+    expected = _run(tmp_path, env, source, "reference")
+    signed = scalar.startswith("int")
+    width = 64 if "64" in scalar else 32
+    words = (
+        struct.unpack("<6Q", struct.pack("<12I", *expected[2]))
+        if width == 64
+        else expected[2]
+    )
+    ones = (1 << width) - 1
+    first = int.from_bytes(struct.pack("<2f", 1.5, 2.5)[: width // 8], "little")
+    assert list(words[:6]) == [ones, ones if signed else 7, 9, 29, 5, first]
+    assert _run(tmp_path, env, source, "hlsl-vulkan") == expected
+    assembly = (tmp_path / "hlsl-vulkan.spvasm").read_text()
+    sign = "S" if signed else "U"
+    for op in (
+        "IAdd",
+        "And",
+        "Or",
+        "Xor",
+        sign + "Min",
+        sign + "Max",
+        "Exchange",
+        "CompareExchange",
+    ):
+        assert f"OpAtomic{op} " in assembly
+    # Both compare-exchanges share the same helper.
+    code = (tmp_path / "translated.hlsl").read_text()
+    assert code.count("InterlockedCompareExchange(") == 1
+    assert code.count(f"cgl_device_atomicCompSwap_{scalar}(") == 3
+    assert assembly.count("OpAtomicExchange ") == 1
+    binary_source = _assembly(tmp_path, source, "comp")
+    assert _run(tmp_path, env, binary_source, "hlsl-vulkan", "spvasm") == expected
+
+
+def test_a_source_function_cannot_capture_a_device_atomic(tmp_path):
+    source = HEADER + """
+uint cgl_device_atomicAdd_uint(uint64_t address, uint value) { return value ^ 7u; }
+void main() {
+    o[0] = float(cgl_device_atomicAdd_uint(uint64_t(at.node), 10u));
+    o[1] = float(atomicAdd(at.node.count, 3u));
+    o[2] = at.node.v.x;
+}
+"""
+    env = _need("glslangValidator", "dxc", "spirv-dis", "spirv-as", "spirv-val")
+    expected = _run(tmp_path, env, source, "reference")
+    assert expected[0][34] == 4
+    assert expected[2][:3] == list(
+        struct.unpack("<3I", struct.pack("<3f", 13.0, 1.0, 1.5))
+    )
+    assert _run(tmp_path, env, source, "hlsl-vulkan") == expected

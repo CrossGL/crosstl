@@ -28,6 +28,7 @@ from .translator.codegen.pointer_reinterpret import (
     validate_pointer_reinterpretation_target,
 )
 from .translator.default_arguments import lower_default_arguments
+from .translator.entry_names import entry_name
 from .translator.plugin_loader import discover_backend_plugins
 from .translator.refusals import SourceSyntaxError
 from .translator.semantics import (
@@ -346,7 +347,7 @@ def _crossgl_text(source_spec, ast, source, file_path):
         raise ValueError(f"Reverse translation not supported for: {file_path}")
     if source_spec.name == "opencl":
         codegen.normalize_target_safe_cgl = True
-    lower_default_arguments(ast)
+    lower_default_arguments(ast, source_spec.name)
     generated_code = codegen.generate(ast)
     pragma = rule_pragma(source_spec.name)
     if pragma is None:
@@ -544,7 +545,7 @@ def _target_program(
         entry_points = [name for _, name in target.kernel_entries]
     if (
         word_views
-        or needs_word_views(program, normalized_backend)
+        or needs_word_views(program, normalized_backend, entry_points or entry_point)
         or not (entry_points or entry_point)
         and refused_pointer_members(program, normalized_backend)
     ):
@@ -572,6 +573,8 @@ def _generate_for_target(target, entry_point, program=None):
     # A word-view retry may have imported another program. Only the original
     # shares this index, and module diagnostics still use the full program.
     source = program
+    if name is not None:
+        name = entry_name(program, name)
     if (
         target.compute_entries is not None
         and program is target.program

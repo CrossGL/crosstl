@@ -5010,3 +5010,27 @@ class TestHipParser:
         tokens = lexer.tokenize()
         parser = HipParser(tokens)
         parser.parse()
+
+
+@pytest.mark.parametrize(
+    "name", ["uint", "ushort", "ulong", "intptr_t", "uintptr_t", "ptrdiff_t", "Size"]
+)
+def test_local_values_hide_pointer_type_names(name):
+    code = f"""
+    void first() {{ {name} *p; }}
+    void second(int {name}, int factor) {{ {name} * factor; }}
+    """
+    first, second = HipParser(HipLexer(code).tokenize()).parse().statements
+    assert isinstance(first.body[0], VariableNode)
+    assert first.body[0].vtype == f"{name} *"
+    assert isinstance(second.body[0], BinaryOpNode)
+
+
+@pytest.mark.parametrize(
+    ("sign", "name"), [("unsigned", "uint"), ("signed", "intptr_t")]
+)
+def test_implicit_int_can_declare_an_integer_alias(sign, name):
+    code = f"typedef {sign} {name}; void f() {{ {name} *p; }}"
+    alias, function = HipParser(HipLexer(code).tokenize()).parse().statements
+    assert (alias.name, alias.alias_type) == (name, f"{sign} int")
+    assert function.body[0].vtype == f"{name} *"

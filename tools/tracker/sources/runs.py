@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from tools.coverage.github import GitHubError
@@ -102,7 +102,54 @@ def _mlx_guidance(path: Path, job: str, step: str) -> tuple[str, ...]:
     )
 
 
-def _examples(run: dict, jobs: list[dict], repository: str) -> dict[str, str]:
+_UPLOAD = "Retain upstream op execution evidence"
+
+
+def _skipped_upload(run: dict, job: dict, failed: dict) -> bool:
+    """Only a completed upload step from the failed attempt can establish a skip."""
+    steps = job.get("steps") or ()
+    uploads = [s for s in steps if s.get("name") == _UPLOAD]
+    number = failed.get("number")
+    attempt = run.get("run_attempt")
+    return (
+        run.get("path") == ".github/workflows/demo-project-testing.yml"
+        and run.get("event") == "schedule"
+        and run.get("head_branch") == job.get("head_branch") == "main"
+        and run.get("head_sha") == job.get("head_sha")
+        and type(attempt) is int
+        and attempt > 0
+        and type(job.get("run_attempt")) is int
+        and job.get("run_attempt") == attempt
+        and all(item.get("status") == "completed" for item in (run, job, failed))
+        and sum(s.get("name") == failed.get("name") for s in steps) == 1
+        and len(uploads) == 1
+        and uploads[0].get("status") == "completed"
+        and uploads[0].get("conclusion") == "skipped"
+        and type(number) is int
+        and type(uploads[0].get("number")) is int
+        and 0 < number < uploads[0]["number"]
+    )
+
+
+@dataclass(frozen=True)
+class _Example:
+    failure: str
+    artifacts: str
+    commit: str
+    skipped_upload: bool
+
+    def lines(self, path: Path, job: str, step: str) -> list[str]:
+        guidance = _mlx_guidance(path, job, step)
+        if guidance and self.skipped_upload:
+            return [
+                f"{self.failure} for {self.commit}.",
+                f"- {text.code(_UPLOAD)} was skipped. Open {text.code(step)} in the linked job log "
+                "and check the final messages from the worker and runner.",
+            ]
+        return [f"{self.failure} and {self.artifacts} for {self.commit}.", *guidance]
+
+
+def _examples(run: dict, jobs: list[dict], repository: str) -> dict[str, _Example]:
     """Point to one observed failure without fetching logs or trusting URLs in job data."""
     number, sha = run["id"], run.get("head_sha")
     if (
@@ -127,18 +174,17 @@ def _examples(run: dict, jobs: list[dict], repository: str) -> dict[str, str]:
             or job.get("head_sha", sha) != sha
         ):
             continue
-        step = next(
-            (
-                s.get("number")
-                for s in job.get("steps") or ()
-                if s.get("conclusion") in _FAILED
-            ),
-            None,
+        failed = next(
+            (s for s in job.get("steps") or () if s.get("conclusion") in _FAILED),
+            {},
         )
+        step = failed.get("number")
         anchor = f"#step:{step}:1" if type(step) is int and step > 0 else ""
-        examples[name] = (
-            f"- [Example failure]({base}/job/{identifier}{anchor}) and "
-            f"[run artifacts]({base}#artifacts) for {text.code(sha)}."
+        examples[name] = _Example(
+            f"- [Example failure]({base}/job/{identifier}{anchor})",
+            f"[run artifacts]({base}#artifacts)",
+            text.code(sha),
+            _skipped_upload(run, job, failed),
         )
     return examples
 
@@ -146,7 +192,10 @@ def _examples(run: dict, jobs: list[dict], repository: str) -> dict[str, str]:
 _EXAMPLE = re.compile(
     r"(?<=### Where to look\n\n)^- \[Example failure\]\("
     r"(?P<run>https://github\.com/(?P<repo>[\w.-]+/[\w.-]+)/actions/runs/[1-9][0-9]*)"
-    r"/job/[1-9][0-9]*(?:#step:[1-9][0-9]*:1)?\) and \[run artifacts\]\((?P=run)#artifacts\) for `[0-9a-f]{40}`\.\n",
+    r"/job/[1-9][0-9]*(?:#step:[1-9][0-9]*:1)?\)"
+    r"(?: and \[run artifacts\]\((?P=run)#artifacts\)"
+    rf"|(?= [^\n]*\n- {re.escape(text.code(_UPLOAD))} was skipped\.))"
+    r" for `[0-9a-f]{40}`\.\n",
     re.MULTILINE,
 )
 
@@ -268,7 +317,7 @@ def _finding(
     members: tuple[str, ...] = (),
     mixed_steps: tuple[str, ...] = (),
     interrupted: bool = False,
-    example: str = "",
+    example: _Example | None = None,
     legacy: bool = False,
     previous: tuple[Finding, ...] = (),
 ) -> Finding:
@@ -327,7 +376,7 @@ def _finding(
                 [
                     "### Where to look",
                     "",
-                    *([example, *_mlx_guidance(path, job, step)] if example else []),
+                    *(example.lines(path, job, step) if example else []),
                     f"- The [scheduled runs]({history}): open the newest and the job's log",
                     f"- The workflow: `.github/workflows/{path.name}`, whose first comment says what it checks",
                     "- `.github/TESTING.md` describes every workflow and how to run its checks locally",
@@ -456,7 +505,7 @@ def _repeated(
     failed: list[dict[str, str]],
     shards: _Shards,
     repository: str,
-    examples: dict[str, str],
+    examples: dict[str, _Example],
     interrupted: set[str],
 ) -> list[Finding]:
     findings = []
@@ -478,7 +527,7 @@ def _repeated(
                     repository,
                     mixed_steps=mixed,
                     interrupted=name in interrupted,
-                    example=examples.get(name, ""),
+                    example=examples.get(name),
                 )
             )
         elif step:
@@ -501,7 +550,7 @@ def _repeated(
                 members=tuple(members),
                 interrupted=not interrupted.isdisjoint(members),
                 example=next(
-                    (examples[name] for name in members if name in examples), ""
+                    (examples[name] for name in members if name in examples), None
                 ),
                 previous=tuple(previous),
             )

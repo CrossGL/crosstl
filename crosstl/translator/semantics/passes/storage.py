@@ -8,6 +8,7 @@ from ..agreeing_constant_buffers import release_agreeing_constant_buffers
 from ..aligned_structures import align_first_members
 from ..array_element_buffers import wrap_array_elements
 from ..array_parameters import copy_written_array_parameters
+from ..array_result_structures import wrap_array_results
 from ..array_values import hoist_array_constructors
 from ..block_array_arguments import copy_block_arrays
 from ..block_buffers import declare_blocks_as_buffers
@@ -34,6 +35,8 @@ from ..member_array_arguments import pass_member_arrays_by_value
 from ..member_placements import refuse_unplaced_member_offsets
 from ..memory_pointers import has_struct_pointers, index_struct_pointers
 from ..memory_views import layout_rules
+from ..metal_placed_constructors import write_placed_constructors
+from ..metal_shared_records import split_shared_records
 from ..narrow_storage import (
     keep_source_bytes,
     legalize_narrow_storage,
@@ -46,6 +49,7 @@ from ..per_vertex_inputs import settle_per_vertex_inputs
 from ..placed_block_members import pad_placed_block_members
 from ..private_union_alignment import align_private_unions
 from ..push_constant_layouts import mark_push_constant_layouts
+from ..signed_system_value_members import read_signed_system_value_members
 from ..storage_blocks import normalize_spirv_storage_blocks
 from ..structured_layouts import StructuredLayoutUnsupportedError
 from ..unsized_arrays import legalize_unsized_arrays
@@ -116,6 +120,8 @@ def run(program, report, entry_point=None) -> None:
     normalize_spirv_storage_blocks(program, report.source, report.target)
     pad_placed_block_members(program, report.target)
     keep_subscripts(program, report.target)
+    # Reading a signed field for a compound store repeats its subscript. Keep any side effects first.
+    read_signed_system_value_members(program, report.target)
     lay_out_blocks_in_words(program, report.target)
     wrap_array_elements(program, report.target)
     split_block_increments(program, report.target)
@@ -135,6 +141,7 @@ def run(program, report, entry_point=None) -> None:
     pass_member_arrays_by_value(program, report.target)
     declare_constant_references_as_buffers(program, report.target)
     _lay_out_buffers(program, report.source, report.target)
+    split_shared_records(program, report.target)
     materialize_buffer_strides(program, report.target)
     wrap_constant_buffer_values(program, report.target)
     if layout_rules(report.source) == "cuda":
@@ -152,7 +159,9 @@ def run(program, report, entry_point=None) -> None:
     refuse_unplaced_packed_members(program, report.target)
     refuse_function_table_calls(program, report.target)
     hoist_array_constructors(program, report.target)
+    wrap_array_results(program, report.target)
     copy_written_array_parameters(program, report.target)
     copy_written_stage_inputs(program, report.target)
     settle_per_vertex_inputs(program, report.target)
     align_private_unions(program, report.target)
+    write_placed_constructors(program, report.target)

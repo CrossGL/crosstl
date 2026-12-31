@@ -30,6 +30,7 @@ from ..ast import (
     VectorType,
 )
 from ..float_limit_constants import float_limit_constant
+from ..semantics.rewrite import is_pure, iter_subtree_nodes
 from ..standard_constants import standard_math_constant
 from .aggregate_constant_folding import AggregateConstant, AggregateConstantFolder
 from .matrix_constant_folding import (
@@ -235,6 +236,8 @@ def _resolve_name(generator, name: str):
     if generator.current_function_name is not None:
         return None
     constant_id = generator.named_constants.get(name)
+    if constant_id is None:
+        constant_id = generator.module_constant_values.get(name)
     if constant_id is not None:
         # Specialization constants have no entry in the value tables, so
         # expressions over them keep the OpSpecConstantOp path.
@@ -262,6 +265,8 @@ def _resolve_name(generator, name: str):
             tuple(ScalarConstant("uint", dimension) for dimension in size)
         )
     int_value = generator.active_literal_int_constants().get(name)
+    if int_value is None:
+        int_value = generator.enum_variant_values.get(name)
     if isinstance(int_value, int) and not isinstance(int_value, bool):
         return _integer_constant(int_value)
     limit = float_limit_constant(name)
@@ -293,6 +298,42 @@ def spirv_fold_scalar(generator, expr, kind: str | None) -> ScalarConstant | Non
     if not isinstance(folded, ScalarConstant) or kind is None:
         return folded if isinstance(folded, ScalarConstant) else None
     return convert_scalar_constant(folded, kind)
+
+
+def spirv_computable_initializer(generator, expr) -> bool:
+    """Whether a function can compute *expr*: it has no effects, and a value.
+
+    A division of integers by a constant zero has none, and neither has an element past the end of a constant.
+    """
+
+    def integer(operand):
+        folded = spirv_fold_scalar(generator, operand, None)
+        return folded is None or folded.kind not in FLOAT_KINDS
+
+    def divides_by_zero(node):
+        if not isinstance(node, BinaryOpNode) or node.operator not in {"/", "%"}:
+            return False
+        divisor = spirv_fold_scalar(generator, node.right, None)
+        return (
+            divisor is not None
+            and not divisor.value
+            and integer(node.left)
+            and integer(node.right)
+        )
+
+    def past_the_end(node):
+        if not isinstance(node, ArrayAccessNode):
+            return False
+        indexed = spirv_fold_constant(generator, node.array_expr)
+        index = spirv_fold_scalar(generator, node.index_expr, None)
+        for elements in ("elements", "components", "columns"):
+            if index is not None and hasattr(indexed, elements):
+                return not 0 <= index.value < len(getattr(indexed, elements))
+        return False
+
+    return is_pure(expr) and not any(
+        divides_by_zero(node) or past_the_end(node) for node in iter_subtree_nodes(expr)
+    )
 
 
 def _python_value(folded: ScalarConstant):

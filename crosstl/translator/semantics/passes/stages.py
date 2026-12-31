@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from ..absent_fragment_inputs import (
+    ABSENT_INPUT_WORDS,
+    compute_absent_fragment_inputs,
+)
 from ..addressed_locals import declare_addressed_locals
 from ..aliased_buffers import share_aliased_buffers
 from ..aliased_references import point_aliased_references
@@ -34,11 +38,8 @@ from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
 from ..empty_stage_structures import drop_empty_stage_structures
 from ..fragment_colour_outputs import name_fragment_colour_outputs
+from ..fragment_input_structures import separate_fragment_inputs
 from ..fragment_positions import widen_fragment_positions
-from ..fragment_rate_barycentrics import (
-    lower_shading_rate_flags,
-    refuse_mixed_metal_barycentrics,
-)
 from ..geometry_streams import lower_geometry_streams
 from ..glsl_hit_objects import lower_hit_objects, split_hit_object_declarations
 from ..glsl_mesh_stages import raise_glsl_mesh_stages
@@ -46,8 +47,12 @@ from ..grid_quads import exchange_grid_quads
 from ..group_arrays import join_group_arrays
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
 from ..hlsl_tess_factors import fit_tess_factors_to_domain
-from ..hlsl_triangle_corners import write_hlsl_triangle_corners
+from ..hlsl_triangle_corners import (
+    write_hlsl_triangle_corners,
+    write_metal_triangle_corners,
+)
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
+from ..host_found_functions import drop_host_function_attributes
 from ..host_threadgroup_memory import declare_host_threadgroup_memory
 from ..inout_sample_masks import separate_inout_sample_masks
 from ..inout_stage_parameters import (
@@ -57,11 +62,13 @@ from ..inout_stage_parameters import (
 )
 from ..interface_block_instances import declare_interface_block_instances
 from ..invariant_outputs import compute_invariant_outputs_precisely
+from ..joined_distances import join_distance_members
 from ..linked_varyings import locate_tessellation_varyings
 from ..local_case_labels import write_local_case_labels
 from ..loose_composite_varyings import gather_composite_varyings
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_output_order import order_mesh_outputs
+from ..mesh_output_values import mesh_parts_linked_apart, store_whole_mesh_values
 from ..mesh_primitive_inputs import mark_primitive_inputs
 from ..metal_clip_distances import carry_clip_distances
 from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
@@ -75,7 +82,10 @@ from ..object_pointers import resolve_object_pointers
 from ..output_parameter_results import return_output_parameters
 from ..packed_components import pack_shared_locations
 from ..partitioned_waves import lower_partitioned_wave_operations
+from ..per_vertex_inputs import receive_metal_vertex_values
+from ..point_sprites import draw_point_sprites
 from ..pointer_members import split_pointer_members
+from ..pointer_outputs import write_pointer_outputs
 from ..post_depth_coverage import settle_post_depth_coverage
 from ..private_view_copies import copy_private_views
 from ..private_views import lower_private_views
@@ -85,8 +95,10 @@ from ..ray_queries import adapt_ray_queries
 from ..resource_shadows import rename_workgroup_shadows
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
+from ..shading_rate_flags import lower_shading_rate_flags
 from ..single_mesh_dispatch import join_mesh_dispatches
 from ..single_mesh_output_counts import join_mesh_output_counts
+from ..slang_linear_centroids import evaluate_linear_inputs
 from ..slang_patch_constants import drop_unread_patch_primitive_ids
 from ..slang_point_size import drop_fragment_point_sizes
 from ..slang_vertex_indices import spell_slang_vertex_indices
@@ -110,6 +122,7 @@ from ..threadgroup_memory import (
     share_function_memory,
 )
 from ..triangle_corners import read_triangle_corners
+from ..uneven_loops import even_out_loops
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
 from ..unread_control_points import declare_unread_control_points
@@ -123,6 +136,8 @@ from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
 from ..wgsl_ray_stages import lower_wgsl_ray_stages
 from ..wgsl_read_only_blocks import mark_unwritten_blocks
+from ..wide_lane_moves import move_wide_lanes_as_words
+from ..wide_wave_reductions import lower_wide_waves
 from ..workgroup_pointer_outputs import pass_workgroup_arrays
 
 __all__ = ["run"]
@@ -131,23 +146,31 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_static_members(program, report.target)
+    drop_host_function_attributes(program, report.target)
     drop_empty_stage_structures(program, report.target)
     bind_constant_arrays(program, report.target)
     split_webgl_interface_blocks(program, report.target)
     mark_primitive_inputs(program, report.target)
+    if report.may_use_part(*ABSENT_INPUT_WORDS):
+        compute_absent_fragment_inputs(program, report.target)
+    if report.may_use_part("pervertex", "getattributeatvertex"):
+        receive_metal_vertex_values(program, report.target)
     apart = link_stage_varyings(program, report.source, report.target)
     gather_composite_varyings(program, report.target)
     pack_shared_locations(program, report.target)
+    apart |= mesh_parts_linked_apart(program, report.target)
     flatten_nested_stage_interfaces(program, report.target, apart)
     carry_clip_distances(program, report.source, report.target)
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)
-    refuse_mixed_metal_barycentrics(program, report.target)
     settle_post_depth_coverage(program, report.target)
     separate_inout_sample_masks(program, report.target)
     pass_distance_arrays(program, report.target)
+    join_distance_members(program, report.target)
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
+    evaluate_linear_inputs(program, report.target)
+    separate_fragment_inputs(program, report.target)
     return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
     lower_quad_inputs(program, report.target)
@@ -161,11 +184,13 @@ def run(program, report, entry_point=None) -> None:
             report.add_names({GROUP_SHUFFLE})
     if report.may_use_part(*WAVE_WORDS):
         lower_metal_lane_functions(program, report.target)
+        lower_wide_waves(program, report.target)
         lower_missing_wave_operations(program, report.target)
         if report.target == "wgsl":
             # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
             lower_partitioned_wave_operations(program, report.target)
             lower_wave_rotations(program, report.target)
+            move_wide_lanes_as_words(program, report.target)
     pass_builtin_inputs(
         program,
         report.target,
@@ -174,6 +199,7 @@ def run(program, report, entry_point=None) -> None:
     )
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
+    draw_point_sprites(program, report.target)
     canonicalize_builtin_values(program, report.target)
     split_inout_stage_parameters(program, report.target)
     return_integer_builtin_outputs(program, report.target)
@@ -207,6 +233,8 @@ def run(program, report, entry_point=None) -> None:
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
     split_pointer_members(program, report.target, report.source)
+    # A function that sets a structure's pointer now gives it back through a parameter.
+    write_pointer_outputs(program, report.target)
     pass_whole_arrays(program, report.target)
     lower_pointers_and_blocks(program, report.target, report.source)
     declare_addressed_locals(program, report.target)
@@ -235,7 +263,7 @@ def run(program, report, entry_point=None) -> None:
     convert_struct_constructor_arguments(program)
     if entry_point is None:
         locate_tessellation_varyings(program, report.target)
-    lower_tessellation_patches(program, report.target)
+    lower_tessellation_patches(program, report.target, entry_point)
     drop_builtin_declarations(program, report.target)
     lower_geometry_streams(program, report.target)
     raise_glsl_geometry_streams(program, report.target)
@@ -244,6 +272,7 @@ def run(program, report, entry_point=None) -> None:
     set_counts_in_every_invocation(program, report.target)
     join_mesh_output_counts(program, report.target)
     join_mesh_dispatches(program, report.target)
+    store_whole_mesh_values(program, report.target)
     declare_task_payload_storage(program, report.target)
     lower_wgsl_mesh_stages(program, report.target)
     if report.may_use_part("triangle"):
@@ -257,9 +286,11 @@ def run(program, report, entry_point=None) -> None:
         lower_hit_objects(program, report.target)
     if report.may_use_part("triangle"):
         read_triangle_corners(program, report.target)
+        write_metal_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
     lower_wgsl_ray_stages(program, report.target)
+    even_out_loops(program, report.target)
     load_shared_values_uniformly(program, report.target)
     share_barriers_in_branches(program, report.target, align_exits=True)
     lower_metal_ray_dispatch(program, report.target)

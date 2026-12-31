@@ -8,8 +8,8 @@ import pytest
 
 from crosstl import _crosstl as ct
 from crosstl.translator.codegen import get_codegen
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 from .test_memory_views import _run, _vulkan_runtime
 from .test_metal_double_copies import _translate
@@ -76,12 +76,14 @@ def test_nested_comparison_evaluates_index_once(tmp_path, suffix):
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 @pytest.mark.parametrize("operand", ["0", "0.5", "(float)b[i]", "b[i] + a[i]"])
-def test_reject_mixed_or_arithmetic_operand_even_after_comparison(
-    tmp_path, suffix, operand
-):
+def test_mixed_or_arithmetic_operands_compare_in_integers(tmp_path, suffix, operand):
     source = _kernel(f"out[i] = a[i] == b[i] && a[i] < {operand} ? 1u : 0u;")
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, source)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    # Mesa takes the ``float`` of a ``double`` for the ``double``, so every value here is a ``float``.
+    a = [-1.0, -0.0, 0.25, 0.125, 2.0, float("nan"), -(2.0**-100), float("inf")]
+    b = [-1.0, 0.0, 0.25, 0.125, 3.0, float("nan"), -(2.0**-100), float("inf")]
+    buffers = [("d", a), ("d", b), ("I", [9] * 8)]
+    assert_same_values(tmp_path, source, buffers, 8, "." + suffix)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
@@ -116,9 +118,13 @@ def test_local_copy_keeps_scope_and_reads_the_buffer_once(tmp_path, suffix):
         "double x = a[i]; double* p = &x; p[0] = b[i]; out[i] = x == a[i];",
     ],
 )
-def test_refuse_unproven_local_initializers_and_uses(tmp_path, suffix, body):
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, _kernel(body))
+def test_other_local_initializers_and_uses_compute_in_integers(tmp_path, suffix, body):
+    source = _kernel(body)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    a = [-1.0, 0.0, 0.25, 4.0, 2.0, 1e300, -1e-300, 7.0]
+    b = [-1.0, 1.5, 3.0, 0.1, -3.0, 1e300, -1e-300, 7.5]
+    buffers = [("d", a), ("d", b), ("I", [9] * 8)]
+    assert_same_values(tmp_path, source, buffers, 8, "." + suffix)
 
 
 def _flags(a, b):

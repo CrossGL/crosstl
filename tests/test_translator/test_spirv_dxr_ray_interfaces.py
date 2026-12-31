@@ -11,10 +11,7 @@ import re
 import shutil
 import subprocess
 
-import pytest
-
 import crosstl
-from crosstl.translator.semantics import DxrRayInterfaceUnsupportedError
 from tests.test_translator.test_dxr_glsl_ray_interfaces import (
     CALLABLE,
     CLOSEST_HIT,
@@ -213,14 +210,16 @@ def test_raygen_and_miss_in_one_library_get_their_own_interfaces(tmp_path):
     _spirv_val(tmp_path, code)
 
 
-def test_several_stages_with_ray_parameters_are_refused_for_vulkan(tmp_path):
+def test_several_stages_with_ray_parameters_have_payloads_of_their_own(tmp_path):
     library = MISS + CLOSEST_HIT.replace("void main(", "void hit_main(").replace(
         "struct Payload { float3 color; };", ""
     )
-    with pytest.raises(DxrRayInterfaceUnsupportedError) as raised:
-        _translate(tmp_path, library, "library.rmiss")
-    assert raised.value.missing_capabilities == ("vulkan.ray-library",)
-    assert "vulkan-ray-interface-unsupported" in str(raised.value)
+    code = _translate(tmp_path, library, "library.rmiss")
+    payloads = [
+        line for line in _lines(code) if line.endswith(" IncomingRayPayloadKHR")
+    ]
+    assert len([line for line in payloads if "OpVariable" in line]) == 2
+    _spirv_val(tmp_path, code)
 
 
 GLSL_HIT = """#version 460

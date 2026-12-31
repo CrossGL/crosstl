@@ -1,0 +1,1 @@
+Read all four unsigned wraparound result words per invocation when comparing OpenCL C translations with GLSL, HLSL, Slang, WGSL and Rust. Validate the fixed offsets and keep all 64 lanes and output guards intact.

@@ -67,7 +67,9 @@ WGSL = {
     "array-copy": Template(
         "var a: array<f32, 4>;\n"
         + _WGSL_FILL.replace("NAME", "a")
-        + "var b = a;\nb[0] = 9.0;\noutp[i] = a[0] * 10.0 + b[0] + b[3];"
+        + "var b = a;\nlet first = b[0];\nb[0] = 9.0;\nlet start = f32(iin[i]);\n"
+        "let copied = first == start && b[1] == start + 1.0 && b[2] == start + 2.0 && b[3] == start + 3.0;\n"
+        "outp[i] = a[0] * 10.0 + b[0] + b[3] + select(256.0, 0.0, copied);"
     ),
     "struct-return": Template(
         "let p = make(fin[i]);\noutp[i] = p.a + p.b * 4.0;",
@@ -91,7 +93,10 @@ RUST = {
     "array-copy": Template(
         "let mut a = [0.0; 4];\n"
         + _RUST_FILL.replace("NAME", "a")
-        + "let mut b = a;\nb[0] = 9.0;\noutp[i] = a[0] * 10.0 + b[0] + b[3];"
+        + "let mut b = a;\nlet first = b[0];\nb[0] = 9.0;\nlet start = iin[i] as f32;\n"
+        "let copied = first == start && b[1] == start + 1.0 && b[2] == start + 2.0 && b[3] == start + 3.0;\n"
+        "let error = if copied { 0.0 } else { 256.0 };\n"
+        "outp[i] = a[0] * 10.0 + b[0] + b[3] + error;"
     ),
     "struct-return": Template(
         "let p = make(fin[i]);\noutp[i] = p.a + p.b * 4.0;",
@@ -114,7 +119,10 @@ MOJO = {
     "array-copy": Template(
         "var a = Array[Float32, 4](fill=0.0)\n"
         + _MOJO_FILL.replace("NAME", "a")
-        + "var b = a.copy()\nb[0] = 9.0\noutp[i] = a[0] * 10.0 + b[0] + b[3]"
+        + "var b = a.copy()\nvar first = b[0]\nb[0] = 9.0\nvar start = Float32(iin[i])\n"
+        "var copied = first == start and b[1] == start + 1.0 and b[2] == start + 2.0 and b[3] == start + 3.0\n"
+        "var error: Float32 = 0.0 if copied else 256.0\n"
+        "outp[i] = a[0] * 10.0 + b[0] + b[3] + error"
     ),
     "struct-return": Template(
         "var p = make(fin[i])\noutp[i] = p.a + p.b * 4.0",

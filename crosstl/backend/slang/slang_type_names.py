@@ -266,7 +266,8 @@ def substitute(text: str, values: dict[str, str]) -> str:
     base, arguments = split_generic(result)
     if base == "vector" and arguments and len(arguments) == 2:
         if _VECTOR.fullmatch(arguments[0] + arguments[1]):
-            return arguments[0] + arguments[1]
+            # A vector of one component is its number.
+            return arguments[0] + arguments[1].replace("1", "")
     return result
 
 

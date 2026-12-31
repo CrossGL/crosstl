@@ -161,7 +161,12 @@ def lower(
                 return "", error.log
             source = vulkan_glsl(source)
         elif language == "wgsl":
-            source = validators.naga_source(source)
+            # Naga accepts subgroup builtins without the directive, but its
+            # default SPIR-V 1.0 cannot declare GroupNonUniform capabilities.
+            read = validators.naga_source(source)
+            if read != source:
+                arguments = (*arguments, "--spirv-version", "1.3")
+            source = read
         elif language == "rust":
             source = validators.host_sized_rust(source)
         Path(scratch, name).write_text(source)
@@ -317,10 +322,15 @@ def without_unused_capabilities(assembly: str) -> str:
             for found in reversed(capabilities):
                 trim([found])
             return assembly
-        # Rust compute shaders typically need only Shader and VulkanMemoryModel. Check the latter
-        # on its own so even a long list of other declarations usually takes just two more checks.
+        # Narrow arithmetic often needs Int8 or Int16. Trying to drop either inside a long batch
+        # forces repeated subdivision. These hints only choose boundaries. Still try each hinted
+        # deletion and validate it, even when a width appears only in a debug string.
+        separate = {"VulkanMemoryModel"}
+        for width in ("8", "16"):
+            if f"OpTypeInt {width} " in assembly:
+                separate.add(f"Int{width}")
         for _, batch in groupby(
-            reversed(capabilities), lambda m: m[1] == "VulkanMemoryModel"
+            reversed(capabilities), lambda m: m[1] if m[1] in separate else None
         ):
             trim(list(batch))
     return assembly

@@ -13,6 +13,7 @@ from .storage_image_qualifiers import (
     UnsupportedImageFormatError,
     unknown_storage_image_attribute,
 )
+from .wide_image_types import WIDE_IMAGE_TYPES, image_format_has_other_width
 
 TEXTURE_INTRINSIC_MIN_ARGUMENTS = {
     "texture": 2,
@@ -284,6 +285,8 @@ IMAGE_FORMAT_METADATA_NAMES = frozenset(
         "r32f",
         "r32i",
         "r32ui",
+        "r64i",
+        "r64ui",
         "rg8",
         "rg8_snorm",
         "rg8i",
@@ -322,6 +325,7 @@ STORAGE_IMAGE_BARE_ATTRIBUTE_NAMES = (
 
 STORAGE_IMAGE_TYPE_NAMES = frozenset(
     {
+        *(name.lower() for name in WIDE_IMAGE_TYPES),
         "image1d",
         "image1darray",
         "image2d",
@@ -1400,7 +1404,12 @@ def validate_stage_layout_metadata(stage):
 
 
 def validate_cross_stage_interfaces(shader):
-    """Validate explicit producer/consumer graphics-stage interfaces."""
+    """Validate explicit producer/consumer graphics-stage interfaces.
+
+    A library may have several entry points for a stage, such as a vertex shader that only writes depth beside the one
+    that a fragment shader follows. The host chooses which of them run together, so only each interface itself is
+    checked then.
+    """
     stages = _shader_stages_by_name(shader)
 
     graphics_chain = [
@@ -1413,19 +1422,22 @@ def validate_cross_stage_interfaces(shader):
     present_chain = [
         stage_name for stage_name in graphics_chain if stage_name in stages
     ]
-    for producer_name, consumer_name in zip(present_chain, present_chain[1:]):
-        _validate_stage_interface_pair(
-            shader,
-            producer_name,
-            stages[producer_name],
-            consumer_name,
-            stages[consumer_name],
-        )
-
+    pairs = list(zip(present_chain, present_chain[1:]))
     if "mesh" in stages and "fragment" in stages:
-        _validate_stage_interface_pair(
-            shader, "mesh", stages["mesh"], "fragment", stages["fragment"]
-        )
+        pairs.append(("mesh", "fragment"))
+    for producer_name, consumer_name in pairs:
+        producers, consumers = stages[producer_name], stages[consumer_name]
+        if len(producers) == 1 and len(consumers) == 1:
+            _validate_stage_interface_pair(
+                shader, producer_name, producers[0], consumer_name, consumers[0]
+            )
+            continue
+        for producer in producers:
+            outputs = _stage_interface_entries(shader, producer, producer_name, "out")
+            _stage_interface_entries_by_key(outputs, producer_name, "output")
+        for consumer in consumers:
+            inputs = _stage_interface_entries(shader, consumer, consumer_name, "in")
+            _stage_interface_entries_by_key(inputs, consumer_name, "input")
 
 
 def _validate_stage_interface_pair(
@@ -1803,11 +1815,12 @@ def _format_stage_interface_key_set(keys):
 
 
 def _shader_stages_by_name(shader):
+    """The entry points of each stage."""
     stages = {}
     for stage_key, stage in getattr(shader, "stages", {}).items():
         stage_name = _normalized_metadata_name(stage_key)
         if stage_name:
-            stages[stage_name] = stage
+            stages.setdefault(stage_name, []).append(stage)
     return stages
 
 
@@ -1989,6 +2002,10 @@ def validate_image_format_metadata(node, context):
 
     node_type = _node_declared_type(node)
     if _is_storage_image_type(node_type):
+        type_name = _type_base_name(node_type)
+        for image_format in format_metadata:
+            if image_format_has_other_width(type_name, image_format):
+                raise UnsupportedImageFormatError(image_format, context, type_name)
         return
 
     format_list = ", ".join(sorted(f"@{name}" for name in format_metadata))
@@ -2529,10 +2546,11 @@ def validate_tessellation_patch_parameter_metadata(stage):
 def validate_tessellation_patch_cross_stage_metadata(shader):
     """Validate tessellation patch sizes agree across control/evaluation stages."""
     stages = _shader_stages_by_name(shader)
-    control_stage = stages.get("tessellation_control")
-    evaluation_stage = stages.get("tessellation_evaluation")
-    if control_stage is None or evaluation_stage is None:
+    controls = stages.get("tessellation_control", ())
+    evaluations = stages.get("tessellation_evaluation", ())
+    if len(controls) != 1 or len(evaluations) != 1:
         return
+    control_stage, evaluation_stage = controls[0], evaluations[0]
 
     control_points = _tessellation_control_output_count(control_stage)
     if control_points is None:

@@ -20,6 +20,7 @@ from .glsl_buffer_block_arrays import (
 from .metal_call_result_types import MetalCallResultTypeMixin
 from .metal_hlsl_matrix import hlsl_emulated_matrix_shape
 from .metal_imageblocks import metal_imageblock_method_result_type
+from .metal_narrow_vectors import ARITHMETIC_COMPONENT_RANKS, NARROW_COMPONENTS
 from .pointer_device_memory import pointer_device_memory_type
 
 # The scalar types of Metal by the rank of their conversions. The types below ``int`` become ``int`` (MSL 2.1).
@@ -36,7 +37,9 @@ _SCALAR_RANKS = {
 
 def common_scalar_type(left, right):
     """The type of an operator on two different scalar types, or ``None`` if they are equal or one is no such type."""
-    if left == right or left not in _SCALAR_RANKS or right not in _SCALAR_RANKS:
+    if left not in _SCALAR_RANKS or right not in _SCALAR_RANKS:
+        return None
+    if left == right and (left == "bool" or _SCALAR_RANKS[left]):
         return None
     common = max(left, right, key=_SCALAR_RANKS.get)
     return common if _SCALAR_RANKS[common] else "int"
@@ -92,8 +95,8 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
                     left_component != right_component
                     and self.vector_value_width(left_mapped)
                     == self.vector_value_width(right_mapped)
-                    and left_component in self.METAL_ARITHMETIC_COMPONENT_RANKS
-                    and right_component in self.METAL_ARITHMETIC_COMPONENT_RANKS
+                    and left_component in ARITHMETIC_COMPONENT_RANKS
+                    and right_component in ARITHMETIC_COMPONENT_RANKS
                 ):
                     common = self.metal_binary_common_component(
                         operator, left_component, right_component
@@ -115,7 +118,7 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
                     self.metal_vector_scalar_common_component(
                         operator, component, scalar
                     )
-                    if component in self.METAL_ARITHMETIC_COMPONENT_RANKS
+                    if component in ARITHMETIC_COMPONENT_RANKS
                     else None
                 )
                 if common is not None and common != component:
@@ -126,12 +129,16 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
                 return right_type
             if left_type == "float" or right_type == "float":
                 return "float"
+            if left_type is None or right_type is None:
+                return left_type or right_type
             if operator not in {"<<", ">>"}:
                 common = common_scalar_type(
                     self.map_type(left_type), self.map_type(right_type)
                 )
                 if common is not None:
                     return common
+            elif self.map_type(left_type) in NARROW_COMPONENTS:
+                return "int"
             return left_type or right_type
         return UNHANDLED
 
@@ -170,9 +177,6 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
                 scalar, rows, _columns = emulated_matrix
                 return f"{scalar}{rows}"
             if self.is_vector_value_type(array_type):
-                native = self.metal_native_narrow_bitcast_storage_type(array_type)
-                if native is not None and native[-1:] in {"2", "3", "4"}:
-                    return native[:-1]
                 return self.vector_component_type(array_type)
             matrix_dimensions = self.metal_matrix_dimensions(
                 self.type_name_string(array_type) or ""
@@ -209,12 +213,7 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
             object_type = self.member_lookup_type_name(object_type)
             member = str(expr.member)
             if object_type and all(ch in "xyzwrgba" for ch in member):
-                native = self.metal_native_narrow_bitcast_storage_type(object_type)
-                component_type = (
-                    native[:-1]
-                    if native is not None and native[-1:] in {"2", "3", "4"}
-                    else self.vector_component_type(object_type)
-                )
+                component_type = self.vector_component_type(object_type)
                 if component_type and len(member) == 1:
                     return component_type
                 if component_type:

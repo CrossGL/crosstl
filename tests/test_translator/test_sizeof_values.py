@@ -12,6 +12,7 @@ import pytest
 import crosstl
 from crosstl.translator.semantics import SizeofUnsupportedError
 from crosstl.translator.semantics.sizeof_values import sizeof_type_bytes
+from tests.kernel_value_helpers import kernel_values
 
 GRAPHICS_TARGETS = ("metal", "directx", "opengl", "vulkan")
 SPECIALIZING_TARGETS = ("metal", "directx", "opengl")
@@ -134,12 +135,19 @@ def test_sizeof_of_a_type_parameter_folds_in_each_specialization(tmp_path, backe
     assert sorted(returns) == sorted([[2, 6], [4, 12], [1, 3], [16, 48]])
 
 
-@pytest.mark.parametrize("backend", ["vulkan", "wgsl", "slang", "rust", "mojo"])
-def test_sizeof_of_a_type_parameter_is_refused_without_folding_specializations(
-    tmp_path, backend
-):
-    with pytest.raises(SizeofUnsupportedError, match=r"type parameter"):
-        _translate(tmp_path, GENERIC, backend)
+@pytest.mark.parametrize(
+    "backend", ["vulkan", "directx", "opengl", "wgsl", "slang", "rust"]
+)
+def test_sizeof_of_a_type_parameter_has_the_value_for_each_argument(tmp_path, backend):
+    # half, float, int8 and vec4: 602 + 1204 + 301 + 4816.
+    values = kernel_values(tmp_path, GENERIC, backend, [("I", [0])], 1, suffix=".cgl")
+    assert values == [[6923]]
+
+
+def test_mojo_folds_sizeof_of_a_type_parameter(tmp_path):
+    code = _translate(tmp_path, GENERIC, "mojo")
+    assert "sizeof" not in code
+    assert len(_lines(code, "100")) == 4
 
 
 def test_crossgl_output_keeps_sizeof(tmp_path):
@@ -260,8 +268,10 @@ def test_metal_template_sizeof_keeps_msl_layout_through_crossgl(tmp_path):
             _values(line) for line in _lines(code, "100u") if "return" in line
         )
         assert returns == METAL_TEMPLATE_SIZES, backend
-    with pytest.raises(SizeofUnsupportedError, match=r"metal_sizeof\(T\)"):
-        _translate(tmp_path, crossgl, "vulkan")
+    # float3, half3 and bool: 1616 + 808 + 101.
+    buffers = [("I", [0])]
+    values = kernel_values(tmp_path, crossgl, "vulkan", buffers, 1, suffix=".cgl")
+    assert values == [[2525]]
 
 
 @pytest.mark.parametrize("backend", SPECIALIZING_TARGETS)
@@ -402,6 +412,25 @@ def test_sizeof_compares_and_wraps_as_size_t(tmp_path, suffix, target):
         source_options={"threadgroup_size": [1, 1, 1]},
     )[0]
     assert list(result) == [0, 0, 1, 0, 1, 1, 1, 0, 1, 42]
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("target", ["cuda", "metal", "opengl"])
+@pytest.mark.parametrize(
+    "operand, size",
+    [("n", 2), ("-n", 4), ("+n", 4), ("~n", 4), ("i[0] ? -n : n", 4), ("(short)-n", 2)],
+)
+def test_sizeof_of_a_unary_operator_is_that_of_the_promoted_operand(
+    tmp_path, suffix, target, operand, size
+):
+    source = f"""
+    extern "C" __global__ void sizes(int *out_, const int *i) {{
+        short n = i[1];
+        out_[0] = sizeof({operand});
+    }}
+    """
+    code = _translate(tmp_path, source, target, suffix)
+    assert re.search(rf"= {size}u?;", code)
 
 
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])

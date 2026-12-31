@@ -1,5 +1,7 @@
 """Mesh and task stages in WGSL, with wgpu's extension ``wgpu_mesh_shader``."""
 
+import re
+
 import pytest
 
 import crosstl
@@ -80,9 +82,26 @@ def _translate(tmp_path, source, suffix, stage="mesh"):
     return code
 
 
+def test_mesh_input_index_is_declared_once_when_only_the_thread_id_is_read(tmp_path):
+    source = HLSL.replace(
+        "uint gi : SV_GroupIndex", "uint3 mesh_index : SV_GroupThreadID"
+    ).replace(
+        "SetMeshOutputCounts(30, 10);",
+        "uint gi = mesh_index.x; SetMeshOutputCounts(30, 10);",
+    )
+    code = _translate(tmp_path, source, ".hlsl")
+    inputs = code.split("@mesh(", 1)[1].split("{", 1)[0]
+    assert inputs.count("@builtin(local_invocation_index)") == 1
+    assert "@builtin(local_invocation_id) mesh_index: vec3<u32>" in inputs
+    assert "@builtin(local_invocation_index) mesh_index:" not in inputs
+
+
 def test_task_mesh_and_pixel_shader(tmp_path):
     code = _translate(tmp_path, HLSL, ".hlsl")
     assert "enable wgpu_mesh_shader;" in code
+    inputs = code.split("@mesh(", 1)[1].split("{", 1)[0]
+    assert inputs.count("@builtin(local_invocation_index)") == 1
+    assert "@builtin(local_invocation_index) gi: u32" in inputs
     assert "enable subgroups;" not in code
     # The payload the source fills is the one the task stage hands over.
     assert "var<task_payload> gp: Payload;" in code
@@ -105,6 +124,7 @@ def test_pixel_inputs_take_the_locations_of_the_mesh_outputs(tmp_path):
 
 def test_glsl_lines(tmp_path):
     code = _translate(tmp_path, GLSL, ".mesh")
+    assert code.count("@builtin(local_invocation_index)") == 1
     assert "@builtin(line_indices)" in code
     assert "@builtin(cull_primitive)" in code
     assert "@per_primitive @location(2) pp: vec2<f32>" in code
@@ -118,17 +138,21 @@ def test_metal_object_and_mesh_functions(tmp_path):
     assert "].color = primitive_value.color;" in code
 
 
-@pytest.mark.parametrize(
-    "member, detail",
-    [
-        ("uint layer : SV_RenderTargetArrayIndex", "no built-in value"),
-        ("float2x2 m : M", "an array or a matrix"),
-    ],
-)
-def test_outputs_naga_lacks_are_refused(tmp_path, member, detail):
-    source = HLSL.replace("float3 c : COLOR1", f"float3 c : COLOR1; {member}")
-    with pytest.raises(WgslMeshStageUnsupportedError, match=detail):
+def _with_member(member):
+    return HLSL.replace("float3 c : COLOR1", f"float3 c : COLOR1; {member}")
+
+
+def test_outputs_naga_lacks_are_refused(tmp_path):
+    source = _with_member("uint layer : SV_RenderTargetArrayIndex")
+    with pytest.raises(WgslMeshStageUnsupportedError, match="no built-in value"):
         _translate(tmp_path, source, ".hlsl")
+
+
+@pytest.mark.parametrize("member", ["float2x2 m : M", "float2 m[2] : M"])
+def test_matrices_and_arrays_are_written_as_vectors(tmp_path, member):
+    code = _translate(tmp_path, _with_member(member), ".hlsl")
+    written = re.findall(r"@per_primitive @location\((\d+)\) m_[01]: vec2<f32>", code)
+    assert written == ["3", "4"]
 
 
 def test_a_structure_that_both_stages_take_is_marked_once(tmp_path):

@@ -39,7 +39,7 @@ silently reading other bytes.
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from .array_utils import fold_array_type_counts, split_outer_array_dimension
 from .glsl_block_layout import (
@@ -131,20 +131,16 @@ METAL_SCALAR_MEMBER_TYPES = {
     "int8": "char",
     "uint8": "uchar",
 }
-# The types that values of the stored types above have in expressions: Metal output computes with 32-bit integers.
-_COMPUTED = {"short": "int", "ushort": "uint", "char": "int", "uchar": "uint"}
-
-
-def _value_type(storage):
-    """The type that a scalar stored as ``storage`` has in expressions."""
-    return _COMPUTED[storage] if storage in _COMPUTED else storage
-
-
-def _computed(storage, width):
-    """The conversion that reads ``width`` components stored as ``storage``, or ``None`` when they stay as they are."""
-    if storage not in _COMPUTED:
-        return None
-    return _COMPUTED[storage] + ("" if width == 1 else str(width))
+# The references that a helper takes and returns.
+_REFERENCES = (
+    "constant",
+    "thread",
+    "const thread",
+    "threadgroup",
+    "const threadgroup",
+    "device",
+    "const device",
+)
 
 
 @dataclass
@@ -226,6 +222,24 @@ class MetalLayoutPlan:
         return lines
 
 
+def same_storage(first, second):
+    """Whether two :class:`MetalLayoutPlan` of one structure declare the same members at the same offsets."""
+    return [_placed_storage(member) for member in first.members] == [
+        _placed_storage(member) for member in second.members
+    ]
+
+
+def _placed_storage(member):
+    return (
+        member.name,
+        member.offset,
+        member.storage_type,
+        member.array_count,
+        member.inner_counts,
+        member.element_suffix,
+    )
+
+
 class MetalHlslBufferLayouts:
     """Plan Metal storage for the HLSL buffers of one program."""
 
@@ -243,6 +257,15 @@ class MetalHlslBufferLayouts:
         self.matrix_storages: Dict[str, str] = {}
         # ``(vector_words, row_major, scalar)`` of each matrix those structs hold, by struct name.
         self.matrix_word_layouts: Dict[str, Tuple[int, bool, str]] = {}
+        # ``(word, width, step)`` of each trimmed array: element ``i`` is ``width`` words from ``step * i``.
+        self.trimmed_arrays: Dict[str, Tuple[str, int, int]] = {}
+        # The matrix storage that the helper of each trimmed array of matrices refers to.
+        self.trimmed_matrices: Dict[str, str] = {}
+        # Definitions of the storage of structure and matrix arrays whose elements end before their last register does.
+        self.element_storages: Dict[str, str] = {}
+        # Structures whose last register another member shares, which Metal's alignment of 16 bytes would keep free.
+        self.shared_tails: Set[str] = set()
+        self.in_shared_tail = False
 
     def add_matrix_storage(
         self, name, scalar, columns, rows, words, row_major, vector_words=4
@@ -253,6 +276,16 @@ class MetalHlslBufferLayouts:
                 name, scalar, columns, rows, words, row_major, vector_words
             )
             self.matrix_word_layouts[name] = (vector_words, row_major, scalar)
+
+    def has_gaps(self, plan):
+        """Whether the declared members of ``plan`` are not the ones that a list of the structure's values gives."""
+        return bool(plan.padding) or any(
+            member.element_suffix
+            or member.element_load
+            or member.storage_type in self.matrix_storages
+            or (member.write_conversion or "").startswith("uint")
+            for member in plan.members
+        )
 
     def matrix_element_word(self, name, column, row):
         """``(index, write_conversion)`` of the word holding element ``[column][row]`` of matrix storage ``name``.
@@ -274,17 +307,14 @@ class MetalHlslBufferLayouts:
         return index, "uint" if scalar == "bool" else None
 
     def storage_definitions(self, plan):
-        """Definitions of the matrix storage that the members of ``plan`` use.
+        """Definitions of the storage that the matrices and arrays of ``plan`` use.
 
         Each definition has an include guard, so every struct that needs one
         may emit it.
         """
-        names = []
-        for member in plan.members:
-            if member.storage_type in self.matrix_storages:
-                if member.storage_type not in names:
-                    names.append(member.storage_type)
-        return "".join(self.matrix_storages[name] for name in names)
+        definitions = {**self.matrix_storages, **self.element_storages}
+        names = dict.fromkeys(member.storage_type for member in plan.members)
+        return "".join(definitions[name] for name in names if name in definitions)
 
     # Type descriptions -------------------------------------------------
     def layout_type(self, raw_type, stack=(), row_major=False):
@@ -347,6 +377,31 @@ class MetalHlslBufferLayouts:
         raise HlslLayoutError(f"type '{raw_type}' has no HLSL buffer layout")
 
     # Struct plans -------------------------------------------------------
+    def find_shared_tails(self, layout_type, root=True):
+        """Note the structures in the constant buffer ``layout_type`` whose last register the member after them shares.
+
+        A structure keeps one Metal declaration, so this comes before the first plan.
+        """
+        placements, _size = layout_struct_placements(
+            layout_type, HLSL_CBUFFER_LAYOUT, root
+        )
+        placements = sorted(placements, key=lambda placement: placement.offset)
+        for index, placement in enumerate(placements):
+            struct = _innermost(placement.layout_type)
+            if struct.kind != "struct":
+                continue
+            end = align_to(placement.offset + placement.size, 16)
+            if index + 1 < len(placements) and placements[index + 1].offset < end:
+                self._share_tail(struct)
+            self.find_shared_tails(struct, root=False)
+
+    def _share_tail(self, layout_type):
+        """Give ``layout_type`` and the structures in it no member that Metal aligns to 16 bytes."""
+        if layout_type.kind == "struct":
+            self.shared_tails.add(layout_type.struct_name)
+            for member in layout_type.members:
+                self._share_tail(_innermost(member[1]))
+
     def require_struct(self, layout_type, layout):
         """Plan the struct ``layout_type`` for ``layout`` (and nested structs)."""
         name = layout_type.struct_name
@@ -354,27 +409,7 @@ class MetalHlslBufferLayouts:
         if existing is not None and existing != layout:
             existing_plan = self.struct_plans[name]
             candidate = self.plan_members(name, layout_type, layout)
-            if [
-                (
-                    m.name,
-                    m.offset,
-                    m.storage_type,
-                    m.array_count,
-                    m.inner_counts,
-                    m.element_suffix,
-                )
-                for m in existing_plan.members
-            ] != [
-                (
-                    m.name,
-                    m.offset,
-                    m.storage_type,
-                    m.array_count,
-                    m.inner_counts,
-                    m.element_suffix,
-                )
-                for m in candidate.members
-            ]:
+            if not same_storage(existing_plan, candidate):
                 raise HlslLayoutError(
                     f"struct '{name}' is used in HLSL constant and structured "
                     "buffers with different layouts"
@@ -388,6 +423,16 @@ class MetalHlslBufferLayouts:
         return plan
 
     def plan_members(self, name, layout_type, layout, root=False):
+        outer = self.in_shared_tail
+        self.in_shared_tail = (
+            layout == HLSL_CBUFFER_LAYOUT and not root and name in self.shared_tails
+        )
+        try:
+            return self._plan_members(name, layout_type, layout, root)
+        finally:
+            self.in_shared_tail = outer
+
+    def _plan_members(self, name, layout_type, layout, root):
         placements, _source_size = layout_struct_placements(layout_type, layout, root)
         label = LAYOUT_LABELS[layout]
         # Metal lays a struct out in member order; members placed by packoffset
@@ -492,16 +537,15 @@ class MetalHlslBufferLayouts:
         if kind == "scalar":
             _, size = METAL_SCALAR_STORAGE[layout_type.scalar]
             storage = METAL_SCALAR_MEMBER_TYPES[layout_type.scalar]
-            read = "bool" if layout_type.scalar == "bool" else _COMPUTED.get(storage)
-            write = storage if storage in _COMPUTED else None
-            return storage, size, size, read, write, None
+            read = "bool" if layout_type.scalar == "bool" else None
+            return storage, size, size, read, None, None
         if kind == "vector":
             storage, size = METAL_SCALAR_STORAGE[layout_type.scalar]
             width = layout_type.components
             # A packed vector converts to its natural type when read: matrix
             # products and the vector built-ins take no packed operands.
-            read = f"{_value_type(storage)}{width}"
-            write = f"{storage}{width}" if storage in _COMPUTED else None
+            read = f"{storage}{width}"
+            write = None
             if layout_type.scalar == "bool":
                 read = f"bool{width}"
                 write = f"uint{width}"
@@ -535,18 +579,19 @@ class MetalHlslBufferLayouts:
         if layout in REGISTER_LAYOUTS and element.kind in ("scalar", "vector"):
             storage, size = METAL_SCALAR_STORAGE[element.scalar]
             width = element.components if element.kind == "vector" else 1
-            if size == 8:
-                if layout != STD140_LAYOUT or element.scalar == "double":
-                    raise HlslLayoutError(
-                        f"64-bit scalar arrays in {label} buffers are not supported"
-                    )
-                return self.std140_wide_array_storage(placement, storage, width)
-            if (
-                layout == HLSL_CBUFFER_LAYOUT
-                and following is not None
-                and following < placement.offset + 16 * count
+            if size == 8 and element.scalar == "double":
+                raise HlslLayoutError(
+                    f"arrays of doubles in {label} buffers are not supported"
+                )
+            stride = 32 if size * width > 16 else 16
+            # Metal aligns ``long4`` to 32 bytes, and HLSL each element to a register of 16.
+            if layout == HLSL_CBUFFER_LAYOUT and (
+                size * width > 16
+                or self.shares_last_register(placement, stride * count, following)
             ):
                 return self.trimmed_array_storage(placement, element.scalar, width)
+            if size == 8:
+                return self.wide_array_storage(placement, storage, width)
             if size < 4:
                 # A 16-byte slot holds eight or sixteen narrow components, and Metal's vectors have four at most.
                 return MetalLayoutMember(
@@ -556,12 +601,12 @@ class MetalHlslBufferLayouts:
                     array_count=count,
                     size=16 * count,
                     alignment=4 * size,
-                    read_conversion=_computed(storage, width),
                     element_suffix=f"[0]{METAL_ELEMENT_SUFFIXES[width]}",
                 )
-            read = None
+            read = write = None
             if element.scalar == "bool":
                 read = "bool" if width == 1 else f"bool{width}"
+                write = "uint" if width == 1 else f"uint{width}"
             return MetalLayoutMember(
                 name=placement.name,
                 offset=placement.offset,
@@ -570,9 +615,15 @@ class MetalHlslBufferLayouts:
                 size=16 * count,
                 alignment=16,
                 read_conversion=read,
+                write_conversion=write,
                 element_suffix=METAL_ELEMENT_SUFFIXES[width],
             )
         if layout in REGISTER_LAYOUTS and element.kind == "matrix":
+            stride = 16 * element.registers
+            if layout == HLSL_CBUFFER_LAYOUT and self.shares_last_register(
+                placement, stride * count, following
+            ):
+                return self.trimmed_matrix_array_storage(placement, element, stride)
             storage = self.matrix_storage(element, padded=True, layout=layout)
         elif layout in (STD430_LAYOUT, SCALAR_BLOCK_LAYOUT) and element.kind in (
             "scalar",
@@ -584,6 +635,14 @@ class MetalHlslBufferLayouts:
         storage_type, size, alignment, read, write, nested = storage
         if layout in REGISTER_LAYOUTS or layout in GLSL_BLOCK_LAYOUTS:
             stride = layout_array_stride(layout_type, layout)
+            if (
+                size < stride
+                and layout == HLSL_CBUFFER_LAYOUT
+                and element.kind == "struct"
+            ):
+                return self.struct_array_storage(
+                    placement, nested, size, alignment, stride, following
+                )
             if size != stride:
                 raise HlslLayoutError(
                     f"array '{placement.name}' has a {stride}-byte {label} element "
@@ -601,13 +660,19 @@ class MetalHlslBufferLayouts:
             nested_struct=nested,
         )
 
+    def shares_last_register(self, placement, size, following):
+        """Whether another member may start before the ``size`` bytes of a constant-buffer array end."""
+        return self.in_shared_tail or (
+            following is not None and following < placement.offset + size
+        )
+
     @staticmethod
-    def std140_wide_array_storage(placement, storage, width):
-        """Storage of a std140 array of 64-bit integer scalars or vectors.
+    def wide_array_storage(placement, storage, width):
+        """Storage of a std140 or constant-buffer array of 64-bit integer scalars or vectors.
 
         std140 rounds the stride of every array up to a ``vec4``'s 16 bytes, so a 64-bit scalar or two-component
         element takes 16 bytes and a three- or four-component one 32, aligned alike (GLSL 4.60 section 7.6.2.2,
-        rules 1 to 4). ``long2`` and ``long4`` have exactly those sizes and alignments in Metal (MSL 3.2 table 2.4),
+        rules 1 to 4). HLSL's registers give the same. ``long2`` and ``long4`` have exactly those sizes and alignments in Metal (MSL 3.2 table 2.4),
         and a read selects the element's components.
         """
         lanes = 2 if width <= 2 else 4
@@ -674,11 +739,13 @@ class MetalHlslBufferLayouts:
         logical = word if scalar in METAL_NARROW_SCALARS.values() else scalar
         logical += "" if width == 1 else str(width)
         name = f"crosstl_hlsl_cbuffer_{logical}_array{count}"
-        words = 16 // size * (count - 1) + width
+        step = (32 if size * width > 16 else 16) // size
+        words = step * (count - 1) + width
         if name not in self.matrix_storages:
             self.matrix_storages[name] = metal_trimmed_array_storage_definition(
-                name, scalar, width, words
+                name, scalar, width, words, step
             )
+            self.trimmed_arrays[name] = (word, width, step)
         return MetalLayoutMember(
             name=placement.name,
             offset=placement.offset,
@@ -686,6 +753,80 @@ class MetalHlslBufferLayouts:
             size=size * words,
             alignment=size,
             element_load=f"{name}_element",
+        )
+
+    def trimmed_matrix_array_storage(self, placement, element, stride):
+        """Register words of a constant-buffer array of matrices whose last register the next member shares."""
+        count = placement.layout_type.count
+        matrix, size, alignment, read, write, _nested = self.matrix_storage(
+            element, padded=False
+        )
+        name = f"{matrix}_array{count}"
+        size += stride * (count - 1)
+        self.trimmed_matrices[name] = matrix
+        self.element_storages[name] = self.matrix_storages[matrix] + metal_guarded(
+            name,
+            f"struct {name} {{\n    {METAL_SCALAR_STORAGE[element.scalar][0]} v[{size // 4}];\n}};\n"
+            + _reference_helpers(
+                name,
+                matrix,
+                f"reinterpret_cast<SPACE {matrix}&>(a.v[{stride // 4} * index])",
+            ),
+        )
+        return MetalLayoutMember(
+            name=placement.name,
+            offset=placement.offset,
+            storage_type=name,
+            size=size,
+            alignment=alignment,
+            read_conversion=read,
+            write_conversion=write,
+            element_load=f"{name}_at",
+        )
+
+    def struct_array_storage(
+        self, placement, struct, size, alignment, stride, following
+    ):
+        """Storage of a constant-buffer array of ``struct``, which takes ``size`` bytes of a ``stride``-byte element.
+
+        HLSL doesn't pad the last element, so the member after the array may start in its last register. Such an array
+        ends with the bare structure, and a helper refers to its elements.
+        """
+        count = placement.layout_type.count
+        element = f"crosstl_hlsl_cbuffer_{struct}_element"
+        definition = metal_guarded(
+            element,
+            f"struct {element} {{\n    {struct} value;\n    char padding[{stride - size}];\n}};\n",
+        )
+        if not self.shares_last_register(placement, stride * count, following):
+            self.element_storages[element] = definition
+            return MetalLayoutMember(
+                name=placement.name,
+                offset=placement.offset,
+                storage_type=element,
+                array_count=count,
+                size=stride * count,
+                alignment=alignment,
+                element_suffix=".value",
+                nested_struct=struct,
+            )
+        name = f"crosstl_hlsl_cbuffer_{struct}_array{count}"
+        first = f"    {element} first[{count - 1}];\n" if count > 1 else ""
+        self.element_storages[name] = definition + metal_guarded(
+            name,
+            f"struct {name} {{\n{first}    {struct} last;\n}};\n"
+            + _reference_helpers(
+                name, struct, f"reinterpret_cast<SPACE {element}*>(&a)[index].value"
+            ),
+        )
+        return MetalLayoutMember(
+            name=placement.name,
+            offset=placement.offset,
+            storage_type=name,
+            size=stride * (count - 1) + size,
+            alignment=alignment,
+            element_load=f"{name}_at",
+            nested_struct=struct,
         )
 
     def matrix_storage(self, layout_type, padded, layout=HLSL_CBUFFER_LAYOUT):
@@ -701,7 +842,7 @@ class MetalHlslBufferLayouts:
         )
         if scalar == "double":
             raise HlslLayoutError("Metal has no double-precision matrices")
-        if scalar == "float" and components == 4:
+        if scalar == "float" and components == 4 and not self.in_shared_tail:
             # Each register holds a whole float4: a column, or a row of the transpose.
             native = f"float{registers}x4"
             conversion = "transpose" if row_major else None
@@ -735,10 +876,8 @@ class MetalHlslBufferLayouts:
         if element.kind == "vector" and element.components == 3:
             scalar, size = METAL_SCALAR_STORAGE[element.scalar]
             if 4 * size == stride and size <= 4:
-                read = "bool3" if element.scalar == "bool" else _computed(scalar, 3)
+                read = "bool3" if element.scalar == "bool" else None
                 write = "uint3" if element.scalar == "bool" else None
-                if size < 4 and read is not None:
-                    write = f"{scalar}3"
                 return f"{scalar}3", stride, stride, read, write, None
         raise HlslLayoutError(
             f"{LAYOUT_LABELS[layout]} arrays of {element.scalar} values with a "
@@ -811,7 +950,13 @@ class MetalHlslBufferLayouts:
         where ``offset`` is the byte offset of a ``packoffset`` or ``offset``
         qualifier and ``alignment`` that of an ``align`` qualifier, or ``None``.
         """
-        layout_type = struct_type(
+        return self.plan_members(
+            name, self.block_layout_type(name, members), layout, root=True
+        )
+
+    def block_layout_type(self, name, members):
+        """The layout type of a constant buffer whose members are given as :meth:`plan_cbuffer` takes them."""
+        return struct_type(
             name,
             [
                 (member[0], self.layout_type(member[1], (name,), member[2]))
@@ -820,7 +965,6 @@ class MetalHlslBufferLayouts:
             [member[3] for member in members],
             [member[4] if len(member) > 4 else None for member in members],
         )
-        return self.plan_members(name, layout_type, layout, root=True)
 
     def plan_structured_element(self, raw_type, layout=HLSL_STRUCTURED_LAYOUT):
         """Storage of one element of a buffer laid out by HLSL structured-buffer or std430 rules.
@@ -840,6 +984,13 @@ class MetalHlslBufferLayouts:
             if read == storage_type:
                 read = None
         return storage_type, read, write
+
+
+def _innermost(layout_type):
+    """The element type of a possibly nested array type."""
+    while layout_type.kind == "array":
+        layout_type = layout_type.element
+    return layout_type
 
 
 def metal_matrix_storage_definition(
@@ -893,12 +1044,29 @@ def metal_matrix_storage_definition(
     )
 
 
-def metal_trimmed_array_storage_definition(name, scalar, width, words):
-    """A register-word struct for a constant-buffer array of ``width``-component values and its element helper."""
-    word, size = METAL_SCALAR_STORAGE[scalar]
-    logical = scalar if scalar == "bool" else _value_type(word)
+def _reference_helpers(name, element, place):
+    """Functions that refer to element ``index`` of the array ``a`` held as structure ``name``: ``place``, where
+    ``SPACE`` stands for the address space of ``a``."""
+    return "".join(
+        f"inline {space} {element}& {name}_at({space} {name}& a, int index) {{\n"
+        f"    return {place.replace('SPACE', space)};\n"
+        "}\n"
+        for space in _REFERENCES
+    )
+
+
+def metal_guarded(name, text):
+    """The definition ``text`` of ``name``, which several structures may ask for."""
+    guard = name.upper()
+    return f"#ifndef {guard}\n#define {guard}\n{text}#endif\n"
+
+
+def metal_trimmed_array_storage_definition(name, scalar, width, words, step):
+    """A register-word struct for a constant-buffer array of ``width``-component values ``step`` words apart and its
+    element helper."""
+    word = METAL_SCALAR_STORAGE[scalar][0]
+    logical = scalar if scalar == "bool" else word
     logical += "" if width == 1 else str(width)
-    step = 16 // size
     values = ", ".join(
         (
             f"a.v[{step} * index]"

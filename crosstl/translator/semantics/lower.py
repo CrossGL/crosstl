@@ -23,6 +23,7 @@ from .helpers import HelperSet
 from .hub_types import call_name
 from .libm_binary64 import BINARY64_TARGETS
 from .libm_binary64 import FUNCTIONS as BINARY64_FUNCTIONS
+from .libm_binary64 import SOFTWARE_TARGETS
 from .libm_binary64 import TARGET_FUNCTIONS as BINARY64_TARGET_FUNCTIONS
 from .nan_conversions import ORIGIN, lower_conversion
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
@@ -77,7 +78,7 @@ class Lowerer:
         self.needs_binary64_math = target in BINARY64_TARGETS
         self.binary64_helpers = (
             BINARY64_FUNCTIONS
-            if self.needs_binary64_math
+            if self.needs_binary64_math or target in SOFTWARE_TARGETS
             else BINARY64_TARGET_FUNCTIONS.get(target, ())
         )
         self.helpers = HelperSet(program, target, RuleInexpressibleError)

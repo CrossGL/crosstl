@@ -1078,10 +1078,13 @@ EXTERNAL_FIXTURES = [
         "roundtrip": True,
         "contains": [
             "const int bytes_per_pack = 4;",
-            "int16 get_bytes_per_pack_32()",
-            "return 32 / 8;",
         ],
-        "not_contains": ["get_bytes_per_pack<32>", "get_bytes_per_pack_u3c32_u3e"],
+        # The call is computed, so nothing needs a function for 32.
+        "not_contains": [
+            "get_bytes_per_pack<32>",
+            "get_bytes_per_pack_32",
+            "get_bytes_per_pack_u3c32_u3e",
+        ],
         "source": (
             """
             // Reduced from MLX fp_qmv_fast_impl:
@@ -2239,12 +2242,14 @@ EXTERNAL_FIXTURES = [
         "source_path": "MetalRipple/RippleEffect/Ripple.metal",
         "roundtrip": True,
         "contains": [
-            "sampler2D layer",
-            "f16vec4 color = texture(layer, newPosition);",
+            "SwiftUI_Layer layer",
+            # A layer turns a position in its view into one in its texture.
+            "vec2 uv = clamp(fma(vec2(p.x), self.info[0], fma(vec2(p.y), self.info[1], self.info[2])), self.info[3], self.info[4]);",
+            "f16vec4 color = SwiftUI_Layer__sample(layer, newPosition);",
         ],
         "not_contains": [
             "SwiftUI::Layer",
-            "texture(layer, newPosition, )",
+            "#include <SwiftUI",
         ],
         "source": (
             """

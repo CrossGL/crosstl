@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from ..DirectX.ray_values import RAY_VALUES, ray_query_value_type
 from .slang_atomic_type_import import ATOMIC_METHODS, atomic_element
 from .slang_descriptor_handles import TYPED_HANDLE_CALLS, handle_element
 from .slang_packs import concrete_type
@@ -17,6 +18,7 @@ from .slang_type_names import (
     literal_type,
     matrix_parts,
     split_generic,
+    substitute,
     vector_parts,
 )
 from .SlangAst import (
@@ -52,7 +54,7 @@ SAME_TYPE_FUNCTIONS = frozenset(
     "abs acos asin atan atan2 ceil clamp cos cosh cross exp exp2 floor fmod frac lerp log log2 log10 mad max min "
     "normalize pow radians rcp degrees reflect refract round rsqrt saturate sin sinh smoothstep sqrt step tan tanh trunc "
     "ddx ddx_coarse ddx_fine ddy ddy_coarse ddy_fine fwidth fwidth_coarse fwidth_fine faceforward fma ldexp "
-    "NonUniformResourceIndex sign reversebits WaveReadLaneFirst WaveReadLaneAt WaveActiveSum "
+    "NonUniformResourceIndex reversebits WaveReadLaneFirst WaveReadLaneAt WaveActiveSum "
     "WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor WavePrefixSum "
     "WavePrefixProduct QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal QuadReadLaneAt".split()
 )
@@ -69,6 +71,7 @@ OTHER_SCALAR_FUNCTIONS = {
     "isnan": "bool",
     "isinf": "bool",
     "isfinite": "bool",
+    "sign": "int",
     "asfloat16": "float16_t",
     "asint16": "int16_t",
     "asuint16": "uint16_t",
@@ -281,6 +284,8 @@ class ExpressionTypes:
             return struct.name
         if _CONSTRUCTIBLE.fullmatch(name):
             return name
+        if base_name in ("vector", "matrix") and explicit_args:
+            return substitute(self.resolved(name), {})
         variable = self.lookup(name)
         if str(variable).startswith("lambda:"):
             function = self.functions[variable.partition(":")[2]][0]
@@ -307,6 +312,8 @@ class ExpressionTypes:
             return self.type_of(node.args[0])
         if base in _FIXED:
             return _FIXED[base]
+        if base in RAY_VALUES and not node.args:
+            return RAY_VALUES[base]
         if base in OTHER_SCALAR_FUNCTIONS and len(node.args) == 1:
             return self._other_scalar_type(base, node.args[0])
         if base == "select" and len(node.args) == 3:
@@ -384,6 +391,8 @@ class ExpressionTypes:
         if struct is not None:
             return self._called_type(struct, str(node.method), node.args)
         base, arguments = split_generic(kind)
+        if base == "RayQuery":
+            return ray_query_value_type(node.method)
         if arguments and _BUFFER.fullmatch(base) and node.method == "Load":
             return self.resolved(arguments[0])
         if "ByteAddressBuffer" in str(kind):

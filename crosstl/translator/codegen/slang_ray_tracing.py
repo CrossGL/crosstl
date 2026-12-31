@@ -28,6 +28,47 @@ _RAY_INTRINSICS = frozenset(
     }
 )
 
+# The methods of Slang's RayQuery and what they return.
+_RAY_QUERY_METHODS = {
+    "Proceed": "bool",
+    "Abort": "void",
+    "TraceRayInline": "void",
+    "CommitNonOpaqueTriangleHit": "void",
+    "CommitProceduralPrimitiveHit": "void",
+    "CandidateType": "uint",
+    "CommittedStatus": "uint",
+    "CandidatePrimitiveIndex": "uint",
+    "CommittedPrimitiveIndex": "uint",
+    "CandidateInstanceID": "uint",
+    "CommittedInstanceID": "uint",
+    "CandidateInstanceIndex": "uint",
+    "CommittedInstanceIndex": "uint",
+    "CandidateGeometryIndex": "uint",
+    "CommittedGeometryIndex": "uint",
+    "CandidateObjectRayOrigin": "float3",
+    "CandidateObjectRayDirection": "float3",
+    "CommittedObjectRayOrigin": "float3",
+    "CommittedObjectRayDirection": "float3",
+    "CandidateTriangleRayT": "float",
+    "CommittedRayT": "float",
+    "CandidateObjectRayTMin": "float",
+    "CandidateTriangleBarycentrics": "float2",
+    "CommittedTriangleBarycentrics": "float2",
+    "CandidateTriangleFrontFace": "bool",
+    "CommittedTriangleFrontFace": "bool",
+    "CandidateObjectToWorld3x4": "float3x4",
+    "CandidateWorldToObject3x4": "float3x4",
+    "CommittedObjectToWorld3x4": "float3x4",
+    "CommittedWorldToObject3x4": "float3x4",
+    "CandidateProceduralPrimitiveNonOpaque": "bool",
+    "CandidateInstanceContributionToHitGroupIndex": "uint",
+    "CommittedInstanceContributionToHitGroupIndex": "uint",
+    "WorldRayOrigin": "float3",
+    "WorldRayDirection": "float3",
+    "RayTMin": "float",
+    "RayFlags": "uint",
+}
+
 
 class SlangRayTracingMixin:
     """Ray-tracing members of ``SlangCodeGen``."""
@@ -742,7 +783,7 @@ class SlangRayTracingMixin:
                     visited_helpers | {helper_name},
                 )
         finally:
-            self.variable_types = saved_variable_types
+            self.variable_types = self.local_variable_types = saved_variable_types
             self.buffer_resource_types = saved_buffer_resource_types
             self.buffer_resource_accesses = saved_buffer_resource_accesses
 
@@ -812,72 +853,10 @@ class SlangRayTracingMixin:
         )
 
     def slang_ray_query_method_return_type(self, operation):
-        return {
-            "Proceed": "bool",
-            "Abort": "void",
-            "TraceRayInline": "void",
-            "CommitNonOpaqueTriangleHit": "void",
-            "CommitProceduralPrimitiveHit": "void",
-            "CandidateType": "uint",
-            "CommittedStatus": "uint",
-            "CandidatePrimitiveIndex": "uint",
-            "CommittedPrimitiveIndex": "uint",
-            "CandidateInstanceID": "uint",
-            "CommittedInstanceID": "uint",
-            "CandidateInstanceIndex": "uint",
-            "CommittedInstanceIndex": "uint",
-            "CandidateGeometryIndex": "uint",
-            "CommittedGeometryIndex": "uint",
-            "CandidateObjectRayOrigin": "float3",
-            "CandidateObjectRayDirection": "float3",
-            "CommittedObjectRayOrigin": "float3",
-            "CommittedObjectRayDirection": "float3",
-            "CandidateTriangleRayT": "float",
-            "CommittedRayT": "float",
-            "CandidateObjectRayTMin": "float",
-            "CandidateTriangleBarycentrics": "float2",
-            "CommittedTriangleBarycentrics": "float2",
-            "CandidateTriangleFrontFace": "bool",
-            "CommittedTriangleFrontFace": "bool",
-            "CandidateObjectToWorld3x4": "float3x4",
-            "CandidateWorldToObject3x4": "float3x4",
-            "CommittedObjectToWorld3x4": "float3x4",
-            "CommittedWorldToObject3x4": "float3x4",
-        }.get(operation)
+        return _RAY_QUERY_METHODS.get(operation)
 
     def slang_ray_query_method_names(self):
-        return {
-            "Proceed",
-            "Abort",
-            "TraceRayInline",
-            "CommitNonOpaqueTriangleHit",
-            "CommitProceduralPrimitiveHit",
-            "CandidateType",
-            "CommittedStatus",
-            "CandidatePrimitiveIndex",
-            "CommittedPrimitiveIndex",
-            "CandidateInstanceID",
-            "CommittedInstanceID",
-            "CandidateInstanceIndex",
-            "CommittedInstanceIndex",
-            "CandidateGeometryIndex",
-            "CommittedGeometryIndex",
-            "CandidateObjectRayOrigin",
-            "CandidateObjectRayDirection",
-            "CommittedObjectRayOrigin",
-            "CommittedObjectRayDirection",
-            "CandidateTriangleRayT",
-            "CommittedRayT",
-            "CandidateObjectRayTMin",
-            "CandidateTriangleBarycentrics",
-            "CommittedTriangleBarycentrics",
-            "CandidateTriangleFrontFace",
-            "CommittedTriangleFrontFace",
-            "CandidateObjectToWorld3x4",
-            "CandidateWorldToObject3x4",
-            "CommittedObjectToWorld3x4",
-            "CommittedWorldToObject3x4",
-        }
+        return _RAY_QUERY_METHODS.keys()
 
     def generate_slang_ray_query_expression(self, operation, query_expr, args):
         result_type = self.slang_ray_query_method_return_type(operation)
@@ -1096,7 +1075,7 @@ class SlangRayTracingMixin:
                     operation, query_expr, args, shader_type
                 )
         finally:
-            self.variable_types = saved_variable_types
+            self.variable_types = self.local_variable_types = saved_variable_types
             self.buffer_resource_types = saved_buffer_resource_types
             self.buffer_resource_accesses = saved_buffer_resource_accesses
 

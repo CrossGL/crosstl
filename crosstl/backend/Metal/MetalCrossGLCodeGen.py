@@ -2,6 +2,7 @@
 
 import re
 
+from ...translator.entry_names import stage_entry_attribute
 from ...translator.precise_power import binary32_power_support
 from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBUTE
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
@@ -141,6 +142,8 @@ from .texture_atomics import mark_atomic_textures
 from .texture_levels import reads_texture_levels
 from .type_named_functions import rename_type_named_functions
 from .unreachable_recursion import drop_unused_recursive_functions
+from .value_receiver_forms import add_value_receiver_forms
+from .vertex_values import read_vertex_values
 
 __all__ = [
     "MetalAtomicCompareExchangeLoweringError",
@@ -514,8 +517,10 @@ class MetalToCrossGLConverter(
         """
         resolve_namespace_scope_variables(ast)
         rename_type_named_functions(ast)
+        read_vertex_values(ast)
         bind_function_arguments(ast)
         drop_unused_recursive_functions(ast)
+        add_value_receiver_forms(ast)
         pass_context_resources(ast)
         read_depth_views(ast)
         refer_to_array_objects(ast)
@@ -650,7 +655,11 @@ class MetalToCrossGLConverter(
         code = ""
         if stage_entry:
             code += "    " * indent
-            code += "@ stage_entry\n"
+            written = self.sanitize_identifier(
+                output_name or self.function_output_name(func)
+            )
+            source = output_name or self.function_host_name(func) or func.name
+            code += f"@ {stage_entry_attribute(source, written)}\n"
         code += self.metal_post_tessellation_function_annotation(func, indent)
         linkage_annotations = []
         if not getattr(func, "qualifier", None):

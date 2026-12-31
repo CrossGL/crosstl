@@ -97,3 +97,21 @@ def test_a_vertex_shader_chooses_the_layer_and_the_viewport(
 def test_metal_has_no_shading_rate_for_a_primitive(tmp_path):
     with pytest.raises(Exception, match="gl_PrimitiveShadingRateEXT"):
         _translate(tmp_path, "s.vert", WRITTEN.replace("RATE", RATE), "metal")
+
+
+def test_a_uint_assignment_still_reads_the_warp_input(tmp_path):
+    source = """shader Probe {
+        compute {
+            buffer uint values[];
+            @workgroup_size(1, 1, 1)
+            void main() {
+                uint slot;
+                slot = gl_WarpIDNV;
+                values[0] = slot;
+            }
+        }
+    }"""
+    code = _translate(tmp_path, "probe.cgl", source, "slang")
+    assert code.count("OpLoad builtin(WarpIDNV:uint)") == 1
+    assert "slot = cgl_WarpIDNV();" in code
+    _accepted(code, "slang", "compute", "slangc")

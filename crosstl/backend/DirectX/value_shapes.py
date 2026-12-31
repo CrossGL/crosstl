@@ -27,6 +27,10 @@ from ..common_ast import (
 from .struct_templates import templated_struct_type
 from .subpass_inputs import subpass_input_crossgl_type
 
+_WORD_MATRIX = re.compile(
+    r"(?:min16u?int|min12int|u?int16_t|u?int64_t)[2-4]x[2-4]|"
+    r"matrix\s*<\s*(?:min16u?int|min12int|u?int16_t|u?int64_t)\s*,.*>"
+)
 _FOUR_COMPONENT_INTRINSICS = frozenset({"dst", "lit", "WaveActiveBallot", "WaveMatch"})
 
 
@@ -551,13 +555,14 @@ class HLSLValueShapeMixin:
             accesses = [f"{obj}[{col}][{row}]" for row, col in elements]
         if len(accesses) == 1:
             return accesses[0]
+        # Operators and functions such as ``transpose`` have no raw type, but they keep the elements' type.
+        shape = self.matrix_expression_shape(expr.object)
         matrix_type = self.canonical_composite_type(
             str(self.expression_value_raw_type(expr.object) or "")
         )
         scalar = re.match(r"[a-z_0-9]*?(?=\d+x\d+$)", matrix_type)
-        vector_type = self.map_type(
-            f"{scalar.group(0) if scalar else 'float'}{len(accesses)}"
-        )
+        scalar = shape[0] if shape else scalar.group(0) if scalar else "float"
+        vector_type = self.map_type(f"{scalar}{len(accesses)}")
         return f"{vector_type}({', '.join(accesses)})"
 
     def generate_vector_matrix_swizzle(self, expr, elements, is_main=False):
@@ -699,6 +704,11 @@ class HLSLValueShapeMixin:
         matrix_alias_type = self.map_hlsl_matrix_alias_type(type_name)
         if matrix_alias_type:
             return matrix_alias_type
+        if _WORD_MATRIX.fullmatch(type_name):
+            return self.refuse_import(
+                f"DirectX type {type_name}: CrossGL's integer matrices hold 32-bit numbers only",
+                placeholder="int2x2",
+            )
         if "<" in type_name and type_name.endswith(">"):
             base, generic_args = type_name.split("<", 1)
             base = base.strip()

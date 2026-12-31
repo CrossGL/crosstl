@@ -394,6 +394,47 @@ def test_direct_readbacks_need_the_original_device_and_directions(
 
 
 @pytest.mark.parametrize(
+    "language,group,device,module",
+    [
+        ("hlsl", "intrinsics", "d3d12-warp", "signed DXIL from dxc"),
+        ("hlsl", "intrinsics", "vulkan-lavapipe", "SPIR-V from dxc"),
+        ("slang", "hlsl", "vulkan-lavapipe", "SPIR-V from slangc"),
+    ],
+)
+@pytest.mark.parametrize("role", ["its native probe", "the translation"])
+def test_unverified_memory_fence_needs_an_attempted_row_and_the_original_profile(
+    language, group, device, module, role
+):
+    def row(feature):
+        return _row(feature, language=language)
+
+    name = "DeviceMemoryBarrier"
+    reason = f"on {device}, {role} lacks verified {name} ordering before the store in {module}"
+    passed = _supported(name, group=group)
+    missing = passed | {"unrun": [reason]}
+    scan = _rows(row(missing))
+    (finding,) = scan.findings
+    assert finding.key == f"probe/{language}/runtime/{device}"
+    assert reason in finding.body and f"--execute --runtimes {device}" in finding.body
+    for damaged in ({"executes": False}, {"executed": True}, {"executed": -1}):
+        assert not _rows(row(missing) | damaged).findings
+    for changed in (
+        {"group": "other"},
+        {"category": "resource"},
+        {"name": "other"},
+        {"runtime": device},
+        {"unrun": [reason.replace(module, "unidentified")]},
+        {"unrun": [reason.replace(device, "other")]},
+    ):
+        assert not _rows(row(missing | changed)).findings
+    issue = _issue(finding)
+    for feature in (missing, passed, passed | {"runtime": "other"}):
+        assert _plan(_rows(row(feature)), issue) == []
+    (action,) = _plan(_rows(row(passed | {"runtime": device})), issue)
+    assert action.kind == "close"
+
+
+@pytest.mark.parametrize(
     "language,device,message",
     [
         ("opencl", "opencl-pocl", "no PoCL CPU device with a compiler"),
@@ -605,6 +646,13 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "get_image_num_samples",
             "native image query differs from the host descriptor\n"
             "Native word 255 is 0x00000004, expected 0x00000005.",
+        ),
+        (
+            "write_imageui",
+            "image-read-and-write",
+            "write_imageh",
+            "native OpenCL image results differ from the expected texels\n"
+            "Native word 88 is 0x80000011, expected 0x80000010. Image texel (9, 1), channel R.",
         ),
     ],
 )
@@ -1215,6 +1263,57 @@ def test_gles_counter_report_requires_a_confirmed_mismatch(reason):
 TRANSLATED = INVALID.replace("its native probe", "the translation")
 
 
+def test_matrix_keeps_a_failed_check_beside_an_independent_wrong_result():
+    mixed = "vulkan-lavapipe-to-webgpu-vulkan"
+    name = "specialization-array-size"
+    source = _supported(name, category="compute", runtime=mixed)
+    wrong = {
+        **source,
+        "outcome": "wrong",
+        "detail": (
+            f"on {mixed}, the translation computes different results from the native probe\n64 output words differ."
+        ),
+        "unrun": [TRANSLATED],
+    }
+
+    def scan(feature, **fields):
+        return _matrix(_runtime_cell("wgsl", feature, source="glsl") | fields)
+
+    (same_check,) = scan(dict(source, unrun=[TRANSLATED])).findings
+    dual = scan(wrong)
+    assert dual.findings == [same_check]
+    assert same_check.key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert items_of(same_check.body) == {
+        f"runtime/vulkan-lavapipe/glsl/wgsl/compute/{name}"
+    }
+    assert "--runtimes vulkan-lavapipe " in same_check.body
+    assert f"runtime/{mixed}/glsl/wgsl/compute/{name}" in dual.observed
+    issue = _issue(same_check)
+    assert _plan(dual, issue) == []
+    assert _plan(scan(source), issue) == []
+    (close,) = _plan(scan(dict(source, runtime="vulkan-lavapipe")), issue)
+    assert close.kind == "close"
+
+    for unverified in (
+        scan(wrong, executed=0),
+        scan(wrong, executions={mixed: 2}),
+        scan(dict(wrong, runtime="vulkan-lavapipe")),
+        scan(dict(wrong, detail="the target compiler rejects this shader")),
+        scan(dict(wrong, runtime_failures={"vulkan-lavapipe": "timeout"})),
+        scan(dict(wrong, unrun=[TRANSLATED, f"on {mixed}, timeout"])),
+        scan(
+            dict(
+                wrong,
+                unrun=[
+                    "on vulkan-lavapipe, its native probe did not run (driver-rejected)"
+                ],
+            )
+        ),
+    ):
+        assert not unverified.findings
+        assert _plan(unverified, issue) == []
+
+
 def test_invalid_reference_spirv_follows_the_source_checker_across_targets():
     reason = INVALID.replace(
         "invalid layout", "error: line 33: Invalid explicit layout decorations"
@@ -1666,14 +1765,181 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
     assert finding.key == f"pair-check/wgsl/runtime/{other}"
 
 
+def _mesh_failure(name="mesh-output-lines"):
+    return _supported(
+        name,
+        category="graphics",
+        rust_profile="vulkan1.2-mesh-points-lines",
+        unrun=[
+            "on vulkan-lavapipe, its native probe diverged from the expected output\n"
+            "color 0 pixel (1, 1) component 0: expected 0x3fc00000, observed 0xc1300000"
+            f" (mesh reference {'a' * 64})"
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "name,targets",
+    [
+        ("mesh-output-lines", ("glsl", "hlsl", "slang", "spirv")),
+        ("mesh-output-points", ("glsl", "slang", "spirv")),
+    ],
+)
+def test_a_verified_rust_mesh_reference_retains_each_pair_until_it_runs(name, targets):
+    failed = _mesh_failure(name)
+    host = "vulkan-lavapipe"
+
+    def scan(*features):
+        return _matrix(
+            *(_runtime_cell(t, f, source="rust") for t, f in zip(targets, features))
+        )
+
+    initial = scan(*[failed] * len(targets))
+    (finding,) = initial.findings
+    assert finding.key == "pair-check/rust/runtime/vulkan-lavapipe"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/rust/{target}/graphics/{name}" for target in targets
+    }
+    assert "color 0 pixel (1, 1)" in finding.body
+    issue = _issue(finding)
+    assert not _plan(initial, issue)
+    passed = failed | {"unrun": [], "runtime": host}
+    partial = [passed] * (len(targets) - 1)
+    (edit,) = _plan(scan(*partial, failed), issue)
+    assert edit.kind == "edit" and edit.key == finding.key
+    assert items_of(edit.body) == {f"runtime/{host}/rust/spirv/graphics/{name}"}
+    assert not _plan(scan(*partial), issue)
+    for incomplete in (
+        passed | {"runtime": ""},
+        passed | {"runtime": "d3d12-warp"},
+        failed | {"runtime": host},
+    ):
+        assert not _plan(scan(*partial, incomplete), issue)
+    (closed,) = _plan(scan(*partial, passed), issue)
+    assert closed.kind == "close"
+
+
+def test_matrix_only_groups_the_same_verified_rust_draw():
+    failed = _mesh_failure()
+    reason = failed["unrun"][0]
+    diagnosed = set()
+    direct = coverage_report(_row(failed), _row(failed, direction="input"))
+    (row,) = probes.rows(direct, "o/r", diagnosed=diagnosed).findings
+    assert row.key == "probe/rust/runtime/vulkan-lavapipe" and row.weight == 2
+
+    def blocked(*features, known=None):
+        cells = [
+            _runtime_cell(target, feature, source="rust")
+            for target, feature in zip(("glsl", "slang", "spirv"), features)
+        ]
+        report = coverage_report() | {"pairs": cells}
+        return {f.key for f in probes.matrix(report, "o/r", diagnosed=known).findings}
+
+    assert not blocked(failed, failed, known=diagnosed)
+    for changed in (
+        reason.replace("a" * 64, "b" * 64),
+        reason.replace("pixel (1, 1)", "pixel (1, 2)"),
+        reason.replace("c1300000", "c1300001"),
+        reason.replace("3fc00000", "3fc00001"),
+    ):
+        other = failed | {"unrun": [changed]}
+        assert blocked(failed, other) == {
+            "pair-check/glsl/runtime/vulkan-lavapipe",
+            "pair-check/slang/runtime/vulkan-lavapipe",
+        }
+        assert blocked(failed, other, known=diagnosed) == {
+            "pair-check/rust/runtime/vulkan-lavapipe"
+        }
+    assert blocked(failed, failed, failed | {"unrun": [TRANSLATED]}) == {
+        "pair-check/rust/runtime/vulkan-lavapipe",
+        "pair-check/spirv/runtime/vulkan-lavapipe",
+    }
+
+
+def test_mesh_receipts_do_not_guess_from_partial_legacy_or_unsupported_evidence():
+    failed = _mesh_failure()
+    reason = failed["unrun"][0]
+
+    def finding(feature, target="glsl", source="rust"):
+        (result,) = _matrix(_runtime_cell(target, feature, source=source)).findings
+        return result
+
+    legacy = failed | {"unrun": [reason.partition(" (mesh reference ")[0]]}
+    for variant in (
+        legacy,
+        failed | {"rust_profile": "vulkan1.2-mesh-triangles"},
+        failed | {"rust_profile": ""},
+        failed | {"name": "mesh-primitive-id"},
+        failed | {"category": "stage"},
+        failed | {"unrun": [reason, TRANSLATED]},
+        failed | {"unrun": [reason[:-1]]},
+        failed | {"unrun": [reason + "\nmore"]},
+        failed | {"unrun": [reason.replace("(1, 1)", "(1, 4)")]},
+        failed | {"unrun": [reason.replace("c1300000", "3fc00000")]},
+    ):
+        assert finding(variant).key == "pair-check/glsl/runtime/vulkan-lavapipe"
+    assert (
+        finding(failed, source="slang").key == "pair-check/glsl/runtime/vulkan-lavapipe"
+    )
+    assert (
+        finding(failed, target="wgsl").key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    )
+    assert (
+        finding(_mesh_failure("mesh-output-points"), target="hlsl").key
+        == "pair-check/hlsl/runtime/vulkan-lavapipe"
+    )
+    other = failed | {"unrun": [reason.replace("vulkan-lavapipe", "d3d12-warp")]}
+    assert finding(other).key == "pair-check/glsl/runtime/d3d12-warp"
+
+
 def _operator_failure(name="unsigned-comparison"):
     if name == "unsigned-division":
         expected, rule = "0x41a00000", "unsigned quotient and remainder"
+    elif name == "unsigned-shift":
+        expected, rule = "0x41200000", "unsigned shifts"
+    elif name == "integer-to-float":
+        expected, rule = "0x4f7ffffd", "signed and unsigned integer conversions"
+    elif name == "signed-to-unsigned":
+        expected, rule = "0x43080000", "signed and unsigned integer casts"
+    elif name == "chained-assignment":
+        expected, rule = "0x4a1524a0", "chained assignments"
+    elif name == "integer-literal-limits":
+        expected, rule = "0xc9b0bc08", "integer literal boundaries"
+    elif name == "array-copy":
+        expected, rule = "0x42600000", "array copies"
+    elif name == "diagonal-matrix":
+        expected, rule = "0x48c80080", "diagonal matrix sums"
+    elif name == "vector-compound-assignment":
+        expected, rule = "0x48481280", "vector compound assignments"
+    elif name == "matrix-from-vectors":
+        expected, rule = "0x42f80000", "matrix columns"
+    elif name == "non-square-matrix":
+        expected, rule = "0x48c33940", "rectangular matrix products"
+    elif name == "unsigned-vector-arithmetic":
+        expected, rule = "0x4a103f18", "unsigned vector arithmetic"
+    elif name == "bitwise-logic":
+        expected, rule = "0x40000000", "bitwise intermediates"
+    elif name == "unsigned-negation":
+        expected, rule = "0x43878000", "unsigned negations"
+    elif name == "unsigned-float-conversion":
+        expected, rule = "0x49178400", "float and unsigned conversions"
+    elif name == "unsigned-wraparound":
+        expected, rule = "0x4b512dfd", "wrapped sum, product and difference"
     else:
         expected, rule = "0x40c00000", "comparison mask"
     return _supported(
         name,
-        category="operator",
+        category=(
+            "type"
+            if name in (
+                "array-copy",
+                "diagonal-matrix",
+                "integer-literal-limits",
+                "non-square-matrix",
+                "matrix-from-vectors",
+            )
+            else "operator"
+        ),
         unrun=[
             "on vulkan-lavapipe, its native probe diverged from the expected output\n"
             f"the native {name} wrote 0x40800000 at word 3, "
@@ -1682,7 +1948,28 @@ def _operator_failure(name="unsigned-comparison"):
     )
 
 
-@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "unsigned-comparison",
+        "unsigned-division",
+        "unsigned-shift",
+        "integer-to-float",
+        "signed-to-unsigned",
+        "chained-assignment",
+        "integer-literal-limits",
+        "non-square-matrix",
+        "array-copy",
+        "diagonal-matrix",
+        "matrix-from-vectors",
+        "vector-compound-assignment",
+        "unsigned-vector-arithmetic",
+        "bitwise-logic",
+        "unsigned-negation",
+        "unsigned-float-conversion",
+        "unsigned-wraparound",
+    ],
+)
 def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
     host = "vulkan-lavapipe"
     targets = ("gles", "glsl", "rust", "slang", "spirv", "wgsl")
@@ -1696,11 +1983,12 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
         )
 
     failed = _operator_failure(name)
+    category = failed["category"]
     initial = scan(*[failed] * len(targets))
     (finding,) = initial.findings
     assert finding.key == f"pair-check/hlsl/runtime/{host}"
     assert items_of(finding.body) == {
-        f"runtime/{host}/hlsl/{target}/operator/{name}" for target in targets
+        f"runtime/{host}/hlsl/{target}/{category}/{name}" for target in targets
     }
     issue = _issue(finding)
     assert not _plan(initial, issue)
@@ -1708,11 +1996,11 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
     assert unseen.kind == "edit" and unseen.key == finding.key
     assert items_of(unseen.body) == items_of(issue.body)
     # The only remaining failing target retains the original report key.
-    passed = _supported(name, category="operator", runtime=host)
+    passed = _supported(name, category=category, runtime=host)
     partial = [passed] * (len(targets) - 1)
     (edited,) = _plan(scan(*partial, failed), issue)
     assert edited.kind == "edit" and edited.key == finding.key
-    assert items_of(edited.body) == {f"runtime/{host}/hlsl/wgsl/operator/{name}"}
+    assert items_of(edited.body) == {f"runtime/{host}/hlsl/wgsl/{category}/{name}"}
     assert not _plan(scan(*partial), issue)
     assert not _plan(scan(*partial, passed | {"runtime": ""}), issue)
     assert not _plan(scan(*partial, passed | {"runtime": "d3d12-warp"}), issue)
@@ -1720,7 +2008,28 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
     assert closed.kind == "close"
 
 
-@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "unsigned-comparison",
+        "unsigned-division",
+        "unsigned-shift",
+        "integer-to-float",
+        "signed-to-unsigned",
+        "chained-assignment",
+        "integer-literal-limits",
+        "non-square-matrix",
+        "array-copy",
+        "diagonal-matrix",
+        "matrix-from-vectors",
+        "vector-compound-assignment",
+        "unsigned-vector-arithmetic",
+        "bitwise-logic",
+        "unsigned-negation",
+        "unsigned-float-conversion",
+        "unsigned-wraparound",
+    ],
+)
 def test_operator_causes_and_compiler_errors_stay_separate(name):
     failed = _operator_failure(name)
     reason = failed["unrun"][0]
@@ -1736,11 +2045,16 @@ def test_operator_causes_and_compiler_errors_stay_separate(name):
             ).findings
         }
 
+    other_category = "operator" if failed["category"] == "type" else "type"
+    assert keys(failed | {"category": other_category}) == {
+        "pair-check/gles/runtime/vulkan-lavapipe"
+    }
+    expected = reason.partition("expected 0x")[2][:8]
     for changed in (
         reason.replace("a" * 64, "b" * 64),
         reason.replace("word 3", "word 4"),
         reason.replace("40800000", "40800001"),
-        reason.replace("expected 0x4", "expected 0x5"),
+        reason.replace(expected, "3f800000"),
     ):
         assert keys(failed, failed | {"unrun": [changed]}) == {
             "pair-check/gles/runtime/vulkan-lavapipe",
@@ -1756,6 +2070,25 @@ def test_operator_causes_and_compiler_errors_stay_separate(name):
     wrong_rule = _operator_failure(other)["unrun"][0].replace(other, name)
     assert keys(failed | {"unrun": [wrong_rule]}) == {
         "pair-check/gles/runtime/vulkan-lavapipe"
+    }
+    # The last written word is part of the reference. A write into the
+    # output guard does not prove that the same operation failed.
+    length = (
+        256
+        if name in (
+            "unsigned-wraparound",
+            "bitwise-logic",
+            "unsigned-negation",
+            "unsigned-float-conversion",
+        )
+        else 64
+    )
+    last = failed | {"unrun": [reason.replace("word 3", f"word {length - 1}")]}
+    guard = failed | {"unrun": [reason.replace("word 3", f"word {length}")]}
+    assert keys(last, last) == {"pair-check/hlsl/runtime/vulkan-lavapipe"}
+    assert keys(guard, guard) == {
+        "pair-check/gles/runtime/vulkan-lavapipe",
+        "pair-check/glsl/runtime/vulkan-lavapipe",
     }
 
 

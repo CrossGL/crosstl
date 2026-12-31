@@ -58,6 +58,7 @@ from .parsing.primary import MetalPrimaryParsingMixin
 from .parsing.records import MetalRecordParsingMixin
 from .parsing.selection_headers import MetalSelectionHeaderMixin
 from .parsing.statements import MetalStatementParsingMixin
+from .parsing.structured_bindings import MetalStructuredBindingMixin
 from .parsing.templates import MetalTemplateParsingMixin
 from .parsing.top_level import MetalTopLevelParsingMixin
 from .parsing.types import MetalTypeParsingMixin
@@ -121,6 +122,7 @@ class MetalParser(
     MetalFunctionParsingMixin,
     MetalStatementParsingMixin,
     MetalSelectionHeaderMixin,
+    MetalStructuredBindingMixin,
     MetalExpressionParsingMixin,
     MetalPostfixParsingMixin,
     MetalPrimaryParsingMixin,

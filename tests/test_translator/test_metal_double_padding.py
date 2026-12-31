@@ -7,8 +7,8 @@ import pytest
 
 from crosstl import _crosstl as ct
 from crosstl.translator.codegen import get_codegen
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 from .test_memory_views import _run, _vulkan_runtime
 from .test_metal_double_conversions import _translate
@@ -40,24 +40,25 @@ def test_zero_padding_keeps_the_double_stride(tmp_path, suffix):
 @pytest.mark.parametrize(
     "argument", ["1", "-1", "0.5", "i", "i - i", "i * 0", "i ? 0 : 0", "!0"]
 )
-def test_a_zero_cast_does_not_authorize_other_conversions(tmp_path, suffix, argument):
+def test_a_value_beside_the_zeros_is_converted(tmp_path, suffix, argument):
     source = SOURCE.replace(
         "static_cast<double>(0ULL)", f"static_cast<double>({argument})"
     )
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, source)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    buffers = [("d", [0.1 * i - 1 for i in range(8)]), ("d", [9.0] * 9)]
+    assert_same_values(tmp_path, source, buffers, 8, "." + suffix)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
-def test_a_user_function_named_like_a_constructor_stays_refused(tmp_path, suffix):
+def test_a_user_function_named_like_a_constructor_is_called(tmp_path, suffix):
     source = """
     __device__ int f64(int x) { return x + 1; }
     extern "C" __global__ void pad(double* dst) {
         dst[threadIdx.x] = f64(0);
     }
     """
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, source)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    assert_same_values(tmp_path, source, [("d", [9.0] * 2)], 2, "." + suffix)
 
 
 def _example():

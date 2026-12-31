@@ -20,10 +20,11 @@ import re
 from functools import cached_property
 from typing import Any, Iterator
 
+from .functional_cast_types import functional_cast_type
 from .local_decltypes import complete_declared_type
 from .local_scope_declarations import visible_declarations
 
-__all__ = ["write_deduced_types"]
+__all__ = ["Unit", "write_deduced_types"]
 
 # The importer reads a declaration, ``decltype(count) other``, by itself.
 _DECLTYPE = re.compile(
@@ -37,31 +38,57 @@ _OBJECT = re.compile(r"\bauto(?=\s+(?P<name>[A-Za-z_]\w*)\s*=(?!=))")
 Edit = "tuple[int, int, str]"
 
 
-class _Unit:
-    """One version of a translation unit, and the types of the expressions in its functions."""
+class Unit:
+    """One version of a translation unit, and the types of the expressions in the functions where ``pattern`` occurs."""
 
-    def __init__(self, preprocessor: Any, code: str):
+    def __init__(self, preprocessor: Any, code: str, pattern: Any):
         self.preprocessor = preprocessor
         self.code = code
+        self.pattern = pattern
         self.masked = preprocessor._mask_comments_and_literals(code)
+        # The functions with an expression that needs a type, or none for all that hold ``pattern``.
+        self.read: set[tuple[int, int]] = set()
 
     @cached_property
     def template_spans(self) -> Any:
         return self.preprocessor._find_template_declaration_spans(self.code)
 
     def functions(self) -> Iterator[tuple[int, int, int]]:
-        """``(start, body, end)`` of the functions that are not templates."""
-        for function in self.preprocessor._find_non_template_function_definitions(
-            self.code, self.template_spans
-        ):
+        """``(start, body, end)`` of the functions that are not templates and hold ``pattern``."""
+        for function in self._definitions:
             start, end = function.span
-            yield start, function.body_span[0], end
+            if self.pattern.search(self.masked, start, end):
+                yield start, function.body_span[0], end
+
+    @cached_property
+    def _definitions(self) -> Any:
+        return self.preprocessor._find_non_template_function_definitions(
+            self.code, self.template_spans
+        )
+
+    @cached_property
+    def _untyped_spans(self) -> list[tuple[int, int]]:
+        """The spans whose local variables no expression that needs a type can read.
+
+        A large library calls few functions with a deduced type, and the locals of thousands of kernels take long.
+        """
+        read = self.read or {(start, end) for start, _body, end in self.functions()}
+        return sorted(
+            [
+                *self.template_spans,
+                *(
+                    function.body_span
+                    for function in self._definitions
+                    if function.span not in read
+                ),
+            ]
+        )
 
     @cached_property
     def context(self) -> Any:
         return self.preprocessor._reachability_type_context(
             self.code,
-            self.template_spans,
+            self._untyped_spans,
             self.preprocessor._find_concrete_struct_definitions(self.code),
             self.preprocessor._find_template_structs(self.code),
         )
@@ -102,7 +129,7 @@ def write_deduced_types(preprocessor: Any, code: str) -> str:
     ):
         # A type can depend on another one that is written first: a function that returns a call of the next one.
         while pattern.search(code):
-            edits = [*edits_of(_Unit(preprocessor, code))]
+            edits = [*edits_of(Unit(preprocessor, code, pattern))]
             if not edits:
                 break
             # A parameter that only ``decltype(tag)::value`` names is not one the author left unused.
@@ -114,7 +141,7 @@ def write_deduced_types(preprocessor: Any, code: str) -> str:
     return code
 
 
-def _variable_types(unit: _Unit) -> Iterator[Edit]:
+def _variable_types(unit: Unit) -> Iterator[Edit]:
     for start, body, end in unit.functions():
         text = unit.masked[start:end]
         lambdas = None
@@ -156,7 +183,7 @@ def _declares(expression: Any, name: str) -> bool:
     }
 
 
-def _result_types(unit: _Unit) -> Iterator[Edit]:
+def _result_types(unit: Unit) -> Iterator[Edit]:
     for start, body, end in unit.functions():
         result = _RESULT.search(unit.masked[start : body - 1])
         if result is None:
@@ -174,24 +201,31 @@ def _result_types(unit: _Unit) -> Iterator[Edit]:
             yield start + result.start(), start + result.end(), written
 
 
-def _returned_type(unit: _Unit, start: int, match: Any, text: str) -> str | None:
+def _returned_type(unit: Unit, start: int, match: Any, text: str) -> str | None:
     if not match[1].strip():
         return "void"
     value = unit.code[start + match.start(1) : start + match.end(1)].strip()
     return unit.type_of(value, start + match.start())
 
 
-def _object_types(unit: _Unit) -> Iterator[Edit]:
+def _object_types(unit: Unit) -> Iterator[Edit]:
+    objects = []
     for start, body, end in unit.functions():
         for match in _OBJECT.finditer(unit.masked, body, end):
             name = match["name"]
+            # ``size.x < limit`` calls nothing.
             if not re.search(
-                rf"(?<![\w.]){name}\s*\.\s*(?:template\s+)?\w+\s*[(<]",
+                rf"(?<![\w.]){name}\s*\.\s*(?:template\s+)?\w+\s*"
+                r"(?:\(|<[^;{}]*>\s*\()",
                 unit.masked[match.end() : end],
             ):
                 continue
             equals = unit.masked.index("=", match.end())
             value = unit.code[equals + 1 : unit.masked.index(";", equals)].strip()
-            found = unit.type_of(value, match.start())
-            if found in unit.context.structs_by_name:
-                yield match.start(), match.end(), found
+            if functional_cast_type(unit.preprocessor, value) is None:
+                objects.append((match, value))
+                unit.read.add((start, end))
+    for match, value in objects:
+        found = unit.type_of(value, match.start())
+        if found in unit.context.structs_by_name:
+            yield match.start(), match.end(), found

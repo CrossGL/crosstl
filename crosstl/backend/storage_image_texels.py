@@ -79,12 +79,22 @@ def crossgl_image_format(name):
 
 
 def storage_image_element_type(type_name):
-    """The element type between the angle brackets of ``RWTexture2D<...>``, or ``None``."""
+    """The element type in the angle brackets of ``RWTexture2D<...>``, or ``None``.
+
+    The sample count of ``RWTexture2DMS<float4, 4>`` is not a part of it.
+    """
     text = str(type_name or "")
     start = text.find("<")
     end = text.rfind(">")
     if start < 0 or end <= start:
         return None
+    depth = 0
+    for position in range(start + 1, end):
+        character = text[position]
+        depth += (character == "<") - (character == ">")
+        if character == "," and depth == 0:
+            end = position
+            break
     return text[start + 1 : end].strip()
 
 

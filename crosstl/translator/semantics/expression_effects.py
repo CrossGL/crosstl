@@ -14,14 +14,6 @@ from .rewrite import iter_subtree_nodes
 __all__ = ["ExpressionEffects", "LazyExpressionEffects"]
 
 
-def _identifiers(root):
-    return {
-        node.name
-        for node in iter_subtree_nodes(root)
-        if isinstance(node, A.IdentifierNode)
-    }
-
-
 class ExpressionEffects:
     """The names an expression reads and writes, with those that the functions it calls read and write."""
 
@@ -34,21 +26,20 @@ class ExpressionEffects:
         self.known = {}
 
     def of(self, expression):
-        reads = _identifiers(expression)
-        writes = {write.name for write in self.functions.writes(expression)}
-        for name in self._callees([expression]):
+        reads, callees = set(), set()
+        writes = {
+            write.name
+            for write in self.functions.writes(expression, reads=reads, callees=callees)
+        }
+        # Look up only the callees in this expression. Building a set of every
+        # overload group per subscript is expensive in libraries of kernels.
+        for name in callees:
+            if name not in self.groups:
+                continue
             called = self._of_function(name)
             reads |= called[0]
             writes |= called[1]
         return reads, writes - {None}
-
-    def _callees(self, roots):
-        return {
-            self.functions.key(node)[0]
-            for root in roots
-            for node in iter_subtree_nodes(root)
-            if isinstance(node, A.FunctionCallNode)
-        } & set(self.groups)
 
     def _of_function(self, name):
         """The names of module scope that the functions called ``name`` read and write."""

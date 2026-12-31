@@ -42,7 +42,6 @@ from .metal_buffer_resource_types import (
     metal_buffer_resource_is_readonly,
     metal_buffer_resource_scope_type,
 )
-from .metal_reference_parameters import binds_buffer_reference, is_program_scope_object
 from .metal_render_walks import (
     names_identifier_class,
     names_resource_reference_class,
@@ -52,6 +51,22 @@ from .stage_utils import (
     normalize_stage_name,
     stage_matches,
 )
+
+
+def _declares_a_resource(ast, stage, name):
+    """Whether a global variable or a constant buffer of the program or ``stage`` has this name.
+
+    A GLSL block without a name for its variable, ``buffer Output { float values[]; };``, is one called ``output``.
+    """
+    return any(
+        getattr(node, "name", None) == name
+        for owner, fields in (
+            (ast, ("global_variables", "cbuffers")),
+            (stage, ("local_variables", "local_cbuffers")),
+        )
+        for field in fields
+        for node in getattr(owner, field, None) or ()
+    )
 
 
 class MetalFunctionDependencyMixin:
@@ -389,6 +404,8 @@ class MetalFunctionDependencyMixin:
             entry_point = getattr(stage, "entry_point", None)
             output_type = getattr(entry_point, "return_type", None)
             if output_type is None or self.type_name_string(output_type) == "void":
+                continue
+            if _declares_a_resource(ast, stage, "output"):
                 continue
             stage_functions = list(getattr(stage, "local_functions", []) or [])
             if entry_point is not None:
@@ -1110,45 +1127,9 @@ class MetalFunctionDependencyMixin:
                     )
                 )
                 continue
-            native_type = self.metal_native_narrow_bitcast_storage_type(param_type)
-            parameters = self.function_parameter_nodes.get(func_name, [])
-            qualifiers = (
-                set(getattr(parameters[index], "qualifiers", []) or [])
-                if index < len(parameters)
-                else set()
+            rendered = self.generate_function_value_argument(
+                func_name, index, arg, param_type
             )
-            if native_type is not None and binds_buffer_reference(
-                self, func_name, index
-            ):
-                # A `constant uchar&` parameter binds the stored object itself.
-                rendered = (
-                    self.refuse_lowering(
-                        f"argument {index + 1} of '{func_name}' is a program-scope "
-                        f"{native_type} object in the widened representation, which "
-                        f"cannot bind to the {native_type}& buffer reference parameter"
-                    )
-                    if is_program_scope_object(self, arg)
-                    else self.generate_expression(arg)
-                )
-            elif (
-                native_type is not None
-                and not qualifiers.intersection({"out", "inout"})
-                and len(self.function_overloads_by_name.get(func_name, [])) <= 1
-            ):
-                rendered = self.generate_expression(arg)
-                # Native aggregate vectors need an explicit value conversion
-                # when the callee uses the widened arithmetic representation.
-                converted = self.metal_narrow_integer_conversion_expression(
-                    rendered, param_type
-                )
-                if converted is not None:
-                    rendered = converted
-                elif native_type[-1:] in {"2", "3", "4"}:
-                    rendered = f"{self.map_type(param_type)}({rendered})"
-            else:
-                rendered = self.generate_function_value_argument(
-                    func_name, index, arg, param_type
-                )
             args.append(rendered)
             if self.structured_buffer_parameter_requires_length(func_name, param_name):
                 length = self.structured_buffer_length_data_argument(arg)

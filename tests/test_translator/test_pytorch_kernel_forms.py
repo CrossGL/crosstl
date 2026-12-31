@@ -569,3 +569,40 @@ def test_the_ranges_of_bindings():
     assert ranges.first_free(0, None) == max(taken) + 1
     ranges.append((40, None, "rest"))
     assert ranges.first_free(41, 1) is None
+
+
+# PyTorch's metal/utils.h, which ScanKernel.metal includes without a call of the function.
+UNCALLED = METAL + """
+inline void copy_bytes(device uchar* dst, device const uchar* src, uint n) {
+  const uint align = (reinterpret_cast<ulong>(dst) | reinterpret_cast<ulong>(src)) & 15;
+  if (align == 0) {
+    for (uint i = 0; i < n; i += 4) *reinterpret_cast<device uint*>(dst + i) = *reinterpret_cast<device const uint*>(src + i);
+  }
+}
+kernel void run(const device uint* in [[buffer(0)]], device uint* o [[buffer(1)]]) { o[0] = in[1]; }
+"""
+
+
+@pytest.mark.parametrize("target", [*TARGETS, "directx"])
+def test_an_uncalled_helper_that_reads_addresses_is_left_out(tmp_path, target):
+    assert "copy_bytes" not in _translate(tmp_path, UNCALLED, target)
+
+
+# ScanKernel's look-back reads the sums of a tile or the finished ones, whichever its status says.
+CHOSEN_ATOMICS = METAL + """
+kernel void run(device atomic_uint* status [[buffer(0)]], device atomic_uint* sums [[buffer(1)]],
+                device atomic_uint* finished [[buffer(2)]], device uint* o [[buffer(3)]]) {
+  for (uint look = 0; look < 3; look++) {
+    uint st = atomic_load_explicit(&status[look], memory_order_relaxed);
+    device atomic_uint* slot = (st == 2u) ? finished : sums;
+    o[look] = as_type<uint>(as_type<float>(atomic_load_explicit(&slot[look + 1], memory_order_relaxed)));
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_an_atomic_read_through_a_pointer_into_one_of_two_buffers(tmp_path, target):
+    values = [[2, 1, 2], [10, 11, 12, 13], [20, 21, 22, 23], [0] * 3]
+    found = _results(tmp_path, target, CHOSEN_ATOMICS, ".metal", values)
+    assert found[3] == [21, 12, 23]

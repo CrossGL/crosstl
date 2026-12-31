@@ -13,6 +13,7 @@ from ..aggregate_scalar_conversions import (
     render_converted_operand,
     render_explicit_aggregate_scalar_conversion,
 )
+from ..array_braces import matrix_columns
 from ..array_members import import_array_member_call
 from ..bit_field_members import promote_bit_fields, promote_selected_bit_fields
 from ..half_texels import render_half_texel_operand
@@ -30,10 +31,11 @@ from ..MetalAst import (
     LambdaNode,
     TernaryOpNode,
     VariableNode,
+    VectorConstructorNode,
 )
 from ..non_uniform_resource_indices import mark_non_uniform_resource_index
 from ..ordered_atomics import refuse_unfenced_atomic_call
-from ..portable_builtins import render_portable_builtin_call
+from ..portable_builtins import render_portable_builtin_call, with_vector_arguments
 from ..quad_lane_moves import render_quad_lane_move
 from ..simd_group_template_overloads import unqualified_simd_group_function
 from ..simdgroup_lane_queries import generate_simdgroup_lane_query
@@ -247,6 +249,7 @@ class MetalExpressionMixin:
 
     def generate_function_call_expression(self, expr, is_main=False):
         """Render a Metal free function or constructor call as CrossGL syntax."""
+        expr = with_vector_arguments(self, expr)
         if len(getattr(expr, "args", None) or ()) == 1:
             vote_mask = render_vote_mask_conversion(
                 self, expr.name, expr.args[0], is_main
@@ -318,6 +321,12 @@ class MetalExpressionMixin:
         if getattr(expr, "is_braced_constructor", False) and expr.args:
             initializer = expr.args[0]
             if isinstance(initializer, InitializerListNode):
+                if not initializer.elements and (
+                    self.metal_constructor_result_type(expr.name)
+                    in self.struct_member_types
+                ):
+                    # `T{}` as an argument has the type that chooses among the overloads.
+                    return f"{self.map_type(expr.name)}()"
                 return self.generate_initializer_list(initializer, is_main, expr.name)
         sizeof_value = self.render_metal_sizeof_expression(expr)
         if sizeof_value is not None:
@@ -588,14 +597,14 @@ class MetalExpressionMixin:
         if resource_size_expr is not None:
             return resource_size_expr
         if method == "get_num_mip_levels":
-            return f"textureQueryLevels({obj})"
+            return f"uint(textureQueryLevels({obj}))"
         if method == "get_num_samples":
             samples_function = (
                 "imageSamples"
                 if self.is_storage_image_expression(expr.object)
                 else "textureSamples"
             )
-            return f"{samples_function}({obj})"
+            return f"uint({samples_function}({obj}))"
         level_query = self.texture_level_query_call(
             obj, expr.object, method, expr.args, is_main
         )
@@ -966,6 +975,11 @@ class MetalExpressionMixin:
 
     def generate_vector_constructor_expression(self, expr, is_main=False):
         """Render a Metal vector constructor as CrossGL syntax."""
+        columns = matrix_columns(self, expr.args, expr.type_name)
+        if columns is not expr.args:
+            location = getattr(expr, "source_location", None)
+            expr = VectorConstructorNode(expr.type_name, columns)
+            expr.source_location = location
         if len(getattr(expr, "args", None) or ()) == 1:
             vote_mask = render_vote_mask_conversion(
                 self, expr.type_name, expr.args[0], is_main
@@ -1026,12 +1040,8 @@ class MetalExpressionMixin:
         if diagnostic is not None:
             return diagnostic
         texture = self.generate_expression(expr.texture, is_main)
-        sampler_expr = expr.sampler
         coords_expr = expr.coordinates
-        if coords_expr is None and self.is_samplerless_sample_expression(expr.texture):
-            coords_expr = sampler_expr
-            sampler_expr = None
-        sampler = self.generate_expression(sampler_expr, is_main)
+        sampler = self.generate_expression(expr.sampler, is_main)
         sample_args = [texture]
         if sampler:
             sample_args.append(sampler)

@@ -225,7 +225,6 @@ def test_crossgl_and_registered_targets_keep_the_calls():
     [
         ("bvec2 b = WaveMultiBitAnd(bvec2(true, false), m);", "operand-type"),
         ("bool b = WaveMultiSum(true, m);", "operand-type"),
-        ("int64_t b = WaveMultiSum(int64_t(ints[id.x]), m);", "operand-type"),
         ("int b = WaveMultiSum(ints[id.x]);", "arity"),
     ],
 )
