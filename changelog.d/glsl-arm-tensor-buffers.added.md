@@ -1,0 +1,1 @@
+Import dense `GL_ARM_tensors` reads, writes and dimension queries as one buffer per tensor. The host supplies the dimensions before the element data. Set `source_options={"tensor_buffers": False}` to require the original opaque resource.

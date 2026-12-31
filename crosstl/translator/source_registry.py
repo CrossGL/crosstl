@@ -639,10 +639,10 @@ def _reverse_metal(
     )
 
 
-def _reverse_glsl():
+def _reverse_glsl(*, tensor_buffers=True):
     from crosstl.backend.GLSL.openglCrossglCodegen import GLSLToCrossGLConverter
 
-    return GLSLToCrossGLConverter(shader_type=None)
+    return GLSLToCrossGLConverter(shader_type=None, tensor_buffers=tensor_buffers)
 
 
 _GLSL_EXTENSION_SHADER_TYPES = {
