@@ -1173,7 +1173,9 @@ int main(int argc, char **argv) {
   VkExtensionProperties *dprops = calloc(n_dext ? n_dext : 1, sizeof *dprops);
   vkEnumerateDeviceExtensionProperties(pd, NULL, &n_dext, dprops);
   int has_subset = 0, stencil_export = 0, mesh_shader = 0, atomic_float = 0, atomic_float2 = 0;
+  int derivatives = 0;
   for (uint32_t i = 0; i < n_dext; i++) {
+    if (!strcmp(dprops[i].extensionName, "VK_KHR_compute_shader_derivatives")) derivatives = 1;
     if (!strcmp(dprops[i].extensionName, "VK_KHR_portability_subset")) has_subset = 1;
     if (!strcmp(dprops[i].extensionName, "VK_EXT_shader_stencil_export")) stencil_export = 1;
     if (!strcmp(dprops[i].extensionName, VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)) atomic_float = 1;
@@ -1182,7 +1184,7 @@ int main(int argc, char **argv) {
     if (!strcmp(dprops[i].extensionName, VK_EXT_MESH_SHADER_EXTENSION_NAME)) mesh_shader = 1;
 #endif
   }
-  // Portability, two floating-point atomic extensions and at most one draw extension.
+  // Portability, two atomic extensions and either compute derivatives or one draw extension.
   const char *dexts[4];
   uint32_t enabled = 0;
   if (has_subset) dexts[enabled++] = "VK_KHR_portability_subset";
@@ -1221,6 +1223,15 @@ int main(int argc, char **argv) {
     features.pNext = &mesh;
   }
 #endif
+  // DXC also declares this extension for compute quad reads. Use the NV
+  // spelling of the shared feature structure for headers predating KHR promotion.
+  VkPhysicalDeviceComputeShaderDerivativesFeaturesNV derivative_modes = {
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_NV};
+  if (!colors && derivatives && props.apiVersion >= VK_API_VERSION_1_1) {
+    dexts[enabled++] = "VK_KHR_compute_shader_derivatives";
+    derivative_modes.pNext = features.pNext;
+    features.pNext = &derivative_modes;
+  }
   // A driver can execute a floating-point atomic even when the device was
   // created without permission to use it. Query and enable only the features
   // it advertises. Min/max needs the second extension as well as the first.
