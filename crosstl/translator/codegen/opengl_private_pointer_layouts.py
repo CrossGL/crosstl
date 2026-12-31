@@ -11,6 +11,7 @@ from ..ast import (
     PointerType,
     ReferenceType,
     TernaryOpNode,
+    TypeNode,
     UnaryOpNode,
     VariableNode,
 )
@@ -402,6 +403,19 @@ class OpenGLPrivatePointerLayoutMixin:
             func_name: names for func_name, names in preserved_params.items() if names
         }
 
+    def _shared_interval_bodies(self, functions):
+        """Functions whose control-flow annotations can overwrite one another."""
+        owners = {}
+        shared = set()
+        for key, function in functions.items():
+            for node in self.walk_ast(getattr(function, "body", [])):
+                if isinstance(node, TypeNode) or not hasattr(node, "__dict__"):
+                    continue
+                owner = owners.setdefault(id(node), key)
+                if owner != key:
+                    shared.update((owner, key))
+        return shared
+
     def glsl_private_pointer_propagated_parameter_intervals(
         self,
         functions_by_key,
@@ -434,8 +448,11 @@ class OpenGLPrivatePointerLayoutMixin:
         propagated = {}
         missing = object()
         converged = False
+        changed = None
         for _iteration in range(len(functions_by_key) + 1):
             for function_key, function in functions_by_key.items():
+                if changed is not None and function_key not in changed:
+                    continue
                 previous = getattr(
                     function,
                     "_glsl_workgroup_proof_parameter_intervals",
@@ -552,6 +569,16 @@ class OpenGLPrivatePointerLayoutMixin:
             if next_propagated == propagated:
                 converged = True
                 break
+            # A function receives only its own parameter intervals. Keep its
+            # annotations until those bounds change or disappear. Shared
+            # subtrees must still be visited in declaration order each round.
+            if changed is None:
+                shared = self._shared_interval_bodies(functions_by_key)
+            changed = shared | {
+                key
+                for key in scalar_parameters
+                if propagated.get(key) != next_propagated.get(key)
+            }
             propagated = next_propagated
 
         if converged:
