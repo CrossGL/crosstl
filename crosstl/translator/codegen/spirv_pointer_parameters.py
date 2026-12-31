@@ -311,7 +311,13 @@ class SpirvPointerParameterMixin:
                     )
                 if isinstance(stmt.value, MatchNode):
                     return self.process_match_expression_return(stmt.value)
-                return self.process_expression(stmt.value)
+                value = self.process_expression_with_expected_type(
+                    stmt.value, self.current_return_type_source
+                )
+                if value is None or self.current_return_type is None:
+                    return value
+                # ``uint raw() { return depth * 16.0; }`` gives an integer to the expression with the call.
+                return self.convert_value_to_type(value, self.current_return_type)
 
             self.process_statement(stmt)
 
