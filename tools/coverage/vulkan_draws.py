@@ -281,7 +281,8 @@ def expected(name: str, language: str = "", *, input_points=3, single_first=Fals
     if name in vulkan_geometry.TOPOLOGIES:
         from tests.conformance import vulkan_geometry as geometry
 
-        return np.asarray(geometry.expected(), dtype="<f4").view("<u4")
+        words = geometry.expected(vulkan_geometry.TOPOLOGIES[name])
+        return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_vertices.PROBES:
         return vulkan_vertices.expected(name)
     if name in _SAMPLES:
