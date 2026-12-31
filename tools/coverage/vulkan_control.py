@@ -2,13 +2,30 @@
 
 import re
 
+from . import rustgpu
 from . import vulkan_geometry as geometry
 from . import vulkan_vertices as vertices
+from .model import PAIR
 
 VERTICES = "tessellation-patch-vertices"
 EXTRA = "tessellation-patch-output"
 PROBES = {"tessellation-control": "stage", VERTICES: "graphics", EXTRA: "graphics"}
 _LEVELS = {"TessLevelOuter": 3, "TessLevelInner": 1}
+
+
+def input_points(row):
+    # Both of these native formats declare a full gl_MaxPatchVertices
+    # array. A by-value Rust translation can copy it before indexing.
+    # Keep the existing three-point fixture on every other route.
+    if (
+        row.feature.name in rustgpu.CONTROL_PROFILES
+        and row.feature.language in ("glsl", "spirv")
+        and row.into == "rust"
+        and row.partner_target == rustgpu.CONTROL_CORE
+        and row.direction == PAIR
+    ):
+        return 32
+    return 3
 
 
 def _shape(target, definitions):
@@ -26,12 +43,14 @@ def _shape(target, definitions):
     return ""
 
 
-def _interface(text, slots, name, language):
+def _interface(text, slots, name, language, supplied):
     from tests.conformance.interface import InterfaceChanged
 
     wanted = {
         ("Input", "BuiltIn", "InvocationId"): ("integer",),
-        ("Input", "Location", "0"): ("vec4[3]", "vec4[32]"),
+        ("Input", "Location", "0"): (
+            ("vec4[32]",) if supplied == 32 else ("vec4[3]", "vec4[32]")
+        ),
         ("Output", "Location", "0"): ("vec4[3]",),
         ("Output", "BuiltIn", "TessLevelOuter"): ("float[4]",),
         ("Output", "BuiltIn", "TessLevelInner"): ("float[2]",),
@@ -101,11 +120,10 @@ def _require(condition):
         )
 
 
-def _access(args, roles, values):
+def _access(args, roles, values, limits):
     _require(len(args) in (3, 4) and args[2] in values)
     base, index = roles.get(args[1]), values[args[2]]
-    limit = 3 if base in ("input", "position") else _LEVELS.get(base, 0)
-    _require(0 <= index < limit)
+    _require(0 <= index < limits.get(base, 0))
     if len(args) == 4:
         # The optimized Rust control can load the four components separately.
         _require(base == "input" and 0 <= values.get(args[3], -1) < 4)
@@ -123,7 +141,7 @@ def _store(args, pointers, remaining, definitions):
         _require(kind == "OpConstant" and value[1] in ("1", "0.5"))
 
 
-def _check_lane(lane, ids, definitions, blocks):
+def _check_lane(lane, ids, definitions, blocks, supplied):
     # Only integer indices and control flow are evaluated here. All observed
     # floating-point results still come from the shader's original arithmetic.
     values = {
@@ -131,9 +149,10 @@ def _check_lane(lane, ids, definitions, blocks):
         for key, (op, args) in definitions.items()
         if op == "OpConstant" and definitions[args[0]] in vertices._INT
     }
+    limits = {"input": supplied, "position": 3, **_LEVELS}
     builtins = {ids["InvocationId"]: lane}
     if "PatchVertices" in ids:
-        builtins[ids["PatchVertices"]] = 3
+        builtins[ids["PatchVertices"]] = supplied
     roles = {key: role for role, key in ids.items()}
     remaining = {("position", lane)}
     if lane == 0:
@@ -156,15 +175,14 @@ def _check_lane(lane, ids, definitions, blocks):
                 _require(args[1:] == ["Function"])
                 uninitialized.add(key)
             elif op in ("OpAccessChain", "OpInBoundsAccessChain"):
-                pointers[key] = _access(args, roles, values)
+                pointers[key] = _access(args, roles, values, limits)
             elif op == "OpLoad":
                 _require(len(args) == 2)
                 if args[1] in builtins:
                     values[key] = builtins[args[1]]
                 elif args[1] == ids["input"]:
-                    # A whole-array copy is safe only for an exact three-point
-                    # declaration. GLSL often declares 32 points, but supplies three.
-                    _require(_shape(args[0], definitions) == "vec4[3]")
+                    # A whole-array copy must fit the chosen input patch exactly.
+                    _require(_shape(args[0], definitions) == f"vec4[{supplied}]")
                     arrays.add(key)
                 else:
                     _require(pointers.get(args[1], (None,))[0] == "input")
@@ -218,7 +236,7 @@ def _check_lane(lane, ids, definitions, blocks):
     raise vertices.IndirectOutput("Loop in tessellation control")
 
 
-def entry(text, name, language):
+def entry(text, name, language, *, supplied=3):
     from tests.conformance.interface import InterfaceChanged
 
     entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
@@ -229,8 +247,9 @@ def entry(text, name, language):
     if modes != [entry_id + " OutputVertices 3"]:
         raise InterfaceChanged("Expected three control points per triangle")
     _require(text.count("= OpFunction ") == 1 and "= OpUndef" not in text)
-    ids, definitions = _interface(text, set(slots.split()), name, language)
+    _require(supplied in (3, 32))
+    ids, definitions = _interface(text, set(slots.split()), name, language, supplied)
     blocks = _blocks(text)
     for lane in range(3):
-        _check_lane(lane, ids, definitions, blocks)
+        _check_lane(lane, ids, definitions, blocks, supplied)
     return symbol

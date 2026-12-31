@@ -163,6 +163,10 @@ void main() {{
 """
 
 
+def _point(i):
+    return i, i * i, 13 - 2 * i, 1 + i**3
+
+
 def expected(
     *,
     levels=False,
@@ -190,9 +194,7 @@ def expected(
         return [word for pixel in rows for word in pixel]
     pixels = []
     for start in range(1, 13, 3):
-        a, b, c = (
-            (i, i * i, 13 - 2 * i, 1 + i * i * i) for i in range(start, start + 3)
-        )
+        a, b, c = (_point(i) for i in range(start, start + 3))
         if levels:
             base = tuple(x * 0.25 + y * 0.75 for x, y in zip(a, b))
             a, b, c = base, base, tuple(x + y for x, y in zip(base, c))
@@ -232,7 +234,15 @@ void main() {{
 """
 
 
-def control_expected(*, patch_vertices):
+def control_expected(*, patch_vertices, input_points=3):
     """Scale the three active pixels on each row, retaining every guard."""
-    scale = 3 if patch_vertices else 2
-    return [x * scale if i % 16 < 12 else x for i, x in enumerate(expected())]
+    if input_points not in (3, 32):
+        raise ValueError("Unsupported input patch size")
+    scale = input_points if patch_vertices else 2
+    pixels = []
+    for patch in range(4):
+        start = 1 + input_points * patch
+        for i in (start + 1, start, start + 2):
+            pixels.extend(scale * x for x in _point(i))
+        pixels.extend((-11, -12, -13, -14))
+    return pixels

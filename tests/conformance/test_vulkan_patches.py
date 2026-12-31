@@ -40,12 +40,16 @@ def test_patch_draw_requires_all_three_stages_and_one_color(change):
         )
 
 
-@pytest.mark.parametrize("route", ["triangles", "quads", "isolines", "control"])
+@pytest.mark.parametrize(
+    "route", ["triangles", "quads", "isolines", "control", "control-32"]
+)
 def test_a_missing_tessellation_feature_never_falls_back_to_a_triangle(
     tmp_path, monkeypatch, route
 ):
     def unavailable(command, **kwargs):
         mode = "--control-triangles" if route == "control" else "--evaluate-" + route
+        if route == "control-32":
+            mode = "--control-32"
         assert command[1:5] == [mode, "v.spv", "f.spv", "domain"]
         assert command[6:] == ["c.spv", "e.spv", "g.spv", "--vulkan-memory-model"]
         return process.CommandResult(
@@ -304,3 +308,54 @@ void main() {{
     oracle = vulkan_patches.control_expected(patch_vertices=vertices)
     matches = pixels == struct.pack("<64f", *oracle)
     assert matches == (change in ("", "vertices", "patch"))
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize("case", ["first", "upper", "three"])
+def test_full_input_patch_still_emits_three_points(tmp_path, case):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    offset = 29 if case == "upper" else 0
+    scale = "3.0" if case == "three" else "float(gl_PatchVerticesIn)"
+    control = f"""#version 450
+layout(vertices = 3) out;
+layout(location = 0) in vec4 supplied[];
+layout(location = 0) out vec4 position[];
+void main() {{
+    position[gl_InvocationID] = supplied[gl_InvocationID + {offset}] * {scale};
+    if (gl_InvocationID == 0) {{
+        gl_TessLevelOuter[0] = 1.0;
+        gl_TessLevelOuter[1] = 1.0;
+        gl_TessLevelOuter[2] = 1.0;
+        gl_TessLevelInner[0] = 1.0;
+    }}
+}}
+"""
+    pixels = _capture(
+        tmp_path,
+        runtime,
+        device,
+        "control-32",
+        _module(tmp_path, "points.vert", vulkan_patches.VERTEX),
+        _module(tmp_path, "probe.tesc", control),
+        _module(tmp_path, "reader.tese", vulkan_patches.evaluation(patch_output=False)),
+        vulkan_patches.reader(4),
+    )
+    expected = vulkan_patches.control_expected(patch_vertices=True, input_points=32)
+    assert (pixels == struct.pack("<64f", *expected)) == (case == "first")
+    # Also check the last three distinct vertices of every patch and the
+    # exact frame produced by clamping the input count to the output count.
+    observed = []
+    for start in (1, 33, 65, 97):
+        for slot in (1, 0, 2):
+            i = start + slot + offset
+            observed.extend(
+                (3 if case == "three" else 32) * x
+                for x in (i, i * i, 13 - 2 * i, 1 + i**3)
+            )
+        observed.extend((-11, -12, -13, -14))
+    assert pixels == struct.pack("<64f", *observed)
