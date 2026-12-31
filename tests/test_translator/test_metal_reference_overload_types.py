@@ -243,9 +243,26 @@ def test_with_no_argument_type_the_direction_is_ambiguous():
         generator.metal_reference_parameter_qualifier(call, 0)
 
 
-@pytest.mark.parametrize("suffix", ["cu", "hip"])
+@pytest.mark.parametrize("suffix", ["cu", "hip", "hlsl"])
 def test_mixed_reference_overloads_on_metal(tmp_path, suffix):
-    code = _translate(tmp_path, suffix, (VALUE, REFERENCE), MIXED)
+    if suffix == "hlsl":
+        kernel = """
+        RWStructuredBuffer<float> arr : register(u0);
+        StructuredBuffer<int> ids : register(t1);
+        RWStructuredBuffer<float> results : register(u2);
+        float alter(int dst, float src) { return float(dst) + src; }
+        float alter(inout float dst, float src) { dst += src; return dst * 2.0; }
+        [numthreads(64, 1, 1)]
+        void CSMain(uint3 tid : SV_DispatchThreadID) {
+            uint i = tid.x;
+            float a = alter(arr[i + 1], 2.0);
+            float b = alter(ids[i], 4.0);
+            results[i] = a + b;
+        }
+        """
+        code = _translate(tmp_path, suffix, (), kernel)
+    else:
+        code = _translate(tmp_path, suffix, (VALUE, REFERENCE), MIXED)
     values = [(i - 32) * 0.125 for i in range(64)]
     ids = [i % 13 - 6 for i in range(64)]
     guard = bytes.fromhex("fc215681")
