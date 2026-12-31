@@ -78,7 +78,10 @@ def _supported(language: str, target: str, name: str) -> bool:
         return False
     if name in vulkan_tessellation.PROBES and (
         language == "wgsl"
-        or (name == "tessellation-winding-cw" and language in ("hlsl", "slang"))
+        or (
+            name in ("tessellation-winding-cw", vulkan_tessellation.POINTS)
+            and language in ("hlsl", "slang")
+        )
     ):
         return False
     if language == "wgsl" and (
@@ -230,8 +233,10 @@ def expected(name: str, language: str = ""):
         from tests.conformance import vulkan_patches
 
         words = vulkan_patches.expected(
+            domain=vulkan_tessellation.domain(name),
             levels=name == "tessellation-level-input",
             clockwise=name == "tessellation-winding-cw",
+            points=name == vulkan_tessellation.POINTS,
         )
         return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_geometry.TOPOLOGIES:
@@ -730,10 +735,10 @@ def _module(
     if language in ("hlsl", "slang"):
         code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
     if (geometry_probe or evaluation) and language in ("hlsl", "slang"):
-        if evaluation and not vulkan_tessellation.control_modes(code):
+        if evaluation and not vulkan_tessellation.control_modes(code, name):
             return None, {
                 "outcome": "interface-changed",
-                "message": "Expected equal spacing and counter-clockwise triangles",
+                "message": "Expected equal spacing and a matching hull topology",
             }
         # DXC can renumber a single input. Preserve the source array's
         # semantic, including when it is a member of a structure array.
@@ -936,11 +941,11 @@ def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=T
     if (
         differs
         and name in vulkan_tessellation.PROBES
-        and vulkan_tessellation.rotated(words, inputs)
+        and vulkan_tessellation.alternate(name, words, inputs)
     ):
         return dict(
             outcome="unavailable",
-            message="tessellator emitted a different first corner",
+            message="tessellator emitted a different legal corner order",
             execution=record,
         )
     if (
@@ -1148,17 +1153,21 @@ def run(items, selection, root: Path):
                 extra = name if name in vulkan_vertices.EXTRA else ""
                 options["capture"], reason = geometry(module.block_members, extra)
             if module and evaluation:
-                hull = language in ("hlsl", "slang")
+                domain = vulkan_tessellation.domain(name)
+                hull = language in ("hlsl", "slang") or domain == "isolines"
                 vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
                 if not reason:
                     control, reason = patch_fixture(
-                        "hull.tesc" if hull else "control.tesc",
-                        vulkan_patches.control(hull_modes=hull),
+                        f"{domain}-hull.tesc" if hull else f"{domain}-control.tesc",
+                        vulkan_patches.control(hull_modes=hull, domain=domain),
                     )
                 if not reason:
                     count = module.block_members
+                    points = name == vulkan_tessellation.POINTS
+                    primitive = "points" if points else domain
                     reader, reason = patch_fixture(
-                        f"reader-{count}.geom", vulkan_patches.reader(count)
+                        f"{primitive}-reader-{count}.geom",
+                        vulkan_patches.reader(count, domain=domain, points=points),
                     )
                     options["evaluation"] = (control, module.binary, reader)
             if reason:
@@ -1174,7 +1183,7 @@ def run(items, selection, root: Path):
                     break
                 continue
             if evaluation:
-                fragment, route = helper, "triangles"
+                fragment, route = helper, domain
             elif topology:
                 vertex, fragment = helper, reader
                 options["geometry"] = module.binary
