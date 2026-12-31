@@ -13,6 +13,16 @@ LANE_QUERIES = {
 }
 
 
+def import_software_lane_queries(program, intermediate):
+    """Read GLSL's reserved input names as lane queries before linking other sources."""
+    from ..semantics.rewrite import replace_identifier
+
+    program.annotations["glsl_software_subgroups"] = True
+    for operation, name in LANE_QUERIES.items():
+        if name in intermediate:
+            replace_identifier(program, name, WaveOpNode(operation, []))
+
+
 def is_lane_query(codegen, node):
     """Whether ``node`` is a lane query: a wave op or its call spelling."""
     if isinstance(node, WaveOpNode):

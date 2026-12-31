@@ -150,6 +150,7 @@ from .nested_namespace_names import (
     qualified_names,
     with_plain_structure_names,
 )
+from .number_typedefs import expand_number_typedefs
 from .numeric_limits_constants import (
     fold_numeric_limits_constants,
     numeric_limits_constant_template_names,
@@ -254,7 +255,7 @@ from .simd_group_template_overloads import (
     only_simd_group_overloads,
     overloads_simd_group_function,
 )
-from .source_analysis_cache import SourceAnalysisCache
+from .source_analysis_cache import SourceAnalysisCache, memoized
 from .specialization_arguments import spell_specialization_arguments
 from .specialized_member_types import specialized_member_type_template_names
 from .static_assertion_sources import asserting_template_names
@@ -537,6 +538,7 @@ class MetalPreprocessor(
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
         code = name_elaborated_types(normalize_typedef_declarators(code))
+        code = expand_number_typedefs(self, code)
         code = name_array_parameters(code)
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
@@ -3931,6 +3933,23 @@ class MetalPreprocessor(
         return instantiations, selected_partial_specializations
 
     def _reachable_function_spans(
+        self,
+        code: str,
+        excluded_spans: List[Tuple[int, int]],
+    ) -> Optional[List[Tuple[int, int]]]:
+        """The functions of ``code`` that an entry point calls, or ``None`` without any entry point.
+
+        Several steps in a row ask this about the same text, and the answer takes a scan of every declaration.
+        """
+        roots = self._additional_reachability_roots
+        spans = memoized(
+            self._source_analysis(code).values,
+            ("reachable functions", tuple(excluded_spans), roots),
+            lambda: self._find_reachable_function_spans(code, excluded_spans),
+        )
+        return None if spans is None else list(spans)
+
+    def _find_reachable_function_spans(
         self,
         code: str,
         excluded_spans: List[Tuple[int, int]],

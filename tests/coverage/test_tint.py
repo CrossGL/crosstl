@@ -486,6 +486,52 @@ def test_webgpu_runs_a_host_sized_translation_and_catches_a_wrong_word(monkeypat
     assert "lane 0" in wrong.detail and execution.STAND_IN in wrong.detail
 
 
+@pytest.mark.parametrize("single_group", [False, True])
+def test_translation_sends_only_host_workgroup_overrides(monkeypatch, single_group):
+    source = """
+@id(7) override crossgl_workgroup_size_x: u32;
+@id(8) override crossgl_workgroup_size_y: u32 = 2u;
+@id(9) override crossgl_workgroup_size_z: u32;
+@id(10) override user_constant: u32;
+"""
+    words = [0, 0xFFFFFFFF] * 32
+    expected = [0] * 65 + words
+
+    def run(payload):
+        native, generated, inputs, sizes, count, *dispatch = payload
+        assert native is None and generated == source and inputs == words
+        assert sizes == {"7": 1, "9": 1}
+        assert count == 65 and dispatch == ([None, True] if single_group else [])
+        return subprocess.CompletedProcess([], 0, stdout=json.dumps(expected)), ""
+
+    monkeypatch.setattr(tint, "_run", run)
+    values, error = tint.translation(source, words, 65, single_group=single_group)
+    assert values == expected and not error
+
+
+@pytest.mark.skipif(not tint.command(), reason="Dawn is not installed")
+@pytest.mark.parametrize("single_group", [False, True])
+def test_translation_readback_respects_workgroup_dimensions(single_group):
+    source = """
+@id(7) override crossgl_workgroup_size_x: u32;
+@id(8) override crossgl_workgroup_size_y: u32 = 2u;
+@id(9) override crossgl_workgroup_size_z: u32;
+@group(0) @binding(0) var<storage, read> inputs: array<u32>;
+@group(0) @binding(1) var<storage, read_write> output_words: array<u32>;
+@compute @workgroup_size(crossgl_workgroup_size_x, crossgl_workgroup_size_y, crossgl_workgroup_size_z)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.y == 1u) { output_words[id.x] = inputs[id.x] + 17u; }
+}
+"""
+    words = list(range(64))
+    values, error = tint.translation(source, words, 65, single_group=single_group)
+    if error == "no Vulkan adapter":
+        pytest.skip(error)
+    written = 1 if single_group else 64
+    expected = [i + 17 for i in range(written)] + [0xA5A5A5A5] * (65 - written)
+    assert values == expected + words, error
+
+
 @pytest.mark.skipif(not tint.command(), reason="Dawn is not installed")
 def test_workgroup_readback_checks_the_first_lane_and_the_trailing_guard():
     source = """

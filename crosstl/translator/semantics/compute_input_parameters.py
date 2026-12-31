@@ -43,7 +43,7 @@ from .builtin_input_reads import (
 )
 from .builtin_stage_identifiers import _stage_functions
 from .builtin_values import glsl_builtin_name
-from .declaration_scopes import FreshNames, ScopedRenamer, declared_names
+from .declaration_scopes import FreeReads, FreshNames, declared_names
 from .hub_types import iter_functions, iter_structs, type_from_node
 from .stage_varyings import stage_name, stages
 
@@ -167,22 +167,6 @@ def _value(builtin, declared):
     return value
 
 
-class _AliasReads(ScopedRenamer):
-    """Find free variable reads, respecting local declarations and keeping called functions intact."""
-
-    def __init__(self, function, aliases):
-        super().__init__(set(), lambda _: False)
-        self.reads = {}
-        names = set(aliases) - {p.name for p in function.parameters or []}
-        self.visit(function.body, dict.fromkeys(names))
-
-    def visit(self, node, renames):
-        if isinstance(node, A.IdentifierNode) and node.name in renames:
-            self.reads.setdefault(node.name, []).append(node)
-        else:
-            super().visit(node, renames)
-
-
 def _aliases(stage, target):
     """Compute inputs declared under a different name from the system value."""
     aliases = {}
@@ -256,7 +240,7 @@ def _full_inputs(entry, aliases, target):
 
 
 def _collect_reads(function, aliases, globals_, pending, target):
-    reads = _AliasReads(function, aliases).reads
+    reads = FreeReads(function, aliases).reads
     if not reads:
         return
     hidden = declared_names(function.body) | globals_

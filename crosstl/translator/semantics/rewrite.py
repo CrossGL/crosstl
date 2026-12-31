@@ -291,6 +291,22 @@ def set_child(node, field, key, new):
             setattr(node, name, new)
 
 
+def _clone_mapping(mapping):
+    # A child's copy hook can change the source before we reach its siblings.
+    entries = list(mapping.items())
+    # StageMap.items() includes repeated keys. Assigning by key would drop
+    # all but one entry point of each stage.
+    if isinstance(mapping, A.StageMap):
+        return A.StageMap((stage, clone(block)) for stage, block in entries)
+
+    # Keep the mapping type and its state (for example a default factory).
+    result = copy.copy(mapping)
+    for key, item in entries:
+        if isinstance(item, A.ASTNode):
+            result[key] = clone(item)
+    return result
+
+
 def clone(node):
     """Copy a structural subtree; types and metadata are shared, back links are cleared."""
     duplicate = copy.copy(node)
@@ -305,10 +321,21 @@ def clone(node):
         elif isinstance(value, A.ASTNode):
             copies[id(value)] = clone(value)
             setattr(duplicate, field, copies[id(value)])
-        elif isinstance(value, list) and any(isinstance(v, A.ASTNode) for v in value):
+        # An empty argument list or stage map may receive entries later.
+        # Never ask a container subclass for a Python truth value here.
+        elif isinstance(value, list) and (
+            (type(value) is list and not value)
+            or any(isinstance(v, A.ASTNode) for v in value)
+        ):
             copies[id(value)] = [
                 clone(v) if isinstance(v, A.ASTNode) else v for v in value
             ]
+            setattr(duplicate, field, copies[id(value)])
+        elif isinstance(value, dict) and (
+            (type(value) in (dict, A.StageMap) and not value)
+            or any(isinstance(item, A.ASTNode) for item in value.values())
+        ):
+            copies[id(value)] = _clone_mapping(value)
             setattr(duplicate, field, copies[id(value)])
     if isinstance(duplicate, A.FunctionCallNode):
         duplicate.name = duplicate.function

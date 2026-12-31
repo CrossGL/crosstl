@@ -82,9 +82,26 @@ def _translate(tmp_path, source, suffix, stage="mesh"):
     return code
 
 
+def test_mesh_input_index_is_declared_once_when_only_the_thread_id_is_read(tmp_path):
+    source = HLSL.replace(
+        "uint gi : SV_GroupIndex", "uint3 mesh_index : SV_GroupThreadID"
+    ).replace(
+        "SetMeshOutputCounts(30, 10);",
+        "uint gi = mesh_index.x; SetMeshOutputCounts(30, 10);",
+    )
+    code = _translate(tmp_path, source, ".hlsl")
+    inputs = code.split("@mesh(", 1)[1].split("{", 1)[0]
+    assert inputs.count("@builtin(local_invocation_index)") == 1
+    assert "@builtin(local_invocation_id) mesh_index: vec3<u32>" in inputs
+    assert "@builtin(local_invocation_index) mesh_index:" not in inputs
+
+
 def test_task_mesh_and_pixel_shader(tmp_path):
     code = _translate(tmp_path, HLSL, ".hlsl")
     assert "enable wgpu_mesh_shader;" in code
+    inputs = code.split("@mesh(", 1)[1].split("{", 1)[0]
+    assert inputs.count("@builtin(local_invocation_index)") == 1
+    assert "@builtin(local_invocation_index) gi: u32" in inputs
     assert "enable subgroups;" not in code
     # The payload the source fills is the one the task stage hands over.
     assert "var<task_payload> gp: Payload;" in code
@@ -107,6 +124,7 @@ def test_pixel_inputs_take_the_locations_of_the_mesh_outputs(tmp_path):
 
 def test_glsl_lines(tmp_path):
     code = _translate(tmp_path, GLSL, ".mesh")
+    assert code.count("@builtin(local_invocation_index)") == 1
     assert "@builtin(line_indices)" in code
     assert "@builtin(cull_primitive)" in code
     assert "@per_primitive @location(2) pp: vec2<f32>" in code

@@ -1824,6 +1824,13 @@ def _buffer_type(declaration):
     return slot, var_type, var_type.generic_args[0], source
 
 
+def _queue_name(var_type):
+    """The name of the append or consume buffer type ``var_type``, or an empty string."""
+    if isinstance(var_type, A.NamedType) and var_type.name in _QUEUES:
+        return var_type.name
+    return ""
+
+
 def _is_buffer_array(slot, var_type):
     """Whether a declaration of ``var_type`` declares an array of structured buffers."""
     element = getattr(var_type, "element_type", None)
@@ -1936,11 +1943,7 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False, split=frozen
         return None
     if target == "slang" and _same_layout(shape, target_rules):
         target_rules = "slang"
-    queue = (
-        var_type.name
-        if isinstance(var_type, A.NamedType) and var_type.name in _QUEUES
-        else ""
-    )
+    queue = _queue_name(var_type)
     array = _is_buffer_array(slot, var_type)
     # The generator's own struct copies cover single indexed buffers of structs of scalars and vectors only, so
     # queues, arrays of buffers and elements holding arrays, matrices or 16- and 64-bit values are lowered here.
@@ -1967,6 +1970,11 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False, split=frozen
             f"not {shape.stride}",
             target=target,
         )
+    return _store_as_words(declaration, slot, var_type, shape, inline, queue, array)
+
+
+def _store_as_words(declaration, slot, var_type, shape, inline, queue="", array=False):
+    """The :class:`_Buffer` of ``declaration``, which holds elements of ``shape`` as ``uint`` words from now on."""
     if queue:
         new_type = A.NamedType(queue, [A.NamedType(_words_struct_name(shape.words))])
         readonly = False

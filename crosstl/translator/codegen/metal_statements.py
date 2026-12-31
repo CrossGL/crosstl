@@ -6,7 +6,6 @@ from ...backend.common_ast import AssignmentNode as BackendAssignmentNode
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
-    ArrayNode,
     AssignmentNode,
     BinaryOpNode,
     BreakNode,
@@ -46,11 +45,18 @@ from .match_utils import (
     is_switch_lowerable_match,
 )
 from .matrix_compound_assignment import matrix_product_assignment
-from .mentioned_words import mentioned_words
 from .metal_array_copies import generate_metal_array_copy
 from .metal_debug_printf import metal_debug_printf_statement
+from .metal_identifier_uses import identifier_uses, unused_locals
 from .metal_narrow_storage_views import narrow_vector_storage_type
 from .metal_safe_math import precise_namespace_eligible
+
+_MATRIX_VALUE_TYPES = frozenset(
+    f"{component}{columns}x{rows}"
+    for component in ("float", "half", "double")
+    for columns in (2, 3, 4)
+    for rows in (2, 3, 4)
+)
 
 
 class MetalStatementMixin:
@@ -116,8 +122,8 @@ class MetalStatementMixin:
         return "".join(lines)
 
     def type_name_string(self, vtype):
-        if vtype is None:
-            return None
+        if vtype is None or type(vtype) is str:
+            return vtype
         if (
             hasattr(vtype, "name")
             or hasattr(vtype, "element_type")
@@ -419,19 +425,7 @@ class MetalStatementMixin:
         vtype = self.type_name_string(vtype)
         if not vtype:
             return False
-        mapped_type, array_suffix = split_array_type_suffix(self.map_type(vtype))
-        if array_suffix:
-            return False
-        for prefix in ("float", "half", "double"):
-            if not mapped_type.startswith(prefix):
-                continue
-            dimensions = mapped_type[len(prefix) :].split("x", 1)
-            return (
-                len(dimensions) == 2
-                and dimensions[0] in {"2", "3", "4"}
-                and dimensions[1] in {"2", "3", "4"}
-            )
-        return False
+        return self.map_type(vtype) in _MATRIX_VALUE_TYPES
 
     def is_builtin_value_constructor_type(self, vtype):
         return (
@@ -1100,69 +1094,19 @@ class MetalStatementMixin:
 
         code = ""
         previous_unused_declarations = self.current_unused_local_declaration_names
-        mentions = {}
+        unused = unused_locals(statements)
         try:
             for index, stmt in enumerate(statements):
                 self.current_unused_local_declaration_names = (
-                    self.unused_local_declaration_names_for_statement(
-                        stmt,
-                        statements[index + 1 :],
-                        mentions,
-                    )
+                    {unused[index]} if index in unused else set()
                 )
                 code += self.generate_statement(stmt, indent)
         finally:
             self.current_unused_local_declaration_names = previous_unused_declarations
         return code
 
-    def unused_local_declaration_names_for_statement(
-        self, stmt, remaining_statements, mentions
-    ):
-        """The local ``stmt`` declares when nothing after it reads the variable.
-
-        ``mentions`` remembers the words in each statement for the other declarations of the same block, so a
-        statement is searched for a name only when it has that word.
-        """
-        name = getattr(stmt, "name", None)
-        if not name or not isinstance(stmt, (VariableNode, ArrayNode)):
-            return set()
-        for index, following in enumerate(remaining_statements):
-            words = mentions.get(id(following))
-            if words is None:
-                words = mentions[id(following)] = mentioned_words(following)
-            if name in words:
-                following = remaining_statements[index:]
-                break
-        else:
-            return {name}
-        if self.statement_sequence_uses_identifier(following, name):
-            return set()
-        return {name}
-
-    def statement_sequence_uses_identifier(self, statements, name):
-        for stmt in statements:
-            if (
-                isinstance(stmt, (VariableNode, ArrayNode))
-                and getattr(stmt, "name", None) == name
-            ):
-                return False
-            if self.statement_uses_identifier(stmt, name):
-                return True
-        return False
-
-    def statement_uses_identifier(self, stmt, name):
-        if isinstance(stmt, VariableNode):
-            return self.node_uses_identifier(getattr(stmt, "initial_value", None), name)
-        if isinstance(stmt, ArrayNode):
-            return False
-        return self.node_uses_identifier(stmt, name)
-
-    def statement_body_uses_identifier(self, body, name):
-        if hasattr(body, "statements"):
-            return self.statement_sequence_uses_identifier(body.statements, name)
-        if isinstance(body, list):
-            return self.statement_sequence_uses_identifier(body, name)
-        return self.node_uses_identifier(body, name)
+    def node_uses_identifier(self, node, name):
+        return name in identifier_uses(node)
 
     def generate_for_initializer(self, init):
         if init is None:

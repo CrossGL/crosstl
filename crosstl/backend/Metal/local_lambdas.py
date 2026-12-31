@@ -971,11 +971,10 @@ class _FunctionRewrite:
         place = declared.index(bound[0])
         key = (template.span[0], slot)
         if key in lifted.copies:
+            if lifted.copies[key] is None:
+                # ``const_for_loop`` hands the lambda to itself and has a pass of its own, which unrolls it.
+                raise _NotLifted
             return lifted.copies[key], place
-        if name == "const_for_loop" and self.preprocessor._has_const_for_loop_contract(
-            self.code
-        ):
-            raise _NotLifted  # It has a pass of its own (preprocessing/integral_constant_parameters.py).
         extra = []
         names = {}
         for capture in lifted.captures:
@@ -988,8 +987,9 @@ class _FunctionRewrite:
                 )
             )
         kept = [value for index, value in enumerate(parameters) if index != slot]
+        name = self.fresh(f"{template.name}_{lifted.name}")
         # Before the body is written, because the template can hand the lambda to itself.
-        name = lifted.copies[key] = self.fresh(f"{template.name}_{lifted.name}")
+        lifted.copies[key] = None if self.is_unrolled(template) else name
         remaining = [value for value in declared if value is not bound[0]]
         lead = f"template <{', '.join(remaining)}>" if remaining else ""
         head = f"{result} {name}({', '.join([*kept, *extra])})"
@@ -999,6 +999,11 @@ class _FunctionRewrite:
         lifted.definitions.append(f"{lead}{body}\n")
         self.copied.add(template.name)
         return name, place
+
+    def is_unrolled(self, template: Any) -> bool:
+        """Whether ``template`` is the ``const_for_loop`` whose calls the preprocessor writes out itself."""
+        verified = self.preprocessor._const_for_loop_contract_verified
+        return verified and template.name == "const_for_loop"
 
     def with_calls(
         self, lifted: _Lifted, parameter: str, text: str, names: dict[str, str]

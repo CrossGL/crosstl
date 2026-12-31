@@ -1,7 +1,7 @@
 """CrossGL-to-Metal code generator."""
 
 import re
-from functools import cached_property
+from functools import cached_property, partial
 
 from ...backend.common_ast import AssignmentNode as BackendAssignmentNode
 from ...backend.common_ast import ReturnNode as BackendReturnNode
@@ -90,6 +90,7 @@ from .metal_constant_initializers import (
     metal_constant_initializer,
     restore_static_initializer_helpers,
 )
+from .metal_debug_printf import metal_debug_printf_expression
 from .metal_entry_return import (
     metal_entry_return_semantic_key,
 )
@@ -1380,9 +1381,27 @@ class MetalCodeGen(
             copy_double_words(scoped_ast, double_source)
         return scoped_ast
 
+    def _render_pointer_copy(self, ast, target_stage):
+        # Only the built-in renderer and rewrite consume this copy once.
+        # An override can retain it or pass it to the renderer a second time.
+        if (
+            getattr(self.render_program, "__func__", None)
+            is not MetalCodeGen.render_program
+            or getattr(self.rewrite_rendered_program, "__func__", None)
+            is not MetalProgramEntryMixin.rewrite_rendered_program
+        ):
+            return self.render_program(ast, target_stage)
+        rewrite = partial(self.rewrite_rendered_program, private_copy=ast)
+        return self._render_with_rewrite(ast, target_stage, rewrite)
+
     def render_program(self, ast, target_stage=None):
+        return self._render_with_rewrite(
+            ast, target_stage, self.rewrite_rendered_program
+        )
+
+    def _render_with_rewrite(self, ast, target_stage, rewrite):
         with self.metal_render_walks.suspended():
-            ast, target_stage = self.rewrite_rendered_program(ast, target_stage)
+            ast, target_stage = rewrite(ast, target_stage)
         with self.metal_render_walks.replaying():
             code = self.render_rewritten_program(ast, target_stage)
         return with_metal_buffer_sizes(code, self, ast)
@@ -2779,6 +2798,9 @@ class MetalCodeGen(
         wide_atomic = discarded_wide_atomic_call(self, expr)
         if wide_atomic is not None:
             return wide_atomic
+        printed = metal_debug_printf_expression(self, expr)
+        if printed is not None:
+            return printed
         expr = self.metal_matrix_builtins.step(expr) or expr
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
             return self.generate_assignment(expr, as_expression=True)
@@ -2953,45 +2975,6 @@ class MetalCodeGen(
             self.current_unsupported_glsl_buffer_block_local_variables = (
                 previous_unsupported_locals
             )
-
-    def node_uses_identifier(self, node, name):
-        if node is None:
-            return False
-        if isinstance(node, str):
-            return re.search(rf"\b{re.escape(name)}\b", node) is not None
-        if isinstance(node, IdentifierNode):
-            return getattr(node, "name", None) == name
-        if isinstance(node, VariableNode):
-            if (
-                getattr(node, "initial_value", None) is not None
-                or getattr(node, "var_type", None) is not None
-                or getattr(node, "vtype", None) is not None
-            ):
-                return self.node_uses_identifier(
-                    getattr(node, "initial_value", None),
-                    name,
-                )
-            return getattr(node, "name", None) == name
-        if isinstance(node, ArrayNode):
-            return False
-        if isinstance(node, dict):
-            return any(
-                self.node_uses_identifier(value, name) for value in node.values()
-            )
-        if isinstance(node, (list, tuple, set)):
-            return any(self.node_uses_identifier(value, name) for value in node)
-        if hasattr(node, "__dict__"):
-            for key, value in vars(node).items():
-                if key in {"name", "type_name", "var_type", "vtype", "parent"}:
-                    continue
-                if key in {"body", "if_body", "else_body", "statements"}:
-                    if self.statement_body_uses_identifier(value, name):
-                        return True
-                    continue
-                if self.node_uses_identifier(value, name):
-                    return True
-            return False
-        return False
 
     def generate_expression(self, expr):
         """Render a CrossGL AST expression into Metal expression syntax."""

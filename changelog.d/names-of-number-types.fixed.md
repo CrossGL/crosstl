@@ -1,0 +1,1 @@
+CrossGL sources may name vectors and matrices as other languages do: `int32_t2`, `float16_t3`, `uchar4`, `long3`, `vector<float, 3>` and `half2x2` work on every target. Slang's `c[0]` of a `float1` is its value, and a generic function with a `vector<T, N>` parameter takes a `float1`.

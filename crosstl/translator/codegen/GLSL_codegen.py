@@ -2913,6 +2913,7 @@ class GLSLCodeGen(
                 self.walk_ast,
                 self.map_operator,
             )
+        self.glsl_index_self_calls(ast)
         self.glsl_lowered_program = WalkedProgram(ast)
         target_stage = requested_stage_name(target_stage)
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
@@ -7982,18 +7983,7 @@ class GLSLCodeGen(
         )
         copied_nodes = {}
         clone = deepcopy(source_func, copied_nodes)
-        # Resource specialization changes bindings, not the proven control flow.
-        # Copy only facts attached to these exact source nodes, never by name.
-        for proven in (
-            self.glsl_software_subgroup_uniform_for_node_ids,
-            self.glsl_software_subgroup_uniform_if_node_ids,
-            self.glsl_software_subgroup_zero_trip_for_node_ids,
-        ):
-            proven.update(
-                id(copied_nodes[node_id])
-                for node_id in tuple(proven)
-                if node_id in copied_nodes
-            )
+        self.glsl_copy_control_flow(source_func, clone, copied_nodes)
         null_storage_pointer_parameters = {
             parameter_name
             for parameter_name, binding in bindings.values()

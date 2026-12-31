@@ -153,7 +153,9 @@ class MetalSourceOverloadMixin:
             )
         ):
             return f"as_type<{mapped_type}>"
-        return f"as_type<{target_type}>" if packed else name
+        # MLX's `bfloat16_t` is a name that CrossGL knows as well.
+        named = target_type != target_name and not target_type.startswith("bfloat")
+        return f"as_type<{target_type}>" if packed or named else name
 
     def metal_numeric_limits_expression(self, name, args=None):
         """Lower a concrete Metal numeric_limits call to an exact CrossGL value."""
