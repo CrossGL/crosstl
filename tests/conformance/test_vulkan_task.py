@@ -9,7 +9,10 @@ from . import native, process, runtimes, vulkan_draw, vulkan_mesh, vulkan_task
 from .test_vulkan_draw import _module
 
 
-@pytest.mark.parametrize("route", ["task", "task-workgroup-id", "task-payload-array"])
+@pytest.mark.parametrize(
+    "route",
+    ["task", "task-workgroup-id", "task-payload-array", "task-local-invocation-index"],
+)
 def test_task_needs_a_mesh_reader_and_a_producer(route):
     for change in ({"mesh": None}, {"task": ""}, {"geometry_shader": True}):
         with pytest.raises(ValueError, match="task fixture"):
@@ -130,7 +133,9 @@ def _render(tmp_path, route, task):
     if not device.available:
         pytest.skip(device.reason)
     reader = (
-        vulkan_task.ARRAY_MESH if route == "task-payload-array" else vulkan_task.MESH
+        vulkan_task.ARRAY_MESH
+        if route in ("task-payload-array", "task-local-invocation-index")
+        else vulkan_task.MESH
     )
     mesh = _module(tmp_path, "reader.mesh", reader, environment="vulkan1.2")
     fragment = _module(

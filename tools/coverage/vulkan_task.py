@@ -8,7 +8,9 @@ from .vulkan_vertices import IndirectOutput
 
 GROUP = "task-workgroup-id"
 ARRAY = "task-payload-array"
-PROBES = {"task": "stage", GROUP: "graphics", ARRAY: "graphics"}
+LANES = "task-local-invocation-index"
+PROBES = {"task": "stage", GROUP: "graphics", ARRAY: "graphics", LANES: "graphics"}
+_INPUTS = {GROUP: "WorkgroupId", LANES: "LocalInvocationIndex"}
 _STORAGE = "TaskPayloadWorkgroupEXT"
 _UINT = ("OpTypeInt", ["32", "0"])
 
@@ -16,7 +18,7 @@ _UINT = ("OpTypeInt", ["32", "0"])
 def _interface(slots, name, definitions, decorations, members):
     from tests.conformance.interface import InterfaceChanged
 
-    payload = group = None
+    payload = builtin = None
     for key, (op, args) in definitions.items():
         if op != "OpVariable" or args[1] == "Function":
             continue
@@ -27,7 +29,7 @@ def _interface(slots, name, definitions, decorations, members):
             if kind != "OpTypeStruct" or len(fields) != 1:
                 raise InterfaceChanged("Expected one task payload member")
             element = fields[0]
-            if name == ARRAY:
+            if name in (ARRAY, LANES):
                 op, args = definitions[element]
                 if op != "OpTypeArray" or mesh._int(args[1], definitions) != 2:
                     raise InterfaceChanged("Expected a two-element task payload array")
@@ -37,20 +39,23 @@ def _interface(slots, name, definitions, decorations, members):
             payload = key
         elif (
             storage == "Input"
-            and name == GROUP
-            and group is None
-            and decorations.pop(key, None) == ["BuiltIn", "WorkgroupId"]
-            and kind == "OpTypeVector"
-            and fields[1] == "3"
-            and definitions[fields[0]] == _UINT
+            and name in _INPUTS
+            and builtin is None
+            and decorations.pop(key, None) == ["BuiltIn", _INPUTS[name]]
         ):
-            group = key
+            if name == GROUP and kind == "OpTypeVector" and fields[1] == "3":
+                target = fields[0]
+            elif name != LANES:
+                raise InterfaceChanged("Expected a workgroup ID vector")
+            if definitions[target] != _UINT:
+                raise InterfaceChanged("Expected an unsigned task input")
+            builtin = key
         else:
             raise InterfaceChanged("Unexpected task shader resource")
-    required = {payload, group} if name == GROUP else {payload}
+    required = {payload, builtin} if name in _INPUTS else {payload}
     if None in required or set(slots.split()) != required or members or decorations:
         raise InterfaceChanged("Expected only the task payload and its declared inputs")
-    return payload, group
+    return payload, builtin
 
 
 def _instructions(text, entry):
@@ -76,17 +81,25 @@ def _instructions(text, entry):
             yield key, op, [aliases.get(arg, arg) for arg in args]
 
 
-def _launch(text, entry, definitions, payload, group, *, array):
+def _launch(text, entry, definitions, payload, builtin, name):
     """Only accept scalar writes, input copies and DXC's one-lane payload copy."""
+    indexed = name == LANES
     pointers = {payload: (payload,)}
-    if group:
-        pointers[group] = (group,)
+    if builtin:
+        pointers[builtin] = (builtin,)
     # Accept either a combined access chain or an intermediate pointer
     # to the array. The latter cannot itself be the target of a write.
-    pending = {(payload, 0, i) for i in range(2)} if array else {(payload, 0)}
+    if indexed:
+        # The fixed two-invocation workgroup covers the two elements exactly
+        # once only when each lane writes its own LocalInvocationIndex.
+        pending = {(payload, 0, builtin)}
+    elif name == ARRAY:
+        pending = {(payload, 0, i) for i in range(2)}
+    else:
+        pending = {(payload, 0)}
     paths = pending | {(payload, 0)}
-    if group:
-        paths.update((group, i) for i in range(3))
+    if name == GROUP:
+        paths.update((builtin, i) for i in range(3))
     values = {}
     launched = False
     for key, op, args in _instructions(text, entry):
@@ -96,17 +109,28 @@ def _launch(text, entry, definitions, payload, group, *, array):
             continue
         if op in ("OpAccessChain", "OpInBoundsAccessChain"):
             base = pointers.get(args[1], ())
-            indices = tuple(mesh._int(index, definitions) for index in args[2:])
+            indices = tuple(
+                (
+                    builtin
+                    if indexed and values.get(index) == (builtin,)
+                    else mesh._int(index, definitions)
+                )
+                for index in args[2:]
+            )
             if not base or not indices or base + indices not in paths:
                 raise IndirectOutput("Indirect task payload or input index")
             pointers[key] = base + indices
         elif op == "OpLoad":
             source = pointers.get(args[1], ())
-            if not source or (source[0] == payload and pending):
-                raise IndirectOutput("Uninitialized task load")
+            if not source or (source[0] == payload and (pending or indexed)):
+                raise IndirectOutput("Unverified task load")
             values[key] = source
-        elif op == "OpCompositeExtract" and group and values.get(args[1]) == (group,):
-            values[key] = (group, int(args[2]))
+        elif (
+            op == "OpCompositeExtract"
+            and name == GROUP
+            and values.get(args[1]) == (builtin,)
+        ):
+            values[key] = (builtin, int(args[2]))
         elif op == "OpBitcast":
             mesh._int(key, definitions)
         elif op == "OpStore":
@@ -121,15 +145,15 @@ def _launch(text, entry, definitions, payload, group, *, array):
                 continue
             elif (
                 path is None
-                and group
-                and values.get(value) == (group,)
+                and builtin
+                and values.get(value) == (builtin,)
                 and definitions[dest][0] == "OpVariable"
                 and definitions[dest][1][1] == "Function"
             ):
-                pointers[dest] = (group,)
+                pointers[dest] = (builtin,)
             else:
                 raise IndirectOutput("Unexpected task payload writer")
-        elif op == "OpControlBarrier" and not pending:
+        elif op == "OpControlBarrier" and not pending and not indexed:
             continue
         elif op == "OpEmitMeshTasksEXT" and not pending:
             from tests.conformance.interface import InterfaceChanged
@@ -153,16 +177,17 @@ def entry(text, name):
         raise InterfaceChanged("Expected one task shader")
     _, entry_id, symbol, slots = entries[0]
     modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\w+ (.+)$", text, re.M)
-    if modes != ["LocalSize 1 1 1"]:
-        raise IndirectOutput("Expected one task invocation")
+    width = 2 if name == LANES else 1
+    if modes != [f"LocalSize {width} 1 1"]:
+        raise IndirectOutput(f"Expected task workgroup size {width} x 1 x 1")
     decorations, members, definitions = vertices._annotations(text)
     # WorkgroupSize overrides LocalSize when both are present.
     for key, tag in list(decorations.items()):
         if tag == ["BuiltIn", "WorkgroupSize"]:
             values = mesh._values(key, definitions)
-            if [mesh._int(i, definitions) for i in values] != [1, 1, 1]:
-                raise IndirectOutput("Expected one task invocation")
+            if [mesh._int(i, definitions) for i in values] != [width, 1, 1]:
+                raise IndirectOutput(f"Expected task workgroup size {width} x 1 x 1")
             del decorations[key]
-    payload, group = _interface(slots, name, definitions, decorations, members)
-    _launch(text, entry_id, definitions, payload, group, array=name == ARRAY)
+    payload, builtin = _interface(slots, name, definitions, decorations, members)
+    _launch(text, entry_id, definitions, payload, builtin, name)
     return symbol

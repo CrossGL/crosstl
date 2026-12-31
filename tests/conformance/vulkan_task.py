@@ -39,9 +39,14 @@ void main() {
 
 def expected(name):
     """Two scissored draws expose group zero across the row and group one on the right."""
-    if name not in ("task", "task-workgroup-id", "task-payload-array"):
+    if name in ("task", "task-workgroup-id"):
+        second = 7
+    elif name == "task-payload-array":
+        second = 2
+    elif name == "task-local-invocation-index":
+        second = 1
+    else:
         raise ValueError(f"Unexpected task probe {name}")
-    second = 2 if name == "task-payload-array" else 7
     pixels = []
     for y in range(4):
         for x in range(4):
