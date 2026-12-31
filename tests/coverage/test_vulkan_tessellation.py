@@ -183,6 +183,29 @@ def test_directx_cannot_renumber_the_only_input_or_override_the_hull(
     assert module is None and result["outcome"] == "interface-changed"
 
 
+def test_isoline_companion_checks_both_references_and_keeps_every_word():
+    keys = ("00003-native", "00003-translated")
+    for side in keys:
+        companion = "visible-" + side
+        for status in (None, "diverged", "timeout", "unavailable", "preserved"):
+            records = {}
+            outputs = {}
+            for key in keys:
+                for label, first in ((key, 0), ("visible-" + key, 64)):
+                    records[label] = {"outcome": "preserved"}
+                    outputs[label] = np.arange(first, first + 64, dtype=np.uint32)
+            if status is None:
+                del records[companion]
+            else:
+                records[companion] = {"outcome": status}
+            vulkan_draws._join_control(3, records, outputs, "single-line patch")
+            for key in keys:
+                expected = status or "unavailable" if key == side else "preserved"
+                assert records[key]["outcome"] == expected
+                total = 128 if expected == "preserved" else 64
+                assert np.array_equal(outputs[key], np.arange(total))
+
+
 def _read(tmp_path, name, image):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     record = dict(runtime=runtime.id, status="executed", device=runtime.expect)
@@ -250,11 +273,31 @@ def test_compare_positions_before_clipping(name, before, after):
         (source.replace("location = 0", "location = 1"), translated),
         (source, translated.replace(f"[{last}] *", f"[{last + 1}] *")),
     ]
+    if name == evaluation.ISOLINES:
+        # The Vulkan reader slots lines by value. Exchanging their Y
+        # coordinates leaves the original two-line frame unchanged.
+        def exchanged(text):
+            y = "gl_TessCoord.y" if "gl_TessCoord.y" in text else "coord.y"
+            assert text.count(y) == 1
+            return text.replace(y, f"(0.5 - {y})")
+
+        controls.extend(
+            ((source, exchanged(translated)), (exchanged(source), translated))
+        )
     assert all(pair != row.sources for pair in controls)
     checked, devices = execution.run(
         [row, *(replace(row, sources=pair) for pair in controls)], runtime.id, workers=1
     )
     assert devices == [runtime.id]
+    if name == evaluation.ISOLINES:
+        wrong_line, bad_reference = checked[-2:]
+        assert wrong_line.outcome == "wrong" and wrong_line.runtime == runtime.id
+        # All 64 original words agree. Only the new patch changed slots.
+        assert "8 output words differ. The first, word 64," in wrong_line.detail
+        assert (
+            not bad_reference.runtime and "native probe diverged" in bad_reference.unrun
+        )
+        checked = checked[:-2]
     good, wrong, both, rebound, untrusted, unsafe = checked
     assert good.outcome == "supported" and good.runtime == runtime.id
     assert (
@@ -371,3 +414,23 @@ def test_point_mode_requires_its_execution_mode_and_fixed_slots(tmp_path):
     assert (
         _read(tmp_path, evaluation.POINTS, reference[:, [1, 2, 0, 3]])[0] == "diverged"
     )
+
+
+def test_one_line_patch_keeps_every_guard_and_endpoint():
+    from tests.conformance import vulkan_patches
+
+    with pytest.raises(ValueError):
+        vulkan_patches.control(domain="quads", single_first=True)
+    with pytest.raises(ValueError):
+        vulkan_patches.expected(single_first=True)
+    name = evaluation.ISOLINES
+    original = vulkan_draws.expected(name)
+    expected = vulkan_draws.expected(name, single_first=True)
+    assert original[:4].tolist() == expected[:4].tolist()
+    assert original[4:8].tolist() != expected[4:8].tolist() == expected[8:12].tolist()
+    assert original[8:].tolist() == expected[8:].tolist()
+    for index in (0, 4, 8, 12, 16, 20, 24, 28):
+        changed = expected.copy()
+        changed[index : index + 2] = expected[index : index + 2][::-1]
+        # Only active lines can have an alternative legal endpoint order.
+        assert evaluation.alternate(name, changed, expected) == (index in (0, 16, 20))

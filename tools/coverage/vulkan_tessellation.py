@@ -266,9 +266,12 @@ def alternate(name, words, expected):
         )
     if name == ISOLINES:
         for row, wanted in zip(words.reshape(4, 4, 4), expected.reshape(4, 4, 4)):
-            if not np.array_equal(row[2:], wanted[2:]):
+            # Single-line patches have a third clear pixel. Never accept
+            # swapping two words of a guard as another legal orientation.
+            n = 1 if np.array_equal(wanted[1], wanted[2]) else 2
+            if not np.array_equal(row[n:], wanted[n:]):
                 return False
-            for pixel, line in zip(row[:2], wanted[:2]):
+            for pixel, line in zip(row[:n], wanted[:n]):
                 if not (
                     np.array_equal(pixel, line)
                     or np.array_equal(pixel, line[[1, 0, 2, 3]])
