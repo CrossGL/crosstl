@@ -16,7 +16,9 @@ _TYPES = frozenset(
         "array-copy",
         "diagonal-matrix",
         "integer-literal-limits",
+        "matrix-array",
         "matrix-from-vectors",
+        "matrix-indexing",
         "non-square-matrix",
     }
 )
@@ -117,6 +119,10 @@ def _rule(name):
         return "vector compound assignments"
     if name == "matrix-from-vectors":
         return "matrix columns"
+    if name == "matrix-array":
+        return "matrix array elements"
+    if name == "matrix-indexing":
+        return "indexed matrix columns"
     if name == "array-copy":
         return "array copies"
     if name == "non-square-matrix":
@@ -159,6 +165,14 @@ def value(name, sample):
     if name == "matrix-from-vectors":
         # The columns are (s, 1) and (2, 3).
         return int(sample) + 120
+    if name == "matrix-array":
+        # Either the first top-left entry doubles or the final
+        # bottom-right one (weighted by 2**17) does.
+        s = int(sample)
+        return 262_145 * s + 86_560 if s % 2 else 2 * s + 568_128
+    if name == "matrix-indexing":
+        # Fixed terms contribute 210. Select (s, 1) or (2, 3).
+        return 213.5 if int(sample) % 2 else 210.5 + int(sample)
     if name == "array-copy":
         # a[0] stays s. The copy has 9 at the front and s + 3 at the end.
         return 11 * int(sample) + 12
@@ -297,28 +311,25 @@ def expected(name, inputs, threads):
     return values.view(np.uint32)
 
 
+def identify(rule, native, *buffers):
+    """Identify the source and lowered module, input words and complete host oracle."""
+    if not native:
+        return rule
+    source, assembly = native
+    digest = hashlib.sha256()
+    for data in (source.encode(), assembly.encode(), *(b.tobytes() for b in buffers)):
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return f"{rule}, reference {digest.hexdigest()}"
+
+
 def reference(name, inputs, threads, words, unwritten, *, native=None):
     import numpy as np
 
     result = np.full(threads * words, unwritten, np.uint32)
     active = expected(name, inputs, threads)
     result[: active.size] = active
-    rule = _rule(name)
-    if native:
-        # Matrix targets can share a Vulkan reference. Distinguish changed
-        # input programs, lowering, sample words and the entire host oracle.
-        source, assembly = native
-        digest = hashlib.sha256()
-        for data in (
-            source.encode(),
-            assembly.encode(),
-            inputs.tobytes(),
-            result.tobytes(),
-        ):
-            digest.update(len(data).to_bytes(8, "big"))
-            digest.update(data)
-        rule += f", reference {digest.hexdigest()}"
-    return result, name, active.size, rule
+    return result, name, active.size, identify(_rule(name), native, inputs, result)
 
 
 def mismatch(name, inputs, output, threads):

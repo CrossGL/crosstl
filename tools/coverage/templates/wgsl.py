@@ -134,7 +134,8 @@ WGSL = {
         "let v = vec4<f32>(fin[i], 1.0, 2.0, 3.0);\noutp[i] = v.wzyx.x + v.xy.y;"
     ),
     "matrix-vector-product": Template(
-        "let m = mat2x2<f32>(fin[i], 1.0, 2.0, 3.0);\nlet v = m * vec2<f32>(1.0, fin[i]);\noutp[i] = v.y;"
+        "let m = mat2x2<f32>(fin[i], 1.0, 2.0, 3.0);\nlet v = m * vec2<f32>(1.0, fin[i]);\n"
+        "outp[i] = select(32.0, v.y, v.x == 3.0 * fin[i]);"
     ),
     **operators.WGSL,
     **composites.WGSL,

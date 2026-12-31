@@ -134,7 +134,9 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
         "non-square-matrix",
         "array-copy",
         "diagonal-matrix",
+        "matrix-array",
         "matrix-from-vectors",
+        "matrix-indexing",
         "vector-compound-assignment",
     ],
 )
@@ -166,6 +168,12 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
     "name,old,new",
     [
         # The first row in HLSL corresponds to the formerly unread elements.
+        ("matrix-vector-product", "(1.0, fin[i]));", "(1.0, fin[i])); v.x = 0.0;"),
+        (
+            "matrix-vector-product",
+            "(1.0, fin[i]));",
+            "(1.0, fin[i])); v.x = asfloat(asuint(v.x) ^ 1u);",
+        ),
         ("diagonal-matrix", " + d;", " + d; e[0][1] = 1.0;"),
         ("diagonal-matrix", " + d;", " + d; e[0][0] = asfloat(asuint(e[0][0]) ^ 1u);"),
         # Adding w and then subtracting twice w after doubling can cancel.
@@ -304,6 +312,7 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
             "diagonal-matrix": "diagonal matrix sums",
             "vector-compound-assignment": "vector compound assignments",
             "matrix-from-vectors": "matrix columns",
+            "matrix-vector-product": "matrix-vector products",
             "non-square-matrix": "rectangular matrix products",
             "unsigned-vector-arithmetic": "unsigned vector arithmetic",
             "integer-literal-limits": "integer literal boundaries",

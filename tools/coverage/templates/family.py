@@ -56,6 +56,12 @@ GROW = (
 LVALUE_SUM = "values[0] + values[1] * 16.0 + values[2] * 256.0 + p.a * 4096.0 + p.b * 65536.0 + v.y * 1048576.0"
 # The sum of what an lvalue-increment probe counts, weighted so that each count stays recoverable.
 COUNT_SUM = "counts[0] + counts[1] * 8 + counts[2] * 256 + k * 8192 + c.x * 16384 + c.y * 524288"
+# Read the selected column before its components can round away or cancel
+# in the weighted sum. For input 0..15 the original is always in [210.5, 224.5].
+INDEXED_COLUMN = (
+    "bool first = iin[i] % 2 == 0;\n"
+    "bool intact = (first && c.x == f && c.y == 1.0) || (!first && c.x == 2.0 && c.y == 3.0);"
+)
 # Fills the named float[4] with iin[i], iin[i] + 1, iin[i] + 2 and iin[i] + 3.
 _FILL = "for (int k = 0; k < 4; k++) {{\n    {0}[k] = float(iin[i] + k);\n}}\n"
 
@@ -256,10 +262,12 @@ C_FAMILY = {
     # m[k] is column k; the column index of c depends on the input.
     "matrix-indexing": Template(
         "float f = float(iin[i]);\n$mat2 m = $mat2(f, 1.0, 2.0, 3.0);\n$vec2 c = m[iin[i] & 1];\n"
-        "outp[i] = m[1][0] * 100.0 + m[0].y * 10.0 + c.x + 0.5 * c.y;"
+        f"{INDEXED_COLUMN}\n"
+        "outp[i] = intact ? m[1][0] * 100.0 + m[0].y * 10.0 + c.x + 0.5 * c.y : 256.0;"
     ),
     "matrix-vector-product": Template(
-        "$mat2 m = $mat2(fin[i], 1.0, 2.0, 3.0);\n$vec2 v = m * $vec2(1.0, fin[i]);\noutp[i] = v.y;"
+        "$mat2 m = $mat2(fin[i], 1.0, 2.0, 3.0);\n$vec2 v = m * $vec2(1.0, fin[i]);\n"
+        "outp[i] = v.x == 3.0 * fin[i] ? v.y : 32.0;"
     ),
     # v takes a vector and two scalars, s splats one scalar, and each component of v scales its own power of ten.
     "vector-constructor": Template(
@@ -287,11 +295,13 @@ C_FAMILY = {
         "Pair a;\na.a = fin[i];\na.b = 2.0;\nPair b = a;\nb.a = 9.0;\noutp[i] = a.a * 10.0 + b.a + b.b;",
         PAIR,
     ),
-    # a[r][c] starts as 3r + c; the input picks the row whose last element it overwrites.
+    # The input selects one last-column element to overwrite. Keep the original
+    # sum and check the three elements outside it. The result lies in [-377, 543].
     "array-of-arrays": Template(
         "float a[2][3];\nfor (int r = 0; r < 2; r++) {\n    for (int c = 0; c < 3; c++) {\n"
         "        a[r][c] = float(r * 3 + c);\n    }\n}\na[iin[i] & 1][2] = fin[i];\n"
-        "outp[i] = a[1][2] * 100.0 + a[0][2] * 10.0 + a[1][0];"
+        "outp[i] = a[0][0] == 0.0 && a[0][1] == 1.0 && a[1][1] == 4.0\n"
+        "    ? a[1][2] * 100.0 + a[0][2] * 10.0 + a[1][0] : 1024.0;"
     ),
     # The input picks the component the probe writes and reads.
     "vector-dynamic-index": Template(
