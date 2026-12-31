@@ -231,7 +231,7 @@ class SpirvGlobalDeclarationMixin:
                 var_type, storage_class, node.name, initializer
             )
             if computed:
-                self.computed_initializers.append((var_id, initial_value))
+                self.computed_initializers.append((var_id, initial_value, node.name))
             if storage_class == "TaskPayloadWorkgroupEXT":
                 self.require_capability("MeshShadingEXT")
                 self.require_extension("SPV_EXT_mesh_shader")

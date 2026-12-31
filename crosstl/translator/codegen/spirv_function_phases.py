@@ -291,10 +291,17 @@ class SpirvFunctionPhaseMixin:
         """Give the private variables whose initializers SPIR-V has no constant for their first values."""
         saved, self.local_variables = self.local_variables, {}
         try:
-            for variable, value in self.computed_initializers:
+            for variable, value, _name in self.computed_initializers:
                 self.store_to_variable(variable, self.process_expression(value))
         finally:
             self.local_variables = saved
+
+    def refuse_initializers_that_never_run(self):
+        """Refuse the computed initializers of a library, which has no entry point that could store them."""
+        for _variable, _value, name in self.computed_initializers:
+            self.refuse_lowering(
+                f"SPIR-V module-scope variable {name} has an initializer that is not a constant expression"
+            )
 
     def emit_spirv_function_body(
         self,
