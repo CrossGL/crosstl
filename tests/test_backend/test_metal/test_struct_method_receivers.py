@@ -3,9 +3,6 @@
 import pytest
 
 import crosstl
-from crosstl.backend.Metal.crossgl_codegen.support import (
-    MetalStructMethodCallResolutionError,
-)
 from crosstl.backend.Metal.parenthesized_receivers import (
     unwrap_parenthesized_receivers,
 )
@@ -146,9 +143,9 @@ def test_buffer_element_receiver_reaches_other_targets(target, tmp_path):
     assert ".scaled(" not in output
 
 
-def test_mutating_call_on_a_value_is_refused(tmp_path):
-    with pytest.raises(MetalStructMethodCallResolutionError, match="const thread"):
-        translate("make(3.0f).reset(2.0f);", tmp_path)
+def test_mutating_call_on_a_value_changes_a_copy(tmp_path):
+    output = translate("make(3.0f).reset(2.0f);", tmp_path)
+    assert "Cell__reset_on_value(make(3.0), 2.0);" in output
 
 
 def test_call_in_a_function_no_entry_calls_is_not_refused(tmp_path):

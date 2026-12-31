@@ -35,6 +35,13 @@ _HLSL_DERIVATIVE_RE = re.compile(
 _HLSL_DRAW_BASE_RE = re.compile(
     r"(?<!:):\s*SV_Start(?:Vertex|Instance)Location0?\b", re.IGNORECASE
 )
+# A sampler reads the integers of a texture from Shader Model 6.7.
+_HLSL_INTEGER_TEXTURE_RE = re.compile(
+    r"\bTexture(?:1D|2D|3D|Cube)(?:Array)?\s*<\s*(?:min16)?u?int(?:16_t|32_t)?[1-4]?\s*>\s*(\w+)"
+)
+_HLSL_SAMPLED_RE = re.compile(
+    r"(?<!\.)\b(\w+)\s*(?:\[[^\]]*\]\s*)*\.\s*Sample(?:Level|Bias|Grad)?\s*\("
+)
 # Stages that need Direct3D 12: DXR libraries (Shader Model 6.3) and mesh
 # shading (Shader Model 6.5). The dx10/dx11 HLSL profiles refuse them.
 _HLSL_DIRECTX_12_STAGE_RE = re.compile(
@@ -88,6 +95,7 @@ _DXC_PROFILE_RE = re.compile(r"^(?P<stage>[a-z]+)_(?P<major>\d+)_(?P<minor>\d+)$
 _DXC_NATIVE_16_BIT_MINIMUM_PROFILE = (6, 2)
 _DXC_EXACT_WAVE_SIZE_MINIMUM_PROFILE = (6, 6)
 _DXC_GROUP_SHARED_LIMIT_MINIMUM_PROFILE = (6, 10)
+_DXC_INTEGER_SAMPLING_MINIMUM_PROFILE = (6, 7)
 _DXC_DRAW_BASE_MINIMUM_PROFILE = (6, 8)
 _DXC_COMPUTE_DERIVATIVES_MINIMUM_PROFILE = (6, 6)
 _DXC_NATIVE_16_BIT_ARGUMENTS = ("-enable-16bit-types",)
@@ -235,6 +243,12 @@ def hlsl_requires_native_16bit_types(source: str) -> bool:
     return _HLSL_NATIVE_16_BIT_TYPE_RE.search(code) is not None
 
 
+def samples_integers(code: str) -> bool:
+    """Whether HLSL source without comments and literals samples a texture of integers."""
+    textures = set(_HLSL_INTEGER_TEXTURE_RE.findall(code))
+    return bool(textures) and not textures.isdisjoint(_HLSL_SAMPLED_RE.findall(code))
+
+
 def minimum_shader_model(source: str, stage: str = "lib") -> tuple[int, int] | None:
     """Minimum model required by features of a stage or the complete library."""
 
@@ -250,6 +264,10 @@ def minimum_shader_model(source: str, stage: str = "lib") -> tuple[int, int] | N
     if _HLSL_GROUP_SHARED_LIMIT_RE.search(code) is not None:
         minimum_profile = max(
             minimum_profile or (0, 0), _DXC_GROUP_SHARED_LIMIT_MINIMUM_PROFILE
+        )
+    if samples_integers(code):
+        minimum_profile = max(
+            minimum_profile or (0, 0), _DXC_INTEGER_SAMPLING_MINIMUM_PROFILE
         )
     # A file can contain both vertex and fragment entries. Only vertex
     # shaders and libraries can consume the draw parameters.
@@ -395,6 +413,7 @@ def directx_target_profiles_for_source(source: str) -> tuple[str, ...]:
         or _HLSL_GROUP_SHARED_LIMIT_RE.search(code) is not None
         or _HLSL_DRAW_BASE_RE.search(code) is not None
         or _has_directx_12_stage_attribute(source, code)
+        or samples_integers(code)
         or _HLSL_WAVE_INTRINSIC_RE.search(code) is not None
     ):
         return _DIRECTX_12_TARGET_PROFILES
