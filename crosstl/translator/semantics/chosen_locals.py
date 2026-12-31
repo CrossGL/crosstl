@@ -112,11 +112,11 @@ def _is_step(node):
 class _Function:
     """The local variables and pointers of ``function``, and what each pointer is given.
 
-    Variables in workgroup memory are left out unless ``workgroup`` asks for them: :mod:`.memory_pointers` writes the
-    pointers into them.
+    Without ``workgroup``, variables in workgroup memory are left out: :mod:`.memory_pointers` writes the pointers into
+    them.
     """
 
-    def __init__(self, function, workgroup=False):
+    def __init__(self, function, workgroup=True):
         self.function = function
         self.pointers, self.variables, self.given = {}, {}, {}
         self.arrays = set()  # The pointers that are arrays of pointers.
@@ -349,7 +349,7 @@ class _Program:
         nodes = [node for functions in self.by_name.values() for node in functions]
         for node in nodes:
             if isinstance(getattr(node, "body", None), A.BlockNode):
-                self.functions[id(node)] = _Function(node)
+                self.functions[id(node)] = _Function(node, workgroup=False)
         functions = self.functions.values()
         if not any(f.pointers or any(f.parameters.values()) for f in functions):
             return
@@ -362,7 +362,7 @@ class _Program:
             self.names = FreshNames(self.program)
             for key, function in list(self.functions.items()):
                 if self.classes[key] and self._separate_names(function):
-                    self.functions[key] = _Function(function.function)
+                    self.functions[key] = _Function(function.function, workgroup=False)
             self.classes = {}
             self._needed()
             self._write()
