@@ -73,7 +73,9 @@ def test_opposite_errors_cannot_cancel_even_when_both_shaders_agree():
         )
 
 
-@pytest.mark.parametrize("name", [NAME, "bitwise-logic", "unsigned-negation"])
+@pytest.mark.parametrize(
+    "name", [NAME, "bitwise-logic", "unsigned-negation", "unsigned-float-conversion"]
+)
 def test_only_the_four_disjoint_blocks_can_be_launched_on_pocl(name):
     native = probes.build(construct_feature("opencl", name), "opencl").source
     assert opencl_compute._interface(native, name=name) == (("iin",), "float")

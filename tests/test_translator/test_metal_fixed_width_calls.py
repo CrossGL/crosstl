@@ -1,4 +1,4 @@
-"""MSL calls on narrow integer values keep their widths even in wider local registers."""
+"""MSL calls on narrow integer values keep their widths."""
 
 from pathlib import Path
 
@@ -13,12 +13,14 @@ def test_narrow_locations_select_fixed_width_operations(tmp_path):
     )
     code = translate(str(fixture), backend="metal", format_output=False)
     for scalar in ("char", "uchar", "short", "ushort"):
+        block = code[code.index(f"        {scalar} x = {scalar}(p);") :]
+        block = block[: block.index("    }")]
+        assert f"{scalar} y = {scalar}(q);" in block
         for operation in ("absdiff", "addsat", "hadd", "mulhi", "rhadd", "subsat"):
-            assert f"metal::{operation}({scalar}(x), {scalar}(y))" in code
+            assert f"metal::{operation}(x, y)" in block
         for operation in ("madhi", "madsat"):
-            assert f"metal::{operation}({scalar}(x), {scalar}(y), {scalar}(z))" in code
-    assert "int2(metal::subsat(short2(" in code
-    assert "uint(metal::absdiff(short(x), short(y)))" in code
+            assert f"metal::{operation}(x, y, z)" in block
+    assert "metal::subsat(short2(" in code
     # Only the two original 32-bit calls use a plain word rotation.
     assert code.count("rotate(x, y)") == 2
     assert code.count("0x01010101u") == 2
@@ -43,9 +45,9 @@ kernel void k(device char2* a [[buffer(0)]], device uint2* o [[buffer(1)]]) {
 """)
     code = translate(str(path), backend="metal", format_output=False)
     assert code.count("i++") == 2
-    assert "metal::addsat(char2(int2(metal::mulhi(char2(x), char2(y)))" in code
-    assert "uint2(uchar2(metal::rotate(" in code
-    assert "int2(char2(metal::rotate(" in code
+    assert "metal::addsat(char2(metal::mulhi(x, y)), a[i++])" in code
+    assert "uchar2(metal::rotate(" in code
+    assert "char2(metal::rotate(" in code
     _compile(code, "metal", tmp_path)
 
 

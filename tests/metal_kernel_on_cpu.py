@@ -17,10 +17,12 @@ STAND_INS = r"""
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <type_traits>
 #include <vector>
-using std::abs; using std::exp; using std::fabs;
+using std::exp; using std::fabs;
 typedef unsigned int uint;
 typedef unsigned char uchar;
+typedef unsigned short ushort;
 #define VECTORS(T) typedef T T##2 __attribute__((ext_vector_type(2))); typedef T T##3 __attribute__((ext_vector_type(3))); \
     typedef T T##4 __attribute__((ext_vector_type(4)));
 // Metal's long has 64 bits, that of Windows 32, and int64_t is another type on each system.
@@ -30,7 +32,9 @@ typedef unsigned long long ulong_;
 #define ulong ulong_
 #define int64_t long_
 #define uint64_t ulong_
+VECTORS(char) VECTORS(uchar) VECTORS(short) VECTORS(ushort)
 VECTORS(float) VECTORS(uint) VECTORS(int) VECTORS(long) VECTORS(ulong)
+// ``signed char`` and ``char`` are two types, so the vectors of bool have a type of their own.
 typedef signed char bool2 __attribute__((ext_vector_type(2)));
 typedef signed char bool3 __attribute__((ext_vector_type(3)));
 typedef signed char bool4 __attribute__((ext_vector_type(4)));
@@ -51,8 +55,8 @@ template <class T> struct width_of { static constexpr int value = 1; };
 template <class T, int N> struct width_of<T __attribute__((ext_vector_type(N)))> { static constexpr int value = N; };
 template <class T, int N> struct width_of<packed<T, N>> { static constexpr int value = N; };
 template <class R, class Part> void append(R& result, int& at, Part part) {
-    // Only the vectors of bool have elements of one byte.
-    auto converted = [](auto x) { if constexpr (sizeof(R) <= 4) return x != 0; else return x; };
+    constexpr bool boolean = std::is_same_v<R, bool2> || std::is_same_v<R, bool3> || std::is_same_v<R, bool4>;
+    auto converted = [](auto x) { if constexpr (boolean) return x != 0; else return x; };
     if constexpr (width_of<Part>::value == 1) result[at++] = converted(part);
     else for (int i = 0; i < width_of<Part>::value; ++i) result[at++] = converted(part[i]);
 }
@@ -95,6 +99,24 @@ template <int C, int R> typename matrix<C, R>::V operator*(matrix<C, R> m, typen
 template <int C, int R> typename matrix<R, C>::V operator*(typename matrix<C, R>::V v, matrix<C, R> m) {
     return transpose(m) * v;
 }
+// The integer functions, whose operands Metal does not convert to one type. Some C libraries declare abs in their way.
+#define abs abs_
+#define FUNCTIONS(T) \
+    inline T min(T a, T b) { return b < a ? b : a; } \
+    inline T max(T a, T b) { return a < b ? b : a; } \
+    inline T clamp(T a, T low, T high) { return min(max(a, low), high); } \
+    inline T abs(T a) { return a < T(0) ? T(-a) : a; } \
+    inline T select(T a, T b, bool c) { return c ? b : a; } \
+    VECTOR_FUNCTIONS(T, 2) VECTOR_FUNCTIONS(T, 3) VECTOR_FUNCTIONS(T, 4)
+#define VECTOR_FUNCTIONS(T, N) \
+    inline T##N min(T##N a, T##N b) { for (int i = 0; i < N; ++i) a[i] = min((T)a[i], (T)b[i]); return a; } \
+    inline T##N max(T##N a, T##N b) { for (int i = 0; i < N; ++i) a[i] = max((T)a[i], (T)b[i]); return a; } \
+    inline T##N clamp(T##N a, T##N low, T##N high) { return min(max(a, low), high); } \
+    inline T##N abs(T##N a) { for (int i = 0; i < N; ++i) a[i] = abs((T)a[i]); return a; } \
+    inline T##N select(T##N a, T##N b, bool##N c) { for (int i = 0; i < N; ++i) a[i] = c[i] ? b[i] : a[i]; return a; }
+FUNCTIONS(char) FUNCTIONS(uchar) FUNCTIONS(short) FUNCTIONS(ushort) FUNCTIONS(int) FUNCTIONS(uint)
+inline float abs(float value) { return std::fabs(value); }
+namespace metal { using ::min; using ::max; using ::clamp; using ::abs; using ::select; }
 template <class T, class F> T as_type(F value) { return __builtin_bit_cast(T, value); }
 #define kernel
 #define constant const
@@ -107,9 +129,9 @@ _OTHER_SPACES = re.compile(
     r"inline (?:constant|(?:const )?(?:device|threadgroup)) \w+ ?& ?\w+\([^)]*\) \{\n.*?\n\}\n",
     re.S,
 )
-_VECTOR_CALL = re.compile(r"\b((?:float|u?int|u?long|bool)[234])\(")
+_VECTOR_CALL = re.compile(r"\b((?:float|u?char|u?short|u?int|u?long|bool)[234])\(")
 _PARAMETER = re.compile(
-    r"(constant|device|uint3?|uint2) ?([^,\[]*?)\s*\[\[(?:buffer\((\d+)\)|(thread_position_in_grid))\]\]"
+    r"(constant|device|u(?:int|short)[23]?) ?([^,\[]*?)\s*\[\[(?:buffer\((\d+)\)|(thread_position_in_grid))\]\]"
 )
 
 
@@ -128,7 +150,7 @@ def run_metal_kernel(tmp_path, metal, buffers, threads=1):
     arguments = []
     for space, declared, index, _position in _PARAMETER.findall(signature.group(2)):
         if not index:
-            position = "uint3{i, 0, 0}" if space == "uint3" else "i"
+            position = f"{space}{{({space[:-1]})i}}" if space[-1] in "23" else "i"
             arguments.append(position)
             continue
         kind = declared.rsplit("&" if "&" in declared else "*", 1)[0].strip()

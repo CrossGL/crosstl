@@ -237,3 +237,39 @@ def test_hlsl_static_global_keeps_its_initializer(tmp_path):
     flat = _flat(_translate(tmp_path, source, "directx"))
     assert "static int g = 5;" in flat, flat
     assert "static float2 h = float2(1.0, 2.0);" in flat, flat
+
+
+def test_static_names_are_collected_only_on_the_first_move(monkeypatch):
+    from crosstl.translator.semantics import static_locals
+
+    visits = []
+
+    def count(name):
+        original = getattr(static_locals, name)
+
+        def collect(program):
+            visits.append(name)
+            return original(program)
+
+        monkeypatch.setattr(static_locals, name, collect)
+
+    count("_constant_names")
+    count("_declared_names")
+    fixed = _parse("""shader Test {
+        int value() { static const int n = 7; return n; }
+    }""")
+    assert hoist_static_locals(fixed, "vulkan") == 0
+    assert not visits
+
+    two = _parse("""shader Test {
+        int value() {
+            { static int n = 5; ++n; }
+            static int n = 7;
+            return ++n;
+        }
+        int later() { int value_n = 3; return value_n; }
+    }""")
+    assert hoist_static_locals(two, "vulkan") == 2
+    assert visits == ["_constant_names", "_declared_names"]
+    assert [g.name for g in two.global_variables] == ["value_n_1", "value_n_2"]
+    assert _identifiers(two.functions[0].body, []) == ["value_n_1", "value_n_2"]

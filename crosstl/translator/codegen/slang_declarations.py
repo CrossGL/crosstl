@@ -7,6 +7,7 @@ from ..ast import (
     ReferenceType,
 )
 from ..matrix_shape import matrix_type_spelling
+from ..semantics.program_constants import is_program_constant
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from .array_utils import (
     format_c_style_array_declaration,
@@ -23,6 +24,7 @@ from .enum_utils import (
 )
 from .slang_declaration_modifiers import (
     one_interpolation_modifier,
+    slang_matrix_orientation,
     slang_precise_prefix,
 )
 from .slang_rasterizer_order import slang_rasterizer_ordered_type
@@ -221,6 +223,9 @@ class SlangDeclarationsMixin:
 
         if slang_precise_prefix(node):
             qualifiers.append("precise")
+        orientation = slang_matrix_orientation(node)
+        if orientation is not None and is_program_constant(node):
+            qualifiers.append(orientation)
 
         if not qualifiers:
             return ""

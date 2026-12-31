@@ -197,6 +197,40 @@ def test_array_constructors_become_initializer_lists_or_locals(target):
     assert isinstance(pair.arguments[0], A.ArrayLiteralNode)
 
 
+def test_indexed_arguments_do_not_need_array_constructor_state(monkeypatch):
+    from crosstl.translator.semantics import array_values
+
+    def unexpected(*args):
+        pytest.fail("an ordinary call needs no temporary for an array constructor")
+
+    program = parse("""shader K {
+        float f(float x) { return x; }
+        float read(float data[3]) { return f(data[1]); }
+    }""")
+    monkeypatch.setattr(array_values, "_declared_names", unexpected)
+    assert hoist_array_constructors(program, "vulkan") == 0
+
+
+@pytest.mark.parametrize("form", ["string", "name", "index"])
+def test_constructor_as_a_named_or_indexed_callee_in_a_stage(form):
+    program = parse("shader K { compute { void main() {} } }")
+    scalar = A.PrimitiveType("int")
+    size = A.LiteralNode(2, scalar)
+    callee = {
+        "string": "int[2]",
+        "name": A.IdentifierNode("int[2]"),
+        "index": A.ArrayAccessNode(A.IdentifierNode("int"), size),
+    }[form]
+    elements = [A.LiteralNode(i, scalar) for i in (7, 9)]
+    declaration = A.VariableNode(
+        "array", A.ArrayType(scalar, size), A.FunctionCallNode(callee, elements)
+    )
+    _entry_statements(program).append(declaration)
+    hoist_array_constructors(program, "vulkan")
+    assert isinstance(declaration.initial_value, A.ArrayLiteralNode)
+    assert declaration.initial_value.elements == elements
+
+
 def test_glsl_keeps_array_constructors_as_values():
     program = parse(ASSIGNED_CGL)
 

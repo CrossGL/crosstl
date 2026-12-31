@@ -172,7 +172,26 @@ def test_slang_has_one_interpolation_modifier(tmp_path, written, kept):
     assert result.accepted, f"{result.log}\n{code}"
 
 
-def test_slang_has_no_centroid_without_perspective(tmp_path):
-    source = "float4 main(noperspective centroid float2 uv : TEXCOORD0) : SV_Target { return uv.xyxy; }"
-    with pytest.raises(ValueError, match="both noperspective and centroid"):
-        _translated(tmp_path, source, "slang")
+@pytest.mark.parametrize(
+    "placement, evaluation",
+    [
+        ("centroid", "EvaluateAttributeAtCentroid"),
+        ("sample", "EvaluateAttributeAtSample"),
+    ],
+)
+def test_slang_evaluates_noperspective_fragment_inputs(tmp_path, placement, evaluation):
+    source = (
+        f"float4 main(noperspective {placement} float2 uv : TEXCOORD0) : SV_Target "
+        "{ return uv.xyxy; }"
+    )
+    code = _translated(tmp_path, source, "slang")
+    assert "main(noperspective float2 uv" in code
+    assert f"uv = {evaluation}(uv" in code
+    assert code.index(evaluation) < code.index("return uv.xyxy;")
+    if placement == "sample":
+        assert "SV_SampleIndex" in code
+        assert re.search(r"EvaluateAttributeAtSample\(uv, [^;]*gl_SampleID", code)
+    if validators.missing("slang"):
+        pytest.skip("no Slang compiler")
+    result = validators.validate("slang", code, "fragment")
+    assert result.accepted, f"{result.log}\n{code}"

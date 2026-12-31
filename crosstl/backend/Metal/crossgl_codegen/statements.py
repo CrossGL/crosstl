@@ -917,6 +917,11 @@ class MetalStatementMixin:
             expected_type, arguments, is_main, location, receiver_address_space
         )
 
+    def is_braced_matrix(self, value, metal_type):
+        return isinstance(value, InitializerListNode) and (
+            self.metal_matrix_type_parts(metal_type) is not None
+        )
+
     def is_pointer(self, metal_type):
         return bool(metal_type) and (
             self.pointer_element_type(self.resolve_type_alias(metal_type)) is not None

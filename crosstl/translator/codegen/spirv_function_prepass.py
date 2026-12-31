@@ -31,6 +31,8 @@ from .spirv_values import (
     UnsupportedSPIRVFeatureError,
 )
 
+_SIZED_NAMES = {"f32": "float", "i32": "int", "u32": "uint", "f64": "double"}
+
 
 class SpirvFunctionPrepassMixin:
     """Function prepass members of ``VulkanSPIRVCodeGen``."""
@@ -1003,7 +1005,12 @@ class SpirvFunctionPrepassMixin:
         primitive_name = self.normalize_primitive_name(type_name)
         if primitive_name == self.BFLOAT16_TYPE_NAME:
             type_name = primitive_name
-        return re.sub(r"\s+", "", str(type_name))
+        # CUDA's and HIP's readers write ``f32`` where an inferred type is ``float``.
+        return re.sub(
+            r"\b(?:[fiu]32|f64)\b",
+            lambda sized: _SIZED_NAMES[sized[0]],
+            re.sub(r"\s+", "", str(type_name)),
+        )
 
     def call_argument_type_name(self, arg) -> Optional[str]:
         if reads_storage_buffer_element(self, arg):

@@ -236,7 +236,7 @@ class SlangGeometryStagesMixin:
                     member, getattr(node, "args", []), receiver_type
                 )
         finally:
-            self.variable_types = saved_variable_types
+            self.variable_types = self.local_variable_types = saved_variable_types
 
     def validate_slang_geometry_stream_call(self, member, args, receiver_type):
         expected_arities = self.SLANG_GEOMETRY_STREAM_METHOD_ARITIES.get(member)

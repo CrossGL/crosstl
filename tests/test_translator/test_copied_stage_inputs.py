@@ -4,14 +4,21 @@ An entry point takes a structure without nested ones, matrices or arrays where t
 into the declared structure. Its helpers read that structure by name, so they receive the copy.
 """
 
+import pickle
 import re
 import struct
 
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
+from crosstl.translator.codegen.slang_codegen import SlangCodeGen
+from crosstl.translator.lexer import Lexer
+from crosstl.translator.parser import Parser
+from crosstl.translator.semantics.builtin_input_reads import bind_raw_entry_inputs
 from tests.conformance import native, vulkan_draw
 from tests.conformance.test_vulkan_draw import _module
+from tests.stage_link_helpers import _spirv
 from tests.test_translator.test_memory_pointers import _vulkan_runtime
 from tools.coverage import validators
 
@@ -124,15 +131,32 @@ shader main {
 """
 
 
-def _shadowed(tmp_path, target):
+OVERLOADED = """
+shader main {
+    fragment {
+        float leaf() { return value; }
+        float choose(float x) { return x + leaf(); }
+        float choose(vec3 y) { return y.x; }
+        vec4 main(float value @ TEXCOORD0) @ gl_FragColor {
+            return vec4(choose(vec3(7.0)) + choose(0.0) - value);
+        }
+    }
+}
+"""
+
+
+def _shadowed(tmp_path, target, source=SHADOWED):
     path = tmp_path / "shadowed.cgl"
-    path.write_text(SHADOWED, encoding="utf-8")
+    path.write_text(source, encoding="utf-8")
     return crosstl.translate(str(path), target, format_output=False)
 
 
-@pytest.mark.parametrize("target", ["opengl", "vulkan", "wgsl"])
+@pytest.mark.parametrize("target", LANGUAGES)
 def test_helpers_can_hide_the_name_of_the_copy(tmp_path, target):
     code = _shadowed(tmp_path, target)
+    if target in {"directx", "slang"}:
+        assert "loop_item(input)" in code
+        assert "shade(copy, input)" in code
     language = LANGUAGES[target]
     if not validators.available(language):
         pytest.skip(f"no {language} compiler")
@@ -149,18 +173,36 @@ def test_metal_passes_the_stage_input_and_the_argument_separately(tmp_path):
     assert "x += float(input);" in code
 
 
-def test_the_copy_is_only_read_where_the_input_is_visible(tmp_path):
+@pytest.mark.parametrize(
+    "target, source",
+    [
+        pytest.param("opengl", SHADOWED, id="glsl"),
+        pytest.param("directx", SHADOWED, id="hlsl"),
+        pytest.param("slang", SHADOWED, id="slang"),
+        pytest.param("directx", OVERLOADED, id="hlsl-overloads"),
+        pytest.param("slang", OVERLOADED, id="slang-overloads"),
+    ],
+)
+def test_the_copy_is_only_read_where_the_input_is_visible(tmp_path, target, source):
     if not _vulkan_runtime():
         pytest.skip("no host Vulkan runtime with vkrun")
-    code = _shadowed(tmp_path, "opengl")
-    location = re.search(r"layout\(location = (\d+)\) in vec2 ", code)[1]
+    code = _shadowed(tmp_path, target, source)
+    _check_draw(tmp_path, code, target, scalar=source == OVERLOADED)
+
+
+def _check_draw(tmp_path, code, target, *, scalar):
+    if target == "opengl":
+        location = int(re.search(r"layout\(location = (\d+)\) in vec2 ", code)[1])
+        fragment = _module(tmp_path, "shade.frag", code)
+    else:
+        location = 0
+        fragment = _spirv(tmp_path, code, target, "fragment")
+    vertex = vulkan_draw.vertex(location, scalar=scalar)
     native.execute_vulkan_draw(
         {
             "directory": tmp_path,
-            "vertex": _module(
-                tmp_path, "tiles.vert", vulkan_draw.vertex(int(location))
-            ),
-            "binary": _module(tmp_path, "shade.frag", code),
+            "vertex": _module(tmp_path, "tiles.vert", vertex),
+            "binary": fragment,
             "entry": "main",
             "colors": 1,
             "runtime": "vulkan",
@@ -168,3 +210,80 @@ def test_the_copy_is_only_read_where_the_input_is_visible(tmp_path):
     )
     # The varying at each pixel center cancels the free reads in the helpers.
     assert (tmp_path / "pixels.bin").read_bytes() == struct.pack("<64f", *([7.0] * 64))
+
+
+@pytest.mark.parametrize("target", ["directx", "slang"])
+def test_vertex_helper_forwards_the_input_under_a_distinct_name(tmp_path, target):
+    source = """
+    shader main {
+        vertex {
+            float leaf() { return value.x; }
+            float shade(float value) { return value + leaf(); }
+            vec4 main(vec2 value @ TEXCOORD0) @ gl_Position {
+                return vec4(shade(1.0), value.y, 0.0, 1.0);
+            }
+        }
+    }
+    """
+    code = _shadowed(tmp_path, target, source)
+    assert "shade(1.0, value)" in code
+    assert re.search(r"leaf\(cgl_value\w*\)", code)
+    language = LANGUAGES[target]
+    if not validators.available(language):
+        pytest.skip(f"no {language} compiler")
+    result = validators.validate(language, code, "vertex")
+    assert result.accepted, result.log
+
+
+RAW_SHADOWED = """
+shader main {
+    fragment {
+        float leaf() { return value; }
+        float shade(float value) { return value + leaf(); }
+        vec4 main(float value @ TEXCOORD0) @ gl_FragColor {
+            return vec4(shade(7.0) - value);
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "target, generator", [("directx", HLSLCodeGen), ("slang", SlangCodeGen)]
+)
+@pytest.mark.parametrize(
+    "source", [RAW_SHADOWED, OVERLOADED], ids=["shadow", "overload"]
+)
+def test_generating_from_a_parsed_tree_preserves_the_entry_input(
+    tmp_path, target, generator, source
+):
+    tree = Parser(Lexer(source).get_tokens()).parse()
+    before = pickle.dumps(tree)
+    output = generator()
+    code = output.generate(tree)
+    assert pickle.dumps(tree) == before
+    assert output.generate(tree) == code
+    assert pickle.dumps(tree) == before
+    if source == RAW_SHADOWED:
+        assert "shade(7.0, value)" in code
+    else:
+        assert "choose(0.0, value)" in code
+    if not _vulkan_runtime():
+        pytest.skip("no host Vulkan runtime with vkrun")
+    _check_draw(tmp_path, code, target, scalar=True)
+
+
+@pytest.mark.parametrize("target", ["directx", "slang"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        RAW_SHADOWED.replace("return value;", "return 1.0;"),
+        RAW_SHADOWED.replace(
+            "shade(float value) { return value", "shade(float x) { return x"
+        ),
+    ],
+    ids=["hidden-but-never-read", "visible-in-all-helpers"],
+)
+def test_raw_entry_inputs_only_copy_a_program_that_needs_new_arguments(target, source):
+    tree = Parser(Lexer(source).get_tokens()).parse()
+    assert bind_raw_entry_inputs(tree, target) is tree
