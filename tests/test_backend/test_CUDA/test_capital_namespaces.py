@@ -5,7 +5,6 @@ import re
 import pytest
 
 import crosstl
-from crosstl.backend.CUDA.namespace_qualifiers import NamespaceMemberCollisionError
 from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 
 KERNEL = 'extern "C" __global__ void k(int* o)'
@@ -103,10 +102,11 @@ def test_a_kernel_in_such_a_namespace_is_translated(tmp_path, target):
 
 
 def test_a_member_does_not_become_the_global_with_its_name(tmp_path):
-    """``NS::K`` was the other ``K`` here."""
     source = "constexpr int K = 9; namespace NS { constexpr int K = 3; } "
-    with pytest.raises(NamespaceMemberCollisionError):
-        translate(tmp_path, source + KERNEL + " { o[0] = NS::K; }")
+    code = translate(tmp_path, source + KERNEL + " { o[0] = NS::K * 10 + K; }")
+    code = "#define __constant__ static\n" + code
+    code += "\nfloat* o;\nvoid compute_main() { int v; k(&v); o[0] = v; }\n"
+    assert run_on_host(tmp_path, code, {"o": [-1]})["o"] == [39]
 
 
 def test_a_macro_with_a_block_is_still_skipped(tmp_path):
