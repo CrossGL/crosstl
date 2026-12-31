@@ -29,6 +29,7 @@ from __future__ import annotations
 from .bits import ABS, BITS, HIGH, LOW, PREFIX, WITH_LOW, render
 
 __all__ = [
+    "BESSEL_PHASE",
     "COS",
     "SIN",
     "TAN",
@@ -37,6 +38,7 @@ __all__ = [
     "sources",
 ]
 
+BESSEL_PHASE = PREFIX + "bessel_phase"
 SIN = PREFIX + "sin"
 COS = PREFIX + "cos"
 TAN = PREFIX + "tan"
@@ -447,6 +449,27 @@ dvec3 {_REM_PIO2}(double x) {{
     return dvec3(y0, y1, double(quadrant));
 }}"""
 
+# Only the Bessel asymptotic forms call this, with finite x >= 2.
+# They also need cos(2*x) separately to recover a cancelling sum.
+_BESSEL_PHASE_SOURCE = f"""@source_license(fdlibm)
+@precise
+dvec2 {BESSEL_PHASE}(double x) {{
+    dvec3 y = {_REM_PIO2}(x);
+    uint n = uint(int(y.z));
+    double s = {_KSIN}(y.x, y.y, 1);
+    double c = {_KCOS}(y.x, y.y);
+    if (n == 0u) {{
+        return dvec2(s, c);
+    }}
+    if (n == 1u) {{
+        return dvec2(c, -s);
+    }}
+    if (n == 2u) {{
+        return dvec2(-s, -c);
+    }}
+    return dvec2(-c, s);
+}}"""
+
 _SIN_SOURCE = f"""@source_license(fdlibm)
 @precise
 double {SIN}(double x) {{
@@ -520,6 +543,7 @@ def sources() -> list[tuple[str, str]]:
         (_KTAN, render(_KTAN_SOURCE, _CONSTANTS)),
         (_REM_PIO2_LARGE, render(_large_reduction(), _CONSTANTS)),
         (_REM_PIO2, render(_REM_PIO2_SOURCE, _CONSTANTS)),
+        (BESSEL_PHASE, _BESSEL_PHASE_SOURCE),
         (SIN, render(_SIN_SOURCE, _CONSTANTS)),
         (COS, render(_COS_SOURCE, _CONSTANTS)),
         (TAN, render(_TAN_SOURCE, _CONSTANTS)),

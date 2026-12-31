@@ -468,8 +468,9 @@ def _waves(order):
     double q;
     {' else '.join(pieces)}
     q = q / x;
-    double far = sin(x);
-    double near = cos(x);
+    dvec2 phase = {{p}}bessel_phase(x);
+    double far = phase.x;
+    double near = phase.y;
     {waves}
     if (x < {constant(2.0**1023)}) {{
         double z = {sign}cos(x + x);
@@ -494,6 +495,13 @@ def _small(order, second):
 
 # The functions that several definitions call.
 SHARED_BINARY64 = {
+    # On targets with no native double trigonometry, libm_binary64 specializes
+    # this helper to reduce x modulo pi/2 just once.
+    "bessel_phase": (
+        """dvec2 {p}bessel_phase(double x) {
+    return dvec2(sin(x), cos(x));
+}"""
+    ),
     "waves0": _waves(0),
     "waves1": _waves(1),
     "first0": _small(0, False),

@@ -1,1 +1,1 @@
-Metal computes binary64 sine, cosine and tangent of large angles with four grouped reads of 2/π. The integer reduction selects the correct 24-bit digits at every alignment.
+Metal computes binary64 sine, cosine and tangent of large angles with four grouped reads of 2/π. The integer reduction selects the correct 24-bit digits at every alignment. On targets with software binary64 trigonometry, Bessel functions now reduce the phase angle once for both its sine and cosine.
