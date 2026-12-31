@@ -1136,12 +1136,13 @@ def _uniform_parameters(facts, entry):
     }
 
 
-def workgroup_parameters(facts, kernels, of_entry=_uniform_parameters):
+def workgroup_parameters(facts, kernels, of_entry=None):
     """Each function of ``kernels``, by its id, with the parameters that hold one value in the workgroup.
 
     Such a parameter of a helper gets an argument with one value in every call. ``of_entry`` tells the parameters of
     a kernel itself.
     """
+    of_entry = of_entry or _uniform_parameters
     found = {id(entry): (entry, of_entry(facts, entry)) for _, entry, _, _ in kernels}
     for _, _, helpers, _ in kernels:
         for function in helpers:
