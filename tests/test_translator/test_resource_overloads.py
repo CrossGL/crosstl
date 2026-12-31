@@ -254,11 +254,13 @@ def test_resource_overload_project_compile(tmp_path, target, case):
     _validate(request.artifact_path, tmp_path, target)
 
 
-# Overloads that differ only in the memory of a pointer have names of their own already when they are read.
+# Overloads that differ only in the memory of a pointer, or in whether they change their argument, have names of their
+# own already when they are read.
 NAMED_BY_THE_READER = {
     "constant": "select_value",
     "readonly": "select_value",
     "writable": "select_value__metal_overload_2",
+    "mutation": "select_value__metal_overload_2",
 }
 
 

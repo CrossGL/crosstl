@@ -12,6 +12,7 @@ from typing import (
 from ..arithmetic_conversions import builtin_arithmetic_conversion
 from ..array_element_receivers import array_element_receiver_end
 from ..builtin_type_spellings import one_word_integer_types
+from ..implicit_conversion_ranking import converted_overload
 from ..member_address_types import decayed_member_array_type
 from ..member_path_types import member_of_member_type
 from .support import (
@@ -674,6 +675,24 @@ class MetalTypeInferenceMixin:
                     )
                 ):
                     return substituted
+
+        # An overload whose parameters the arguments convert to best.
+        if concrete_ops and not template_ops:
+            converted = converted_overload(
+                self,
+                [
+                    (
+                        method,
+                        self._operator_call_parameter_types(method),
+                        self._split_top_level_commas(method.parameters),
+                    )
+                    for method in concrete_ops
+                ],
+                normalized_args,
+                structs_by_name or {},
+            )
+            if converted is not None:
+                return self._normalize_inferred_expression_type(converted.return_type)
 
         # 3. Argument-INDEPENDENT result: when EVERY operator() overload returns
         #    the same concrete (non-template-dependent) type, that type is the

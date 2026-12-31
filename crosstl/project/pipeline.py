@@ -130,6 +130,7 @@ from crosstl.backend.Metal.simd_group_template_overloads import (
     library_outranks_match,
     overloads_simd_group_function,
 )
+from crosstl.backend.Metal.template_argument_kinds import explicit_arguments_fit
 from crosstl.backend.Metal.template_hiding_objects import (
     rename_template_hiding_objects,
 )
@@ -18863,6 +18864,10 @@ def _infer_plain_template_helper_matches(
 ) -> list[tuple[Any, list[str], list[tuple[str, str, bool]]]]:
     matches: list[tuple[Any, list[str], list[tuple[str, str, bool]]]] = []
     for template in candidate_templates:
+        if not explicit_arguments_fit(
+            preprocessor, template, explicit_template_arguments
+        ):
+            continue
         source_explicit_arguments = tuple(explicit_template_arguments)
         if template_argument_alias_contexts and source_explicit_arguments:
             _aliases, call_position, call_source = template_argument_alias_contexts[0]
@@ -23713,10 +23718,12 @@ def _project_template_materialization_for_artifact(
     qualified_call_names = _template_names_with_qualified_calls(
         preprocessor, materialized, remaining_templates
     )
+    # A template that a call still names, for want of the type of an argument such as `p.radius`, stays for the passes
+    # after member lowering.
     explicitly_materialized_names = {
         *explicit_template_names,
         *inferred_plain_template_names,
-    } - qualified_call_names
+    } - (qualified_call_names | reachable_template_names)
     structure_call_names = templates_called_by_structures(
         preprocessor, materialized, remaining_templates
     )
@@ -24251,6 +24258,7 @@ def _project_template_materialization_for_artifact(
         and not stripped_diagnostic_helpers
         and len(source_instantiations) == len(all_source_instantiations)
         and not dropped_unused_callers
+        and not constrained_instantiations(preprocessor)
     ):
         return None
     # The source is parsed without preprocessing, so the materialized return-type enablers are folded to the

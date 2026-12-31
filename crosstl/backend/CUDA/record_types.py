@@ -165,15 +165,48 @@ def with_anonymous_members(fields, known):
     return found
 
 
+def type_aliases(declarations) -> dict:
+    """The type that each alias among ``declarations`` names."""
+    return {
+        str(alias.name): str(alias.alias_type)
+        for alias in declarations or []
+        if isinstance(alias, TypeAliasNode)
+    }
+
+
+def aliased_type(text, aliases):
+    """``text`` without qualifiers, and with a type alias replaced by what it names."""
+    text = type_words(text)
+    for _ in range(8):
+        if text not in aliases:
+            break
+        text = type_words(aliases[text])
+    return text
+
+
+def resolve_aliased_bases(declarations) -> None:
+    """Name the structure itself as the base of ``struct D : Alias``."""
+    aliases = type_aliases(declarations)
+    if not aliases:
+        return
+    for struct in declarations:
+        if aliases.keys().isdisjoint(base_names(struct)):
+            continue
+        struct.base_classes = [
+            (
+                {**base, "type": aliased_type(str(base["type"]), aliases)}
+                if isinstance(base, dict)
+                else aliased_type(base, aliases)
+            )
+            for base in struct.base_classes
+        ]
+
+
 class RecordTypes:
     """The declared types of a program's structures, functions and globals."""
 
     def __init__(self, program):
-        self.aliases = {
-            str(alias.name): str(alias.alias_type)
-            for alias in getattr(program, "typedefs", None) or []
-            if isinstance(alias, TypeAliasNode)
-        }
+        self.aliases = type_aliases(getattr(program, "typedefs", None))
         self.records = {}
         for struct in getattr(program, "structs", None) or []:
             if isinstance(struct, StructNode) and not isinstance(struct, EnumNode):
@@ -203,12 +236,7 @@ class RecordTypes:
 
     def resolved(self, text):
         """``text`` without qualifiers, and with a type alias replaced by what it names."""
-        text = type_words(text)
-        for _ in range(8):
-            if text not in self.aliases:
-                break
-            text = type_words(self.aliases[text])
-        return text
+        return aliased_type(text, self.aliases)
 
     def record_of(self, text):
         """The structure that a value of type ``text`` is, or ``None``; a specialization gives its template."""

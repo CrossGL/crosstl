@@ -1,0 +1,1 @@
+Metal calls such as `scale(p.radius)` and `scale(a + b)` with `typedef ushort T; T a, b;` deduce their template arguments from the types of members and typedefs. They were refused or got the type before promotion.

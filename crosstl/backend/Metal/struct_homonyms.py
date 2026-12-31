@@ -112,6 +112,12 @@ class _Scopes:
         self.frames = _frames(masked)
         self.starts = [frame.start for frame in self.frames]
         self.namespaces = {f.namespace for f in self.frames if f.namespace}
+        self.nominated: dict[str, set[str]] = {}
+        for match in _USING_DIRECTIVE.finditer(masked):
+            origin = self.namespace_at(match.start())
+            target = self.resolve(match["target"], origin)
+            if target is not None:
+                self.nominated.setdefault(origin, set()).add(target)
 
     def _innermost_index(self, position: int) -> int:
         index = bisect_right(self.starts, position) - 1
@@ -137,7 +143,23 @@ class _Scopes:
             candidate = f"{prefix}::{spelled}" if prefix else spelled
             if candidate in self.namespaces:
                 return candidate
+            found = {
+                f"{namespace}::{spelled}" for namespace in self._nominated_by(prefix)
+            }
+            found &= self.namespaces
+            if found:
+                return next(iter(found)) if len(found) == 1 else None
         return None
+
+    def _nominated_by(self, namespace: str) -> set[str]:
+        """The namespaces whose names ``using namespace`` makes visible in ``namespace`` ([namespace.udir])."""
+        seen: set[str] = set()
+        pending = [namespace]
+        while pending:
+            new = self.nominated.get(pending.pop(), set()) - seen
+            seen |= new
+            pending.extend(new)
+        return seen
 
 
 def _enclosing(namespace: str) -> list[str]:

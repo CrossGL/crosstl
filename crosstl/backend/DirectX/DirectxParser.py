@@ -60,6 +60,7 @@ from .function_templates import (
 )
 from .matrix_pack_pragma import apply_matrix_orientation, pack_matrix_orientation
 from .namespaces import qualify_namespace_declarations, using_directive_path
+from .number_type_names import canonical_number_types
 from .template_syntax import (
     declared_template_names,
     template_argument_list_end,
@@ -399,6 +400,7 @@ class HLSLParser:
     def __init__(self, tokens):
         # HLSL classes are structs (see .class_declarations).
         tokens = without_disambiguators(class_definitions_as_structs(tokens))
+        tokens = canonical_number_types(tokens)
         self.tokens = tokens
         self.template_names = declared_template_names(tokens)
         self.current_index = 0

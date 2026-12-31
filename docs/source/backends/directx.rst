@@ -99,6 +99,11 @@ reads ``gl_VertexID`` alone because WebGL 2 draws take no base vertex. OpenGL ES
 and WGSL draws can have one that their shaders cannot read, so output for them
 refuses it.
 
+Texture lookups through a sampler that return integers (Metal's
+``texture2d<uint>.sample``, GLSL's ``usampler2D``) need Shader Model 6.7, so
+compile such a shader with ``ps_6_7`` or later. Reading texels by their
+coordinates has no such limit.
+
 A shader whose draws all have a zero base vertex can declare so with
 ``source_options={"zero_base_vertex": True}``. ``SV_VertexID`` then imports as
 ``gl_VertexID``, which every target, OpenGL ES and WGSL included, can express.

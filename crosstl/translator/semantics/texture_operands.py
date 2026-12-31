@@ -90,7 +90,7 @@ _SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 # and channel-selecting gathers, even before either emitter's texture helpers have been loaded.
 _COMPARE_TARGETS = _UNCHANGED_TARGETS | _HLSL_TARGETS | {"mojo"}
 _TARGETS: dict[str, set[str]] = {
-    COMPARE_BIAS: set(_COMPARE_TARGETS) | set(_SPIRV_TARGETS) | {"slang"},
+    COMPARE_BIAS: set(_COMPARE_TARGETS) | set(_SPIRV_TARGETS) | {"slang", "wgsl"},
     GATHER_COMPARE_COMPONENT: set(_COMPARE_TARGETS),
     SAMPLE_POSITION: set(_UNCHANGED_TARGETS) | set(_HLSL_TARGETS),
 }
@@ -130,9 +130,7 @@ def _family(target):
 
 # Reasons a target cannot express a feature at all; any other unregistered target lacks a lowering.
 _INEXPRESSIBLE = {
-    COMPARE_BIAS: {
-        "wgsl": "WGSL's textureSampleCompare takes no bias (WGSL section 17.7)",
-    },
+    COMPARE_BIAS: {},
     GATHER_COMPARE_COMPONENT: {
         "glsl": (
             "GLSL's textureGather with a refZ operand compares only the first component (GLSL 4.60 section 8.9.4)"
