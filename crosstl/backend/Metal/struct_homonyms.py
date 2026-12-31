@@ -10,7 +10,8 @@ name lookup binds the reference ([basic.lookup.qual], [basic.lookup.unqual], [na
 every qualifier and namespace, so the text stays a valid unit that means what the source means, and the struct
 passes then see distinct names.
 
-Enumerations and the enumerators of unscoped ones are names of the namespace too, and are told apart the same way.
+Enumerations and the enumerators of unscoped ones are names of the namespace too, and are told apart the same way. So is
+a constant of the program that has the name of a type of another namespace, as in ``constant modes::Blend Blend = ...``.
 
 A name the rename cannot follow safely keeps its spelling, so the later passes still fail closed on it: one that
 is also declared at block or class scope, in an unnamed namespace, as an alias or a function, one used as a member name after ``.`` or ``->``, and one with an out-of-class member definition such as ``P::P``. A
@@ -55,6 +56,9 @@ _STRUCT_DECLARATION = re.compile(
 )
 _USING_DIRECTIVE = re.compile(
     rf"\busing\s+namespace\s+(?P<target>(?:::\s*)?(?:{_IDENT}\s*::\s*)*{_IDENT})\s*;"
+)
+_CONSTANT = re.compile(
+    rf"\bconstant\b[^;{{}}()=]*?\b(?P<name>{_IDENT})\s*(?=\[\[|=(?!=)|;)"
 )
 # Words that may precede a constructor or a call to a struct's constructor, as opposed to a function's return type.
 _NOT_A_RETURN_TYPE = frozenset(
@@ -217,6 +221,10 @@ def distinct_struct_homonyms(code: str) -> str:
         for name in [enum.name, *([] if enum.scoped else enum.enumerators)]:
             if name:
                 declared.setdefault(name, set()).add(enum.namespace)
+    for match in _CONSTANT.finditer(masked):
+        frame = scopes.innermost(match.start())
+        if match["name"] in declared and (frame is None or frame.namespace is not None):
+            declared[match["name"]].add(scopes.namespace_at(match.start()))
     homonyms = {
         name: namespaces
         for name, namespaces in declared.items()

@@ -13,6 +13,7 @@ from ..aggregate_scalar_conversions import (
     render_converted_operand,
     render_explicit_aggregate_scalar_conversion,
 )
+from ..array_braces import matrix_columns
 from ..array_members import import_array_member_call
 from ..bit_field_members import promote_bit_fields, promote_selected_bit_fields
 from ..half_texels import render_half_texel_operand
@@ -30,6 +31,7 @@ from ..MetalAst import (
     LambdaNode,
     TernaryOpNode,
     VariableNode,
+    VectorConstructorNode,
 )
 from ..non_uniform_resource_indices import mark_non_uniform_resource_index
 from ..ordered_atomics import refuse_unfenced_atomic_call
@@ -972,6 +974,11 @@ class MetalExpressionMixin:
 
     def generate_vector_constructor_expression(self, expr, is_main=False):
         """Render a Metal vector constructor as CrossGL syntax."""
+        columns = matrix_columns(self, expr.args, expr.type_name)
+        if columns is not expr.args:
+            location = getattr(expr, "source_location", None)
+            expr = VectorConstructorNode(expr.type_name, columns)
+            expr.source_location = location
         if len(getattr(expr, "args", None) or ()) == 1:
             vote_mask = render_vote_mask_conversion(
                 self, expr.type_name, expr.args[0], is_main

@@ -12,6 +12,7 @@ from ..MetalAst import (
     VariableNode,
 )
 from ..unused_generic_definitions import STAGE_QUALIFIERS
+from ..value_receiver_forms import value_receiver_form
 from .support import (
     MetalIndexedComponentTypeResolutionError,
     MetalOutOfLineCallOperatorLoweringError,
@@ -830,6 +831,10 @@ class MetalStructMethodMixin:
                 call = FunctionCallNode(
                     candidates[0].name, [receiver_value, *expression.args]
                 )
+                return call, owner, candidates, ""
+            form = value_receiver_form(candidates[0])
+            if form is not None:
+                call = FunctionCallNode(form, [receiver_value, *expression.args])
                 return call, owner, candidates, ""
             reason = "a value can only be the receiver of a const thread method"
         return None, owner, candidates, reason

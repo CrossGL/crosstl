@@ -84,6 +84,7 @@ from .elided_static_members import (
     record_elided_static_member,
     static_member_owners,
 )
+from .enum_aliases import name_aliased_enumerations
 from .enum_declarations import enumerator_types
 from .enumerator_values import enumerator_values
 from .explicit_operator_calls import shorten_explicit_operator_calls
@@ -527,13 +528,14 @@ class MetalPreprocessor(
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
-        code = name_elaborated_types(normalize_typedef_declarators(code))
+        code = normalize_typedef_declarators(name_aliased_enumerations(code))
+        code = name_elaborated_types(code)
         code = name_array_parameters(code)
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
         code = lift_member_types(code)
         code = declare_inherited_values(separate_chained_calls(self, code))
-        return unqualified_enumerations(code)
+        return unqualified_enumerations(name_aliased_enumerations(code))
 
     def name_function_specializations(self, code: str) -> str:
         """Write the omitted arguments of explicit specializations and note the ones in a namespace."""
