@@ -251,7 +251,7 @@ from .simd_group_template_overloads import (
     only_simd_group_overloads,
     overloads_simd_group_function,
 )
-from .source_analysis_cache import SourceAnalysisCache
+from .source_analysis_cache import SourceAnalysisCache, memoized
 from .specialization_arguments import spell_specialization_arguments
 from .specialized_member_types import specialized_member_type_template_names
 from .static_assertion_sources import asserting_template_names
@@ -3932,6 +3932,23 @@ class MetalPreprocessor(
         return instantiations, selected_partial_specializations
 
     def _reachable_function_spans(
+        self,
+        code: str,
+        excluded_spans: List[Tuple[int, int]],
+    ) -> Optional[List[Tuple[int, int]]]:
+        """The functions of ``code`` that an entry point calls, or ``None`` without any entry point.
+
+        Several steps in a row ask this about the same text, and the answer takes a scan of every declaration.
+        """
+        roots = self._additional_reachability_roots
+        spans = memoized(
+            self._source_analysis(code).values,
+            ("reachable functions", tuple(excluded_spans), roots),
+            lambda: self._find_reachable_function_spans(code, excluded_spans),
+        )
+        return None if spans is None else list(spans)
+
+    def _find_reachable_function_spans(
         self,
         code: str,
         excluded_spans: List[Tuple[int, int]],

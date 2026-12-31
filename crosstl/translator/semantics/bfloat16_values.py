@@ -19,6 +19,7 @@ An operation whose rounding the pass does not know, such as a subgroup sum, rais
 
 from __future__ import annotations
 
+import copy
 import functools
 import math
 import re
@@ -453,7 +454,7 @@ class _Lowering:
             for function in functions:
                 types = tuple(
                     (
-                        str(_retyped(clone(parameter_type(item))))
+                        str(_retyped(copy.deepcopy(parameter_type(item))))
                         if parameter_type(item) is not None
                         else None
                     )

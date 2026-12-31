@@ -95,17 +95,62 @@ _VECTORS = {
 _TO_WORD = {"f": "asuint", "i": "uint", "u": "uint"}
 _FROM_UINT = {"f": "asfloat", "i": "int", "u": "uint"}
 _KIND_NAMES = {"f": "float", "i": "int", "u": "uint"}
-# What each float atomic writes, from the bits ``old`` it read.
+# What each atomic that ``uint`` words have no operation for writes, from the bits ``old`` it read.
 _FLOAT_ATOMICS = {
     "atomicAdd": "asfloat(old) + value",
     "atomicSub": "asfloat(old) - value",
     "atomicMin": "min(asfloat(old), value)",
     "atomicMax": "max(asfloat(old), value)",
 }
+_SIGNED_ATOMICS = {
+    "atomicMin": "min(int(old), value)",
+    "atomicMax": "max(int(old), value)",
+}
+
+# The atomics that do the same with the bits of signed and unsigned numbers.
+SIGNLESS_ATOMICS = frozenset(
+    {
+        "atomicAdd",
+        "atomicSub",
+        "atomicAnd",
+        "atomicOr",
+        "atomicXor",
+        "atomicExchange",
+        "atomicCompSwap",
+        "atomicLoad",
+        "atomicStore",
+    }
+)
+_BIT_ATOMICS = frozenset({"atomicExchange", "atomicLoad", "atomicStore"})
+
+_SIGN_CASTS = {"i": ("uint", "int"), "u": ("int", "uint")}
+# The arguments of the atomics after the place, where they are not one value.
+_ATOMIC_PARAMETERS = {
+    "atomicLoad": (),
+    "atomicCompSwap": ("expected", "value"),
+    "atomicCompareExchangeWeak": ("expected", "value"),
+}
 
 
 class _ViewError(Exception):
     """A view whose type or use has no form on words."""
+
+
+def atomic_argument_count(operation):
+    """How many arguments the atomic ``operation`` takes after the place."""
+    return len(_ATOMIC_PARAMETERS.get(operation, ("value",)))
+
+
+def _atomic_signature(operation, text):
+    """The result and the parameters of a function for the atomic ``operation`` on a ``text``."""
+    result = {"atomicStore": "void", "atomicCompareExchangeWeak": "bool"}.get(
+        operation, text
+    )
+    changed = "inout " if operation == "atomicCompareExchangeWeak" else ""
+    return result, [
+        f"{changed if name == 'expected' else ''}{text} {name}"
+        for name in _ATOMIC_PARAMETERS.get(operation, ("value",))
+    ]
 
 
 class _NeedsView(Exception):
@@ -414,35 +459,90 @@ class ViewWords:
             self.helpers[key] = (name, write(name, root, kind, shape))
         return self.helpers[key][0]
 
-    def atomic_helper(self, operation, root, indexed=True):
-        """The name of the function for the float atomic ``operation`` on a word of ``root``, ``uint`` words.
+    def atomic_helper(self, operation, root, indexed=True, mine="f"):
+        """The name of the function for the atomic ``operation`` on a word of ``root``, ``uint`` words.
+
+        ``mine`` is the kind of the number that the program changes, a ``float`` or a signed integer.
 
         The word is exchanged until no other invocation changed it since it was read. Both comparisons are of bits, as
         C's compare-exchange compares memory.
         """
-        key = (root, operation, "float")
+        text = _KIND_NAMES[mine]
+        written = (_FLOAT_ATOMICS if mine == "f" else _SIGNED_ATOMICS).get(operation)
+        back, bits = ("asfloat", "asuint") if mine == "f" else ("int", "uint")
+        key = (root, operation, text)
         if key not in self.helpers:
-            base = f"cgl_{operation}_float_{root}"
+            base = f"cgl_{operation}_{text}_{root}"
             name, suffix = base, 1
             while name in self.names:
                 name, suffix = f"{base}_{suffix}", suffix + 1
             self.names.add(name)
             word = f"{root}[at >> 2u]" if indexed else root
             if operation == "atomicCompareExchangeWeak":
-                text = (
-                    f"bool {name}(uint at, inout float expected, float value) {{ "
-                    f"uint old = asuint(expected); uint seen = atomicCompSwap({word}, old, asuint(value)); "
-                    "if (seen != old) { expected = asfloat(seen); } return seen == old; }"
+                function = (
+                    f"bool {name}(uint at, inout {text} expected, {text} value) {{ "
+                    f"uint old = {bits}(expected); uint seen = atomicCompSwap({word}, old, {bits}(value)); "
+                    f"if (seen != old) {{ expected = {back}(seen); }} return seen == old; }}"
                 )
+            elif written is None:
+                raise _ViewError(operation)
             else:
-                text = (
-                    f"float {name}(uint at, float value) {{ uint old = 0u; uint seen = {word}; "
+                function = (
+                    f"{text} {name}(uint at, {text} value) {{ uint old = 0u; uint seen = {word}; "
                     "bool done = false; while (!done) { old = seen; "
-                    f"seen = atomicCompSwap({word}, old, asuint({_FLOAT_ATOMICS[operation]})); "
-                    "done = seen == old; } return asfloat(old); }"
+                    f"seen = atomicCompSwap({word}, old, {bits}({written})); "
+                    f"done = seen == old; }} return {back}(old); }}"
                 )
-            self.helpers[key] = (name, text)
+            self.helpers[key] = (name, function)
         return self.helpers[key][0]
+
+    def choosing_atomic_helper(self, operation, root, memories, mine):
+        """The name of the function for the atomic ``operation`` on a word of one of ``memories``, told by its number.
+
+        ``mine`` is the kind of the 32-bit number that the program changes. A memory is given as ``(name, number, kind
+        of its words, whether they are an array)``.
+        """
+        text = _KIND_NAMES[mine]
+        key = (root, operation, text)
+        if key not in self.helpers:
+            self.owners[root] = memories[0][0]
+            result, given = _atomic_signature(operation, text)
+            cases = []
+            for memory, number, kind, indexed in memories:
+                value = self._atomic_text(operation, memory, mine, kind, indexed)
+                returned = "" if result == "void" else "return "
+                cases.append((number, f"{returned}{value};"))
+            # A null pointer is not followed, so the last memory needs no test of its own.
+            *tested, (_number, last) = cases
+            lines = [
+                f"if (memory == {number}) {{ {access}{' return;' if result == 'void' else ''} }}"
+                for number, access in tested
+            ]
+            base = f"cgl_{operation}_{text}_{root}"
+            name, suffix = base, 1
+            while name in self.names:
+                name, suffix = f"{base}_{suffix}", suffix + 1
+            self.names.add(name)
+            parameters = ", ".join(["int memory", "uint at", *given])
+            self.helpers[key] = (
+                name,
+                f"{result} {name}({parameters}) {{ {' '.join(lines)} {last} }}",
+            )
+        return self.helpers[key][0]
+
+    def _atomic_text(self, operation, memory, mine, kind, indexed):
+        """The atomic ``operation`` of :meth:`choosing_atomic_helper` on the word of ``memory`` at the byte ``at``."""
+        word = f"{memory}[at >> 2u]" if indexed else memory
+        given = _ATOMIC_PARAMETERS.get(operation, ("value",))
+        if mine == kind:
+            return f"{operation}({', '.join([word, *given])})"
+        if operation not in (_BIT_ATOMICS if mine == "f" else SIGNLESS_ATOMICS):
+            helper = self.atomic_helper(operation, memory, indexed, mine)
+            return f"{helper}({', '.join(['at', *given])})"
+        to_word, back = ("asuint", "asfloat") if mine == "f" else _SIGN_CASTS[mine]
+        converted = [f"{to_word}({name})" for name in given]
+        value = f"{operation}({', '.join([word, *converted])})"
+        return value if operation == "atomicStore" else f"{back}({value})"
 
     def part_helper(self, action, shape):
         """The name of the function that loads the scalar ``shape`` at a byte address from the word that holds it, or

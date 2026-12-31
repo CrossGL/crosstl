@@ -10561,7 +10561,7 @@ def test_hlsl_metal_device_pointer_array_points_into_two_buffers(tmp_path):
     assert output == [0x3F800000, 0x40000000]
 
 
-def test_hlsl_metal_atomic_pointer_array_rejects_two_buffers(tmp_path):
+def test_hlsl_metal_atomic_pointer_array_chooses_between_two_buffers(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -10584,18 +10584,18 @@ def test_hlsl_metal_atomic_pointer_array_rejects_two_buffers(tmp_path):
     shader_path = tmp_path / "pointer_array_roots.metal"
     shader_path.write_text(shader)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    generated = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    diagnostic = excinfo.value
-    assert diagnostic.array_name == "rows"
-    assert diagnostic.address_space == "device"
-    assert diagnostic.reason == "backing-contract-unproven"
+    # The array holds a number for each buffer.
+    assert "int rows_memory[2];" in generated
+    assert "InterlockedAdd(left[" in generated
+    assert "InterlockedAdd(right[" in generated
+    assert "cgl_atomicAdd_uint_left_or_right(rows_memory[selected]" in generated
 
 
 def test_hlsl_metal_device_pointer_array_element_materializes_alias(tmp_path):

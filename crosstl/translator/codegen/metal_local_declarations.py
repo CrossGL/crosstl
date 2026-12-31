@@ -222,7 +222,7 @@ class MetalLocalDeclarationMixin:
                 if (
                     layout_member is not None
                     and layout_member.read_conversion
-                    and layout_member.array_count is None
+                    and not layout_member.dimensions
                 ):
                     reference = f"{layout_member.read_conversion}({reference})"
                 references[member_name] = reference

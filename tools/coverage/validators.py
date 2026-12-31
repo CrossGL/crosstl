@@ -922,6 +922,7 @@ def compile_rust(
         (stage == "fragment" and profile in rustgpu.FRAGMENT_FLAGS)
         or (stage == "vertex" and profile in rustgpu.VERTEX_FLAGS)
         or (stage == "geometry" and profile == rustgpu.GEOMETRY_CORE)
+        or (stage == "mesh" and profile == rustgpu.MESH_CORE)
         or (stage == "tessellation-evaluation" and profile == rustgpu.EVALUATION_CORE)
     ):
         # Avoid declaring unused extensions, including ray tracing. Validate
@@ -943,7 +944,8 @@ def compile_rust(
     compiled = run([*compiler, *flags, *arguments], scratch)
     if not compiled.accepted:
         return compiled
-    return run([*validator, "--target-env", "vulkan1.1", "probe.spv"], scratch)
+    environment = SPIRV_1_4_ENVIRONMENT if stage == "mesh" else SPIRV_ENVIRONMENT
+    return run([*validator, "--target-env", environment, "probe.spv"], scratch)
 
 
 def validate(
