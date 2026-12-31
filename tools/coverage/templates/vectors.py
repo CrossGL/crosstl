@@ -48,6 +48,32 @@ SWIZZLE_STORES = {
 }
 
 
+def array_components(language):
+    # The sum skips pts[1].x and only reads the outer y values when
+    # selected. Derive the selected slot without the dynamic index or %.
+    decl = "let" if language in ("rust", "wgsl") else "int"
+    index = {"rust": "(iin[i] as f32)", "wgsl": "f32(iin[i])"}.get(
+        language, "float(iin[i])"
+    )
+    checks = [
+        "pts[0].x != fin[i]",
+        "pts[1].x != fin[i] + 1.0",
+        "pts[2].x != fin[i] + 2.0",
+    ]
+    for slot, y in enumerate(("0.0", index, f"2.0 * {index}")):
+        checks.append(f"(slot == {slot} && pts[{slot}].y != {y} + 100.0)")
+        checks.append(f"(slot != {slot} && pts[{slot}].y != {y})")
+    mismatch = " || ".join(checks)
+    if language != "rust":
+        mismatch = f"({mismatch})"
+    return [
+        f"{decl} slot = iin[i] - (iin[i] / 3) * 3;",
+        f"if {mismatch} {{",
+        "    outp[i] = 16777216.0;",
+        "}",
+    ]
+
+
 def unary_components(language):
     # The two negations and the complement can hide one another in the
     # weighted sum. Check the identities against the original scalar inputs.

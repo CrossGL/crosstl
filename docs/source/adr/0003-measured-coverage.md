@@ -199,6 +199,15 @@ negated matrices, including three entries absent from the sum. An error
 writes 4,194,304. The host expects −196,609f − 37,648 for integer inputs
 f from 0 through 15. The sum is exact in binary32 throughout this range.
 
+For the array of three vectors, the same four languages retain the
+weighted sum and check all six components after the indexed write.
+The sum omits the middle x value and only reads the outer y values
+when selected. The check derives the slot by integer division and
+checks both untouched and updated entries. A mismatch writes
+16,777,216. The lavapipe host independently reconstructs the original
+sum with binary32 rounding at each addition. WARP retains its original
+comparison against the live native result.
+
 The same four languages check the two floating negations, two integer
 negations and two complements against the scalar inputs after the unary
 operator sum. A failed identity writes 16,777,216. Lavapipe combines the

@@ -179,6 +179,60 @@ def test_an_integer_input_cannot_stand_in_for_the_required_float(tmp_path, name)
     )
 
 
+def test_vector_array_keeps_the_original_sum_and_both_input_buffers():
+    name = "vector-array"
+    count = execution.THREADS
+    values, indices = (execution.inputs(key) for key in ("fin", "iin"))
+    for language in ("hlsl", "slang", "rust", "wgsl"):
+        feature = construct_feature(language, name)
+        assert scalar_operators.accepts(feature, runtime="vulkan-lavapipe")
+        assert not scalar_operators.accepts(feature, runtime="d3d12-warp")
+        assert not scalar_operators.accepts(replace(feature, group=""))
+        assert not scalar_operators.accepts(replace(feature, category="operator"))
+        assert scalar_operators.input_names(feature) == ("fin", "iin")
+        np.testing.assert_array_equal(execution.probe_inputs(feature, "fin"), values)
+        np.testing.assert_array_equal(execution.probe_inputs(feature, "iin"), indices)
+    assert not scalar_operators.accepts(construct_feature("glsl", name))
+
+    lanes = np.arange(count)
+    selected = indices[:count] % 3
+    points = np.empty((count, 3, 2), dtype=np.float32)
+    for slot in range(3):
+        points[:, slot, 0] = values[:count] + slot
+        points[:, slot, 1] = indices[:count] * slot
+    points[lanes, selected, 1] += 100
+
+    def packed():
+        return (
+            points[:, 0, 0]
+            + points[:, 1, 1] * 10
+            + points[:, 2, 0] * 1024
+            + points[lanes, selected, 1]
+        )
+
+    old = packed()
+    words, _, active, _ = scalar_operators.reference(
+        name, (values, indices), count, execution.WORDS, execution._UNWRITTEN
+    )
+    np.testing.assert_array_equal(words[:count], old.view(np.uint32))
+    assert active == count and np.all(words[count:] == execution._UNWRITTEN)
+    assert max(abs(old)) < 8192 < 16777216 * (1 - execution._ROUNDING)
+
+    # The first five mutations below are invisible in the old sum. With
+    # index zero, moving the write to slot two also leaves the sum intact.
+    assert selected[:6].tolist() == [1, 1, 2, 1, 1, 0] and indices[5] == 0
+    points[0, 1, 0] = 0
+    points[1, 1, 0] = points[1, 2, 0]
+    points[2, 0, 1] += 1
+    points[3, 2, 1] += 1
+    points[4, 0, 1] += 2
+    points[4, 2, 1] -= 2
+    points[5, 0, 1] -= 100
+    points[5, 2, 1] += 100
+    selected[5] = 2
+    np.testing.assert_array_equal(packed(), old)
+
+
 def test_vector_unary_components_can_cancel_in_the_original_sum():
     name = "vector-unary-operators"
     count = execution.THREADS
@@ -1033,6 +1087,24 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
             id="vector-scalar-product-components",
         ),
         pytest.param(
+            "vector-array",
+            "pts[j].y = pts[j].y + 100.0;",
+            "if (i == 5u) j = 2; pts[j].y = pts[j].y + 100.0; "
+            "if (i == 0u) pts[1].x = 0.0; "
+            "if (i == 1u) pts[1].x = pts[2].x; "
+            "if (i == 2u) pts[0].y += 1.0; "
+            "if (i == 3u) pts[2].y += 1.0; "
+            "if (i == 4u) { pts[0].y += 2.0; pts[2].y -= 2.0; } "
+            "if (i == 6u) pts[0].x = asfloat(asuint(pts[0].x) ^ 1u); "
+            "if (i == 7u) pts[1].x = asfloat(asuint(pts[1].x) ^ 1u); "
+            "if (i == 8u) pts[2].x = asfloat(asuint(pts[2].x) ^ 1u); "
+            "if (i == 9u) pts[1].y += 1.0; "
+            "if (i == 10u) pts[j].y += 1.0; "
+            "if (i == 11u) { pts[0].y += 2.0; pts[0].y -= 2.0; } "
+            "if (i == 12u) pts[1].x = 1.0 + fin[i];",
+            id="vector-array-components",
+        ),
+        pytest.param(
             "vector-unary-operators",
             "int2 c = ~a;",
             "int2 c = ~a; "
@@ -1115,6 +1187,7 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
             "matrix-resize": "resized matrix components",
             "matrix-negation": "negated matrix components",
             "vector-scalar-product": "vector-scalar products",
+            "vector-array": "vector array components",
             "vector-unary-operators": "vector unary components",
             "vector-scalar-arithmetic": "vector-scalar arithmetic",
             "matrix-compound-assignment": "compound matrix assignments",
@@ -1139,6 +1212,12 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
         assert name in broken.unrun and rule in broken.unrun
         if name in ("unsigned-division", "bool-vector-conversion"):
             assert "word 3," in broken.unrun
+    if name == "vector-array":
+        # One checked word per faulty lane. Restored and equivalent
+        # components keep the original result.
+        assert "\n11 output words differ." in wrong.detail
+        for result in (bad_reference, both_wrong):
+            assert "0x4b800000 at word 0," in result.unrun
     if name == "vector-unary-operators":
         # Cancelling integers, one low bit and three gross errors. The two
         # equivalent rewrites and all untouched lanes must still compare equal.
