@@ -7,6 +7,7 @@ free function, and that each type, function and identifier a body names exists.
 from __future__ import annotations
 
 from ...codegen.spirv_inline_requirements import INLINE_REQUIREMENT_ATTRIBUTES
+from ...standard_constants import STANDARD_MATH_CONSTANTS
 from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
 from ..argument_buffer_addresses import write_argument_buffer_addresses
@@ -47,6 +48,7 @@ from ..local_constants import keep_local_constants
 from ..local_structs import hoist_local_structs
 from ..math_constants import lower_double_math_constants
 from ..matrix_array_lists import assign_matrix_lists
+from ..matrix_row_arguments import pass_matrices_of_rows
 from ..metal_half_unpacks import METAL_HALF_UNPACKS, lower_metal_half_unpacks
 from ..module_requirements import (
     EXECUTION_MODES,
@@ -64,7 +66,7 @@ from ..overloaded_functions import (
 )
 from ..pointer_places import point_into_arrays
 from ..portable_opencl_math import lower_exported_opencl_math
-from ..program_words import STATIC_ASSERTIONS
+from ..program_words import MATRIX_TYPE_WORDS, STATIC_ASSERTIONS
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..reference_call_order import evaluate_writes_before_references
@@ -257,7 +259,8 @@ def run(program, report, entry_point=None) -> None:
             refuse_undeclared_functions(program, report.target, entry_point)
         _refuse_kernel_libraries(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
-    lower_double_math_constants(program, report.target)
+    if report.may_use(STANDARD_MATH_CONSTANTS):
+        lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
     instantiate_typed_calls(
@@ -269,6 +272,8 @@ def run(program, report, entry_point=None) -> None:
     fill_empty_constructors(program, report.target)
     pass_tables_by_value(program, report.target)
     resolve_unsized_parameters(program, report.target)
+    if report.may_use_part(*MATRIX_TYPE_WORDS):
+        pass_matrices_of_rows(program, report.target)
     rename_enum_overloads(program, report.target)
     if report.source == "slang":
         # The pass below chooses as C++ does, which slangc does not.

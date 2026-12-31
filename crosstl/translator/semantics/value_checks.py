@@ -1,4 +1,4 @@
-"""Check function arguments, vector conversions and matrix operands in CrossGL source.
+"""Check function arguments, implicit conversions and matrix operands in CrossGL source.
 
 A scalar can be splatted. Constructors can select components explicitly.
 An implicit change in the width of a vector has no common meaning across
@@ -94,7 +94,7 @@ _MATH_COUNTS = {
 
 
 class InvalidConversionError(TranslationDiagnostic):
-    """An implicit conversion would change the width of a vector."""
+    """An implicit conversion would change a vector or matrix shape."""
 
     code = CODE_PREFIX + "crossgl-invalid-conversion"
 
@@ -102,9 +102,14 @@ class InvalidConversionError(TranslationDiagnostic):
         self.source_location = getattr(node, "source_location", None)
         self.source_type = _type_name(source)
         self.target_type = _type_name(destination)
-        self.conversion_reason = (
-            "vector-to-scalar" if destination.lanes == 1 else "vector-width-mismatch"
-        )
+        if isinstance(source, str) or isinstance(destination, str):
+            self.conversion_reason = "matrix-shape-mismatch"
+        else:
+            self.conversion_reason = (
+                "vector-to-scalar"
+                if destination.lanes == 1
+                else "vector-width-mismatch"
+            )
         super().__init__(
             f"cannot implicitly convert '{self.source_type}' to '{self.target_type}' {where}",
             target=target,
@@ -235,7 +240,7 @@ class InvalidArgumentError(TranslationDiagnostic):
         self.source_location = getattr(call, "source_location", None)
         self.function_name = name
         self.argument_position = position
-        self.source_type = value if isinstance(value, str) else _type_name(value)
+        self.source_type = _type_name(value)
         message = f"no matching overload of '{name}' accepts '{self.source_type}' for argument {position}"
         if expected_lanes is not None:
             expected = (
@@ -246,11 +251,17 @@ class InvalidArgumentError(TranslationDiagnostic):
 
 
 def _type_name(value):
+    if isinstance(value, str):
+        return value
     return type_spelling(value) or (
         f"{value.kind}{value.bits}"
         if value.lanes == 1
         else f"vec{value.lanes}<{value.kind}{value.bits}>"
     )
+
+
+def _component_shape(value):
+    return ("vector" if value.lanes > 1 else "scalar", value.lanes, value)
 
 
 def check_values(program, report, entry_point=None, *, lowering=False):
@@ -283,7 +294,12 @@ class _CheckedValues(ShapeWalker):
             self.arithmetic.clear()
             self.matrix_results.clear()
             self.function = function
-            self.result = type_from_node(function.return_type)
+            result = type_from_node(function.return_type)
+            self.result = (
+                _component_shape(result)
+                if result
+                else declared_shape(function.return_type)
+            )
             super().run(function, stage)
 
     def _vector(self, value):
@@ -316,9 +332,11 @@ class _CheckedValues(ShapeWalker):
     def _conversion(self, destination, value, where):
         if destination is None or value is None:
             return
-        source = self._vector(value)
-        if source and source.lanes != destination.lanes:
-            raise InvalidConversionError(value, source, destination, where, self.target)
+        source = self._known_shape(value)
+        if source and source[0] != "scalar" and source[:-1] != destination[:-1]:
+            raise InvalidConversionError(
+                value, source[-1], destination[-1], where, self.target
+            )
 
     def check_declaration(self, node, declared_type, value):
         # Keep the existing shape diagnostic for vector and matrix declarations.
@@ -327,7 +345,9 @@ class _CheckedValues(ShapeWalker):
             self._walk(value)
         destination = type_from_node(declared_type)
         if destination and destination.lanes == 1:
-            self._conversion(destination, value, f"in initializer of '{node.name}'")
+            self._conversion(
+                _component_shape(destination), value, f"in initializer of '{node.name}'"
+            )
 
     def visit(self, node):
         if isinstance(node, A.ReturnNode):
@@ -336,9 +356,19 @@ class _CheckedValues(ShapeWalker):
             )
         elif isinstance(node, A.AssignmentNode) and node.operator in _ASSIGNMENTS:
             if node.operator in {"*=", "+=", "-=", "/="}:
-                self._check_matrix_operands(node)
+                # A compound assignment stores the result of the operation.
+                # For example, v *= m can produce a vector of the original width.
+                if self._check_matrix_operands(node):
+                    return
+            destination = self.scope.infer_certain(node.target)
             self._conversion(
-                self.scope.infer_certain(node.target), node.value, "in assignment"
+                (
+                    _component_shape(destination)
+                    if destination
+                    else self._matrix_shape(node.target)
+                ),
+                node.value,
+                "in assignment",
             )
         elif isinstance(node, A.BinaryOpNode) and node.operator in _COMPONENT_OPS:
             self._check_arithmetic(node)
@@ -356,7 +386,7 @@ class _CheckedValues(ShapeWalker):
         left = self.matrix_results.get(first) or self.value_shape(first)
         right = self.matrix_results.get(second) or self.value_shape(second)
         if left is None or right is None or "matrix" not in (left[0], right[0]):
-            return
+            return False
         shape = arithmetic_result_shape(node.operator.removesuffix("="), left, right)
         if shape is None:
             # WGSL already diagnoses mismatched matrices in its column-wise
@@ -373,6 +403,7 @@ class _CheckedValues(ShapeWalker):
                 raise MatrixOperandError(node, left, right, self.target, result=shape)
         else:
             self.matrix_results[node] = shape
+        return True
 
     def _check_arithmetic(self, node):
         # The component types settle vector arithmetic and broadcasts.
@@ -435,13 +466,14 @@ class _CheckedValues(ShapeWalker):
                 )
             previous = value
 
-    def _argument_shape(self, argument):
-        """Known dimensions and a type for diagnostics. A matrix has a spelling in place of a HubType."""
-        value = self._operand(argument)
-        if value is not None:
-            return ("vector" if value.lanes > 1 else "scalar", value.lanes, value)
-        shape = self.matrix_results.get(argument) or self.value_shape(argument)
+    def _matrix_shape(self, value):
+        shape = self.matrix_results.get(value) or self.value_shape(value)
         return shape if shape and shape[0] == "matrix" else None
+
+    def _known_shape(self, value):
+        """Dimensions and diagnostic type. Matrices have a spelling in place of a HubType."""
+        component = self._operand(value)
+        return _component_shape(component) if component else self._matrix_shape(value)
 
     def _check_arguments(self, call):
         name = call_name(call)
@@ -494,7 +526,7 @@ class _CheckedValues(ShapeWalker):
                 raise ArgumentCountError(call, name, accepted, self.target)
             return
         for index, argument in enumerate(call.arguments or ()):
-            shape = self._argument_shape(argument)
+            shape = self._known_shape(argument)
             if shape is None:
                 continue
             remaining = []

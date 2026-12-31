@@ -17,7 +17,8 @@ from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes
 from ..codegen.memory_qualifier_names import memory_qualifier_name
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
-from .rewrite import child_slots, get_child
+from .rewrite import child_slots, clone, get_child
+from .type_aliases import resolve_program_alias_types
 
 __all__ = [
     "drop_atomic_volatile",
@@ -197,6 +198,7 @@ def drop_value_volatile(program, target, source="") -> None:
     if str(target or "").lower() in _CROSSGL or not isinstance(program, A.ShaderNode):
         return
     structures = {structure.name for structure in iter_structs(program)}
+    aliases = resolve_program_alias_types(program) if keeps else {}
     entries = {id(stage.entry_point) for stage in (program.stages or {}).values()}
     for function in iter_functions(program):
         generic = {
@@ -210,9 +212,13 @@ def drop_value_volatile(program, target, source="") -> None:
         for value in values:
             if not isinstance(value, (A.ParameterNode, A.VariableNode)):
                 continue
-            kind = getattr(value, "param_type", None) or getattr(
-                value, "var_type", None
-            )
+            field = "param_type" if isinstance(value, A.ParameterNode) else "var_type"
+            kind = getattr(value, field, None)
+            aliased = aliases.get(getattr(kind, "name", None))
+            if is_volatile_number(value, aliased):
+                # The generator reads the type of the declaration, not what its name stands for.
+                kind = clone(aliased)
+                setattr(value, field, kind)
             if not _is_value_type(kind, structures | generic) or _SHARED.intersection(
                 value.qualifiers or []
             ):

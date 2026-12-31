@@ -162,10 +162,12 @@ shader main {
     struct S {
         L l @row_major;
     };
+    RWStructuredBuffer<S> items @binding(0);
     compute {
         layout(local_size_x = 1) in;
         void main() {
-            S s;
+            S s = items[0];
+            items[1] = s;
         }
     }
 }
@@ -185,3 +187,12 @@ def test_orientation_on_a_struct_holding_a_matrix_is_refused(tmp_path):
         Exception, match=r"cannot apply row_major to the matrices inside struct 'L'"
     ):
         _slang(tmp_path, CGL_STRUCT_ORIENTATION, ".cgl")
+
+
+def test_orientation_of_a_local_struct_is_left_out(tmp_path):
+    # An order describes bytes in memory, and no resource holds this struct.
+    source = CGL_STRUCT_ORIENTATION.replace("items[0]", "S()")
+    source = source.replace("items[1] = s;", "")
+    source = source.replace("    RWStructuredBuffer<S> items @binding(0);\n", "")
+    code = _flat(_slang(tmp_path, source, ".cgl"))
+    assert "struct S { L l; };" in code, code

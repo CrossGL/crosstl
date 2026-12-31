@@ -169,6 +169,20 @@ class ShapeWalker(ScopedWalker):
             if name in self.scope.functions:
                 returned = self.scope.functions[name]
                 return declared_shape(returned) if returned is not None else None
+            if (
+                name == "transpose"
+                and name not in self.defined
+                and len(expr.arguments or []) == 1
+            ):
+                operand = self.value_shape(expr.arguments[0])
+                if _is_matrix(operand):
+                    _, columns, rows, _ = operand
+                    return (
+                        "matrix",
+                        rows,
+                        columns,
+                        _matrix_spelling_like(operand, rows, columns),
+                    )
             matrix = crossgl_matrix_shape(name)
             if matrix is not None:
                 return _matrix_shape(*matrix)

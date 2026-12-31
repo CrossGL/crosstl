@@ -19,6 +19,7 @@ import crosstl
 from crosstl.backend.DirectX import DirectxCrossGLCodeGen
 from crosstl.backend.DirectX.DirectxLexer import HLSLLexer
 from crosstl.backend.DirectX.DirectxParser import HLSLParser
+from tests.kernel_value_helpers import kernel_values
 
 
 def translate_hlsl(code: str, tmp_path, name: str = "shader.hlsl"):
@@ -37,14 +38,29 @@ def generate_crossgl(code: str) -> str:
     return DirectxCrossGLCodeGen.HLSLToCrossGLConverter().generate(ast)
 
 
-def validate_glsl_if_available(source: str, tmp_path) -> None:
+def matrix_values(
+    source, tmp_path, count, inputs=(), kind="i", targets=("opengl", "directx")
+):
+    """The first ``count`` values that the output of a kernel writes, the same for both targets."""
+    values = []
+    for target in targets:
+        buffers = [*inputs, (kind, [0] * count)]
+        code = textwrap.dedent(source)
+        values.append(
+            kernel_values(tmp_path, code, target, buffers, 1, suffix=".hlsl")[-1]
+        )
+    assert values[0] == values[1]
+    return values[0]
+
+
+def validate_glsl_if_available(source: str, tmp_path, stage: str = "comp") -> None:
     validator = shutil.which("glslangValidator")
     if validator is None:
         return
-    path = tmp_path / "shader.comp"
+    path = tmp_path / f"shader.{stage}"
     path.write_text(source, encoding="utf-8")
     completed = subprocess.run(
-        [validator, "-S", "comp", str(path)], capture_output=True, text=True
+        [validator, "-S", stage, str(path)], capture_output=True, text=True
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
@@ -415,7 +431,7 @@ def emulated(code, name):
     raise AssertionError(f"helper {name} not generated")
 
 
-def test_integer_matrices_become_column_structs(tmp_path):
+def test_integer_matrices_are_arrays_of_columns(tmp_path):
     source = """
         RWStructuredBuffer<int> results : register(u0);
         [NumThreads(1, 1, 1)]
@@ -434,29 +450,22 @@ def test_integer_matrices_become_column_structs(tmp_path):
     code = translate_hlsl(source, tmp_path).code
 
     # HLSL int2x3 has two rows of three: two ivec3 columns of the transpose.
-    assert "struct crossgl_imat2x3 {\n    ivec3 c[2];\n};" in code
-    assert (
-        "crossgl_imat2x3 c = crossgl_imat2x3(ivec3[2](ivec3(1, 2, 3), "
-        "ivec3(4, 5, 6)));" in code
-    )
-    assert emulated(code, "crossgl_shl_imat2x3_int") == (
-        "return crossgl_imat2x3(ivec3[2](a.c[0] << b, a.c[1] << b));"
-    )
-    assert emulated(code, "crossgl_cast_umat2x3_imat2x3") == (
-        "return crossgl_umat2x3(uvec3[2](uvec3(m.c[0]), uvec3(m.c[1])));"
-    )
-    assert "crossgl_shr_umat2x2_imat2x2(d, crossgl_cast_imat2x2_umat2x2(d))" in code
+    assert "ivec3 c[2] = ivec3[2](ivec3(1, 2, 3), ivec3(4, 5, 6));" in code
     # _m01 is row 0, column 1: column 0 of the transpose, component 1.
-    assert "results[0] = shifted.c[0][1];" in code
-    assert "results[1] = logical.c[1][2];" in code
+    assert "results[0] = shifted[0][1];" in code
+    assert "results[1] = logical[1][2];" in code
     assert "int2x3" not in code
     validate_glsl_if_available(code, tmp_path)
+    # DXC's SPIR-V output has no shift of a matrix, so Direct3D's text is not run.
+    assert matrix_values(source, tmp_path, 3, targets=("opengl", "vulkan")) == [8, 3, 0]
+    hlsl = crosstl.translate(str(tmp_path / "shader.hlsl"), "directx")
+    assert "int2x3 logical = int2x3((uint2x3(c) >> 1u));" in hlsl
 
 
 def test_integer_matrix_products_and_casts(tmp_path):
     source = """
         StructuredBuffer<float> input : register(t0);
-        RWStructuredBuffer<int> results : register(u0);
+        RWStructuredBuffer<int> results : register(u1);
         [NumThreads(1, 1, 1)]
         void Execute(uint3 ThreadIds : SV_DispatchThreadID)
         {
@@ -468,17 +477,8 @@ def test_integer_matrix_products_and_casts(tmp_path):
             results[0] = product.z + truncated._m13;
         }
     """
-    code = translate_hlsl(source, tmp_path).code
-
     # mul(row vector, matrix) sums the rows of m weighted by v.
-    assert emulated(code, "crossgl_matmul_imat2x3_ivec2") == (
-        "return a.c[0] * b[0] + a.c[1] * b[1];"
-    )
-    assert "ivec3 product = crossgl_matmul_imat2x3_ivec2(m, v);" in code
-    assert emulated(code, "crossgl_cast_imat2x4_mat2x4") == (
-        "return crossgl_imat2x4(ivec4[2](ivec4(m[0]), ivec4(m[1])));"
-    )
-    validate_glsl_if_available(code, tmp_path)
+    assert matrix_values(source, tmp_path, 1, [("f", [0.0])]) == [33 + 7]
 
 
 def test_boolean_matrices_select_and_combine(tmp_path):
@@ -496,20 +496,12 @@ def test_boolean_matrices_select_and_combine(tmp_path):
             results[0] = picked._m12 + (both._m03 ? 1u : 0u) + (lanes.y ? 1u : 0u);
         }
     """
-    code = translate_hlsl(source, tmp_path).code
-
+    translate_hlsl(source, tmp_path)
     # HLSL select(mask, a, b) is mask ? a : b element by element.
-    assert "crossgl_select_umat2x4_umat2x4_bmat2x4(b, a, mask)" in code
-    assert emulated(code, "crossgl_select_umat2x4_umat2x4_bmat2x4") == (
-        "return crossgl_umat2x4(uvec4[2](mix(a.c[0], b.c[0], c.c[0]), "
-        "mix(a.c[1], b.c[1], c.c[1])));"
-    )
-    assert emulated(code, "crossgl_eq_umat2x4_umat2x4") == (
-        "return crossgl_bmat2x4(bvec4[2](equal(a.c[0], b.c[0]), "
-        "equal(a.c[1], b.c[1])));"
-    )
-    assert "bvec4(uvec4(bvec4(true, false, false, true)) | uvec4(" in code
-    validate_glsl_if_available(code, tmp_path)
+    # DXC's SPIR-V output has no comparison of matrices either.
+    assert matrix_values(source, tmp_path, 1, targets=("opengl", "vulkan")) == [70]
+    hlsl = crosstl.translate(str(tmp_path / "shader.hlsl"), "directx")
+    assert "uint2x4 picked = select(mask, a, b);" in hlsl
 
 
 def test_integer_matrix_constants_stay_constant_expressions(tmp_path):
@@ -525,14 +517,14 @@ def test_integer_matrix_constants_stay_constant_expressions(tmp_path):
     code = translate_hlsl(source, tmp_path).code
 
     assert (
-        "const crossgl_imat2x2 Mat = crossgl_imat2x2(ivec2[2](ivec2(int(1), "
-        "int(2)), ivec2(int(3), int(4))));" in code
+        "const ivec2 Mat[2] = ivec2[2](ivec2(int(1), int(2)), ivec2(int(3), int(4)));"
+        in code
     )
-    assert "results[0] = float(Mat.c[1][0]);" in code
+    assert "results[0] = float(Mat[1][0]);" in code
     validate_glsl_if_available(code, tmp_path)
 
 
-def test_integer_matrix_floating_point_mixes_are_rejected(tmp_path):
+def test_integer_matrices_convert_to_floats_for_an_operand(tmp_path):
     source = """
         RWStructuredBuffer<float> results : register(u0);
         [NumThreads(1, 1, 1)]
@@ -540,11 +532,43 @@ def test_integer_matrix_floating_point_mixes_are_rejected(tmp_path):
         {
             int2x2 m = int2x2(1, 2, 3, 4);
             int2x2 scaled = m * 0.5;
-            results[0] = scaled._m00;
+            float2x2 kept = m * 0.5;
+            results[0] = scaled._m10;
+            results[1] = scaled._m11;
+            results[2] = kept._m10;
         }
     """
-    with pytest.raises(ValueError, match="floating-point-mix"):
-        translate_hlsl(source, tmp_path)
+    assert matrix_values(source, tmp_path, 3, kind="f") == [1, 2, 1.5]
+
+
+WEBGL_MATRICES = """
+int2x3 twice(int2x3 a, int k) { a[1] += k; return a * 2; }
+float4 main(nointerpolation int4 i : TEXCOORD0) : SV_Target
+{
+    int2x3 c = int2x3(i.xyz, i.yzw);
+    uint2x2 d = uint2x2((uint)1, (uint)2, (uint)3, (uint)i.x);
+    int2x3 rows[2];
+    rows[0] = twice(c, i.y);
+    rows[1] = c << 2;
+    bool2x3 mask = rows[0] > rows[1];
+    int2 product = mul(rows[i.x & 1], i.xyz);
+    return float4(mask._m02 ? 1.0 : 0.0, product, (d >> (int2x2)d)._m10);
+}
+"""
+
+
+def test_webgl_keeps_integer_matrices_in_structures(tmp_path):
+    # GLSL ES 3.00 has no arrays of arrays, so an array of matrices needs a structure for each matrix.
+    path = tmp_path / "matrices.hlsl"
+    path.write_text(WEBGL_MATRICES, encoding="utf-8")
+    code = crosstl.translate(str(path), "webgl", format_output=False)
+    assert "struct crossgl_imat3x2 {\n    ivec2 c[3];\n};" in code
+    assert "crossgl_imat3x2 rows[2];" in code
+    assert emulated(code, "crossgl_shl_imat3x2_int") == (
+        "return crossgl_imat3x2(ivec2[3](a.c[0] << b, a.c[1] << b, a.c[2] << b));"
+    )
+    assert "crossgl_shr_umat2x2_imat2x2(d, crossgl_cast_imat2x2_umat2x2(d))" in code
+    validate_glsl_if_available(code, tmp_path, "frag")
 
 
 TRIGONOMETRY_HLSL = """

@@ -19,10 +19,10 @@ from .fixed_sampler_contracts import (
 )
 from .generic_function_utils import (
     collect_unresolved_generic_function_call_names,
+    generic_call_roots,
     generic_function_call_name,
     generic_function_definition_name,
     generic_function_parameters,
-    iter_function_nodes,
 )
 from .generic_pointer_spaces import assign_generic_pointer_spaces
 from .relational_builtins import lower_relational_builtins
@@ -350,9 +350,7 @@ class SpirvModuleAssemblyMixin:
 
     def reject_unsupported_generic_functions(self, ast_node):
         """Reject generic functions that have no concrete SPIR-V specialization."""
-        functions = list(iter_function_nodes(ast_node)) + list(
-            (self.generic_function_specializations or {}).values()
-        )
+        functions = generic_call_roots(self, ast_node)
         for func_name in collect_unresolved_generic_function_call_names(
             self, functions
         ):

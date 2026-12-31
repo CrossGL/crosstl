@@ -19,7 +19,11 @@ from ..pending_receiver_structs import (
     functor_member_keeps_members,
     receiver_keeps_members,
 )
-from ..reference_binding import argument_binds_parameter, resolve_qualified_aliases
+from ..reference_binding import (
+    argument_binds_parameter,
+    binds_changing_reference,
+    resolve_qualified_aliases,
+)
 from ..source_analysis_cache import memoized
 from .member_typedef_receivers import member_typedef_target, names_library_template
 from .qualified_receivers import qualified_struct_receiver
@@ -773,6 +777,9 @@ class MetalReceiverMethodMixin:
         """The one of ``methods`` that converts the arguments best, if their receivers do not differ."""
         if len({(m.is_const, m.is_volatile, m.ref_qualifier) for m in methods}) > 1:
             return None
+        buffer_view, local_view = self._lazy_variable_type_views_at(
+            code, buffer_element_types, local_variable_types, arg_open
+        )
         candidates = []
         argument_types: Sequence[Optional[str]] = ()
         for method in methods:
@@ -788,8 +795,22 @@ class MetalReceiverMethodMixin:
             )
             if call is None:
                 return None
-            candidates.append((method, call.parameter_types, call.parameters))
             argument_types = call.argument_types
+            bound = [
+                binds_changing_reference(
+                    self,
+                    self._normalize_function_parameter_type_text(parameter),
+                    argument,
+                    local_view,
+                    buffer_view,
+                    structs_by_name,
+                )
+                for parameter, argument in zip(call.parameters, call.arguments)
+            ]
+            if None in bound:
+                return None
+            if all(bound):
+                candidates.append((method, call.parameter_types, call.parameters))
         return converted_overload(self, candidates, argument_types, structs_by_name)
 
     @staticmethod

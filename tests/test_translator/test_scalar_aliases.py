@@ -274,16 +274,22 @@ def test_project_reports_recursive_alias_dependency_chain(tmp_path):
 
 
 @pytest.mark.parametrize("local", [False, True])
-def test_scalar_aliases_do_not_silently_drop_volatile_value_qualification(local):
-    declaration = "using Base = volatile float; using Value = Base;"
-    body = "float evaluate(float x) { LOCAL Value value = x; return value; }"
-    source = body.replace("LOCAL", declaration if local else "")
-    if not local:
-        source = declaration + source
-    with pytest.raises(
-        MetalScalarAliasResolutionError, match="require resource storage"
-    ):
-        _convert(source)
+def test_scalar_aliases_keep_the_volatile_of_a_value(tmp_path, local):
+    """Metal programs write it to keep Apple's compiler from reordering arithmetic."""
+    aliases = "using Base = volatile float; using Value = Base; typedef float real;"
+    body = (
+        "float evaluate(volatile const real y, float x) "
+        "{ LOCAL Value value = x; volatile real other = y; return value + other; }"
+    )
+    source = body.replace("LOCAL", aliases if local else "").replace(
+        "const real", "const float" if local else "const real"
+    )
+    path = tmp_path / "volatile.metal"
+    path.write_text(source if local else aliases + source)
+    metal = translate(str(path), backend="metal", format_output=False)
+    assert "volatile float value = x;" in metal
+    assert "volatile float other = y;" in metal
+    assert re.search(r"evaluate\(volatile (const )?float y, float x\)", metal)
 
 
 def _translate(root, source, target):

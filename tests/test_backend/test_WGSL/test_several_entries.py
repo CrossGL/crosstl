@@ -36,7 +36,8 @@ def _write(tmp_path, source, backend):
 
 def test_entries_of_one_stage_keep_their_names(tmp_path):
     code = _write(tmp_path, KERNELS, "cgl")
-    assert len(re.findall(r"@ stage_entry\s+void (?:first|main_)\(", code)) == 2
+    assert re.search(r"@ stage_entry\s+void first\(", code)
+    assert re.search(r'@ stage_entry\("main"\)\s+void main_\(', code)
     # The only fragment entry point is the main of its stage.
     assert "vec4 main() @location(0)" in code
 
