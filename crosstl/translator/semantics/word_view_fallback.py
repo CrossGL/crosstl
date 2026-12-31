@@ -85,6 +85,7 @@ _PROGRAM_FAULT = re.compile(
 )
 _SPIRV_POINTER_FEATURES = frozenset(
     {
+        "null-pointer-argument",
         "pointer dereference",
         "storage-buffer-function-overload",
         "variable-pointer-ternary",

@@ -73,6 +73,8 @@ TARGETS = frozenset(
 _CARRYING = frozenset({"cgl", "crossgl"})
 # Accessors that call accessors are resolved this deep; a deeper chain is a recursion.
 _DEPTH = 16
+# Null pointers are names without a declaration.
+_NULL = ("nullptr", "NULL")
 # A choice written out in place of a call names at most this many variables.
 _LONGEST = 64
 
@@ -277,7 +279,7 @@ def _returned(function, shared=frozenset(), chooses=False):
     """
     if getattr(function, "generic_params", None):
         return None
-    known = dict.fromkeys(shared)
+    known = dict.fromkeys([*shared, *_NULL])
     known.update((parameter.name, None) for parameter in function.parameters or [])
     value = _value_of(getattr(function, "body", None), known, chooses)
     if value is None or len(_identifiers(A.ReturnNode(value))) > _LONGEST:

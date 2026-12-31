@@ -27,8 +27,11 @@ has no pointer arithmetic, so those outputs refused such kernels or wrote types 
   also write some of these pointers themselves, and take this form for the programs they refuse
   (:mod:`.word_view_fallback`).
 
-A pointer that may point into two memories, or that is returned, stored or tested for null, has no such form. The
-program is then left as it is, for the generators to refuse.
+- A buffer or workgroup pointer that may point into two memories or be null, such as the cursor of a linked list, is
+  the number of the memory, 0 for null, the byte it starts at and an index.
+
+A pointer that is stored in memory, or used in a way that has no such form, leaves the program as it is, for the
+generators to refuse.
 """
 
 from __future__ import annotations
@@ -513,7 +516,9 @@ class PointerLowering:
                     places[id(value)] = place
                     changed = True
             if not changed:
-                changed = self._settle_null(instance, definitions)
+                changed = self._settle_null(
+                    instance, definitions
+                ) or self._settle_branch(instance, definitions)
         for name, values in definitions.items():
             for value in values:
                 if id(value) not in places:
@@ -538,6 +543,24 @@ class PointerLowering:
             ):
                 instance.places[name] = null_place(instance.info.pointers[name])
                 return True
+        return False
+
+    def _settle_branch(self, instance, definitions):
+        """Point a pointer that waits for itself, ``p = p ? p + 1 : nodes``, where the other branch points; whether
+        there was one."""
+        for name, values in definitions.items():
+            if name in instance.places:
+                continue
+            for value in values:
+                if not isinstance(value, A.TernaryOpNode):
+                    continue
+                for branch in (value.true_expr, value.false_expr):
+                    try:
+                        place = self.defined(instance, name, branch)
+                    except _Unsettled:
+                        continue
+                    self._define(instance, name, place)
+                    return True
         return False
 
     def _pointer_value(self, instance, value):
@@ -633,6 +656,20 @@ class PointerLowering:
         if not place.members:
             which = (("+", self.number(place.root)),)
         return replace(place, root=root, members=members, which=which, derived=True)
+
+    def with_equal_members(self, instance, first, second):
+        """The pointers ``first`` and ``second`` that are compared; one into a memory that the other may point into, as
+        a pointer that may point into the same memories."""
+        sides = [first, second]
+        for index, other in ((0, second), (1, first)):
+            side = sides[index]
+            if (
+                other.members
+                and side.root != other.root
+                and set(_members(side)) <= set(other.members)
+            ):
+                sides[index] = self._one_of(instance, side, other.members)
+        return sides
 
     def number(self, root):
         """The literal that stands for the memory ``root``."""

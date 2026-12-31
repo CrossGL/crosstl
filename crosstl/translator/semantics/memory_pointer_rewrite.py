@@ -21,10 +21,11 @@ from .memory_places import (
     is_null_pointer,
     literal_int,
 )
-from .memory_pointer_views import ViewWriter, _PointerFormError, slots_in
+from .memory_pointer_views import ViewWriter, _PointerFormError
 from .memory_views import spelling
 from .pointer_addresses import AddressWriter
 from .rewrite import SKIPPED_FIELDS, is_pure
+from .statement_split import header_parts, subtree
 
 __all__ = ["InstanceWriter", "_PointerFormError"]
 
@@ -42,6 +43,24 @@ def _call(name, argument):
     return A.FunctionCallNode(A.IdentifierNode(name), [argument])
 
 
+def _statement(node):
+    return node if isinstance(node, A.BlockNode) else A.ExpressionStatementNode(node)
+
+
+def _bool(value):
+    return A.LiteralNode(value, A.PrimitiveType("bool"))
+
+
+def _names(root, name):
+    """Whether ``root`` names the variable ``name``."""
+    return any(getattr(node, "name", None) == name for node in subtree(root))
+
+
+def _needs_statements(written):
+    """Whether the assignments ``written`` cannot stand in a loop's header as one expression."""
+    return len(written) > 1 or any(isinstance(item, A.BlockNode) for item in written)
+
+
 def _reads_value(node, field):
     """Whether the child of ``node`` in ``field`` is used for its value, not as a statement of its own."""
     if isinstance(node, A.CommaExpressionNode):
@@ -51,12 +70,23 @@ def _reads_value(node, field):
     )
 
 
+# The operand of each access through a pointer.
+_POINTER_FIELDS = {
+    A.ArrayAccessNode: "array_expr",
+    A.PointerAccessNode: "pointer_expr",
+    A.UnaryOpNode: "operand",
+}
+
+
 class InstanceWriter(AddressWriter, ViewWriter):
     """Writes one function instance; ``names`` are the names the program uses."""
 
     def __init__(self, lowering, instance, names):
         self.lowering, self.instance, self.info = lowering, instance, instance.info
         self.names = names
+        self.flags = set()  # The names of the ``bool`` variables that this adds.
+        # Conditions with side effects: the locals that hold them, and the ids of the ones that are written in place.
+        self.kept_conditions, self.evaluated = {}, set()
         self.slot_names, self.renames, self.pinned = {}, {}, {}
         # Keep the module's names separate. A shader can have one instance
         # per binding, all reserving the same set of module declarations.
@@ -194,6 +224,36 @@ class InstanceWriter(AddressWriter, ViewWriter):
             return self.node(given[0][1])
         return _call("uint", self.integer(terms))
 
+    def _condition(self, node):
+        """The condition ``node`` that chooses an index of a pointer. One with side effects is evaluated once."""
+        if id(node) in self.kept_conditions:
+            return A.IdentifierNode(self.kept_conditions[id(node)])
+        if not is_pure(node):
+            if id(node) in self.evaluated:
+                raise _PointerFormError("a pointer that a changing condition chooses")
+            self.evaluated.add(id(node))
+        return self.node(node)
+
+    def _keep_conditions(self, values):
+        """The declarations of locals for the conditions with side effects that several of the indices ``values`` have."""
+        met, declared = set(), []
+        for terms in values:
+            for _, term in terms:
+                if not isinstance(term, Choice) or is_pure(term.condition):
+                    continue
+                key = id(term.condition)
+                if key in met and key not in self.kept_conditions:
+                    used = set(self.names) | self.info.declared | self.flags
+                    name = self._unique("chosen", used)
+                    self.flags.add(name)
+                    value = self.node(term.condition)
+                    declared.append(
+                        A.VariableNode(name, A.PrimitiveType("bool"), value)
+                    )
+                    self.kept_conditions[key] = name
+                met.add(key)
+        return declared
+
     def integer(self, terms):
         """The ``int`` sum of ``terms``."""
         total = None
@@ -222,8 +282,9 @@ class InstanceWriter(AddressWriter, ViewWriter):
             )
             return value if term.factor == 1 else A.BinaryOpNode(value, "*", factor)
         if isinstance(term, Choice):
+            condition = self._condition(term.condition)
             sides = [self.integer(side) for side in (term.when_true, term.when_false)]
-            return A.TernaryOpNode(self.node(term.condition), *sides)
+            return A.TernaryOpNode(condition, *sides)
         value = self.node(term)
         return value if self._is_int(term) else _call("int", value)
 
@@ -266,6 +327,10 @@ class InstanceWriter(AddressWriter, ViewWriter):
                 else:
                     continue
             setattr(duplicate, field, copies[id(value)])
+        if isinstance(duplicate, A.CommaExpressionNode) and any(
+            isinstance(item, A.BlockNode) for item in duplicate.expressions
+        ):
+            raise _PointerFormError("a pointer that an expression moves in steps")
         if isinstance(duplicate, A.FunctionCallNode):
             duplicate.name = duplicate.function
             duplicate.args = duplicate.arguments
@@ -315,12 +380,10 @@ class InstanceWriter(AddressWriter, ViewWriter):
         stored = self.stored(node)
         if stored is not None:
             return stored
-        if isinstance(node, A.ForNode) and isinstance(node.init, A.ASTNode):
-            declared = self._statements(node.init)
-            if declared is not None and len(declared) > 1:
-                loop = copy.copy(node)
-                loop.init = None
-                return [A.BlockNode([*declared, self.node(loop)])]
+        if isinstance(node, A.ForNode):
+            loop = self._loop(node)
+            if loop is not None:
+                return loop
         assignment = node
         if isinstance(node, A.ExpressionStatementNode):
             assignment = node.expression
@@ -347,7 +410,72 @@ class InstanceWriter(AddressWriter, ViewWriter):
         written = self._assignments(assignment)
         if not isinstance(node, A.ExpressionStatementNode):
             return written
-        return [A.ExpressionStatementNode(statement) for statement in written]
+        return [
+            (
+                statement
+                if isinstance(statement, A.BlockNode)
+                else A.ExpressionStatementNode(statement)
+            )
+            for statement in written
+        ]
+
+    def _loop(self, node):
+        """The loop ``node`` whose header starts or moves a pointer that has several indices, or ``None``."""
+        started, evaluated = None, set(self.evaluated)
+        if isinstance(node.init, A.ASTNode):
+            started = self._statements(node.init)
+        restarted = started is not None and len(started) != 1
+        if not restarted:
+            self.evaluated = evaluated  # What is not kept here is written again.
+        evaluated = set(self.evaluated)
+        steps = [
+            (part, self._statements(part)) for part in header_parts(node.update or None)
+        ]
+        stepped = any(
+            written is not None and _needs_statements(written) for _, written in steps
+        )
+        if not stepped:
+            self.evaluated = evaluated
+            if not restarted or not started:
+                return None
+        loop = copy.copy(node)
+        if restarted:
+            loop.init = None
+        else:
+            started = []
+        if stepped:
+            loop.update = None
+        written = self.node(loop)
+        if stepped:
+            updates = []
+            for part, statements in steps:
+                updates += [self.node(part)] if statements is None else statements
+            if not any(isinstance(update, A.BlockNode) for update in updates):
+                written.update = A.CommaExpressionNode(updates)
+            else:
+                # The first pass comes before the first step, and a ``continue`` leads to the next one.
+                used = set(self.names) | self.info.declared | self.flags
+                first = self._unique("first_pass", used)
+                self.flags.add(first)
+                started = [
+                    *started,
+                    A.VariableNode(first, A.PrimitiveType("bool"), _bool(True)),
+                ]
+                entry = A.AssignmentNode(A.IdentifierNode(first), _bool(False))
+                entered = A.IfNode(
+                    A.IdentifierNode(first),
+                    A.BlockNode([_statement(entry)]),
+                    A.BlockNode(list(map(_statement, updates))),
+                )
+                test = []
+                if written.condition is not None:
+                    ended = A.UnaryOpNode("!", written.condition)
+                    test = [A.IfNode(ended, A.BlockNode([A.BreakNode()]))]
+                    written.condition = None
+                body = written.body
+                inner = body.statements if isinstance(body, A.BlockNode) else [body]
+                written.body = A.BlockNode([entered, *test, *inner])
+        return [A.BlockNode([*started, written])] if started else [written]
 
     def _declarations(self, node):
         if node.name in self.instance.dropped:
@@ -358,7 +486,8 @@ class InstanceWriter(AddressWriter, ViewWriter):
         values = [None] * len(place.indices)
         if node.initial_value is not None:
             values = self._pointed(node.name, node.initial_value)
-        return [
+        kept = self._keep_conditions(filter(None, values))
+        return kept + [
             A.VariableNode(
                 self.slot_names[slot],
                 _int_type(),
@@ -405,15 +534,13 @@ class InstanceWriter(AddressWriter, ViewWriter):
         if node.operator != "=":
             raise _PointerFormError(node.target.array_expr.name)
         value = self._pointed(node.target.array_expr.name, node.value)
-        written, changed = [], set()
-        for ((_, element),), terms in zip(target.indices, value):
-            if element.slot not in self.slot_names:
-                continue
-            if changed & slots_in(terms):
-                raise _PointerFormError(node.target.array_expr.name)
-            changed.add(element.slot)
-            written.append(A.AssignmentNode(self._term(element), self.integer(terms)))
-        return written
+        return self._at_once(
+            [
+                (self.slot_names[element.slot], self._term(element), terms)
+                for ((_, element),), terms in zip(target.indices, value)
+                if element.slot in self.slot_names
+            ]
+        )
 
     def _assignments(self, node):
         if isinstance(node.target, A.ArrayAccessNode):
@@ -429,16 +556,50 @@ class InstanceWriter(AddressWriter, ViewWriter):
         if node.operator != "=":
             raise _PointerFormError(name)
         value = self._pointed(name, node.value)
-        written, changed = [], set()
-        for ((_, slot),), terms in zip(place.indices, value):
-            if slot not in self.slot_names or terms == (("+", slot),):
-                continue
-            if changed & slots_in(terms):
-                raise _PointerFormError(name)
-            changed.add(slot)
-            index = A.IdentifierNode(self.slot_names[slot])
-            written.append(A.AssignmentNode(index, self.integer(terms)))
-        return written
+        return self._at_once(
+            [
+                (self.slot_names[slot], self._term(slot), terms)
+                for ((_, slot),), terms in zip(place.indices, value)
+                if slot in self.slot_names and terms != (("+", slot),)
+            ]
+        )
+
+    def _at_once(self, changes):
+        """The assignments ``changes``, ``(name, index, terms)``, in an order in which none reads an index that has
+        changed; a block with the new values in locals where no order does."""
+        kept = self._keep_conditions([terms for _, _, terms in changes])
+        changes = [(name, index, self.integer(terms)) for name, index, terms in changes]
+        written = []
+        while changes:
+            free = next(
+                (
+                    change
+                    for change in changes
+                    if not any(
+                        other is not change and _names(other[2], change[0])
+                        for other in changes
+                    )
+                ),
+                None,
+            )
+            if free is None:
+                break
+            changes.remove(free)
+            written.append(A.AssignmentNode(*free[1:]))
+        if not changes and not kept:
+            return written
+        used = set(self.names) | self.info.declared
+        locals_ = [
+            A.VariableNode(self._unique(f"next_{name}", used), _int_type(), value)
+            for name, _, value in changes
+        ]
+        stored = [
+            _statement(A.AssignmentNode(index, A.IdentifierNode(local.name)))
+            for local, (_, index, _) in zip(locals_, changes)
+        ]
+        if not kept:
+            return [*written, A.BlockNode([*locals_, *stored])]
+        return [A.BlockNode([*kept, *map(_statement, written), *locals_, *stored])]
 
     def _write_IdentifierNode(self, node):
         name = node.name
@@ -548,6 +709,21 @@ class InstanceWriter(AddressWriter, ViewWriter):
     def _write_ArrayAccessNode(self, node):
         return self._accessed(node, node.array_expr)
 
+    def _write_MemberAccessNode(self, node):
+        """``p->member`` of a pointer that is always null: only the member may have a zero, not its structure."""
+        whole = node
+        while isinstance(whole, (A.MemberAccessNode, A.SwizzleNode)):
+            swizzle = isinstance(whole, A.SwizzleNode)
+            whole = whole.vector_expr if swizzle else whole.object_expr
+        pointer = getattr(whole, _POINTER_FIELDS.get(type(whole), ""), None)
+        if not isinstance(pointer, A.IdentifierNode):
+            return None
+        place = self.lowering.pointer(self.instance, pointer)
+        if place is None or place.space != NULL:
+            return None
+        member = self.lowering.place(self.instance, node)
+        return None if member is None else self._null_value(node, member)
+
     def _write_PointerAccessNode(self, node):
         return self._accessed(node, node.pointer_expr)
 
@@ -580,6 +756,7 @@ class InstanceWriter(AddressWriter, ViewWriter):
             return None
         if self.lowering.null_choice and node.operator != "-":
             raise _PointerFormError("a comparison of pointers that may be null")
+        sides = self.lowering.with_equal_members(self.instance, *sides)
         self._refuse_buffer_comparison(node, *sides)
         if not any(side.derived for side in sides):
             return None

@@ -43,6 +43,7 @@ from ..codegen.generic_pointer_spaces import (
 from .declaration_scopes import FreshNames, ScopedRenamer, _repeats, read_names
 from .hub_types import call_name, iter_structs
 from .memory_places import (
+    _WORKGROUP,
     TypeTable,
     array_elements,
     is_null_pointer,
@@ -139,7 +140,9 @@ class _Function:
                 if pointer_array(node) is not None:
                     self._add_array(node)
                 elif pointee is None:
-                    self.variables[node.name] = node
+                    # :mod:`.memory_pointers` writes the pointers into workgroup memory.
+                    if not _WORKGROUP & {str(q).lower() for q in node.qualifiers or []}:
+                        self.variables[node.name] = node
                 else:
                     self.pointers[node.name] = pointee
                     self.given.setdefault(node.name, [])
