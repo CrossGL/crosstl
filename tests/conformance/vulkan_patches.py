@@ -206,14 +206,19 @@ def expected(
     return [word for pixel in pixels for word in pixel]
 
 
-def evaluation(*, patch_output, clockwise=False):
+def evaluation(*, patch_output, clockwise=False, patch_first=False):
     """Expose all three positions, poisoning the frame on bad patch constants.
 
     An outer or inner level of 1/2 also yields a single triangle. Check the
     original levels independently of the number of generated primitives.
     The optional shared vector must match the unscaled first control point.
     """
-    declaration = "layout(location = 1) patch in vec4 extra;" if patch_output else ""
+    if patch_first and not patch_output:
+        raise ValueError("A patch output must occupy location zero")
+    position, extra = (1, 0) if patch_first else (0, 1)
+    declaration = (
+        f"layout(location = {extra}) patch in vec4 extra;" if patch_output else ""
+    )
     check = (
         "if (floatBitsToUint(extra) != floatBitsToUint(position[0] * 0.5)) gl_Position = vec4(-22.0);"
         if patch_output
@@ -221,7 +226,7 @@ def evaluation(*, patch_output, clockwise=False):
     )
     return f"""#version 450
 layout(triangles, equal_spacing, {"cw" if clockwise else "ccw"}) in;
-layout(location = 0) in vec4 position[];
+layout(location = {position}) in vec4 position[];
 {declaration}
 void main() {{
     gl_Position = position[0] * gl_TessCoord.x + position[1] * gl_TessCoord.y

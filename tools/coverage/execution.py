@@ -2461,6 +2461,17 @@ def _judge(
     )
     if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
         compilers = f"{slang_dst.COMPILERS} (native) and {validators.TOOLS[result.into]} (translation)"
+    elif (
+        via_spirv
+        and result.feature.stage == "tessellation-control"
+        and vulkan_draws.accepts(result)
+    ):
+        if vulkan_draws.slang_patch(result.feature.language, result.feature.name):
+            compilers = slang_dst.COMPILERS
+            if result.into:
+                compilers += " (native) and dxc (translation)"
+        elif vulkan_draws.slang_patch(result.into, result.feature.name):
+            compilers = f"dxc (native) and {slang_dst.COMPILERS} (translation)"
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )

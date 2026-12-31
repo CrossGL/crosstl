@@ -13,6 +13,20 @@ PROBES = {"tessellation-control": "stage", VERTICES: "graphics", EXTRA: "graphic
 _LEVELS = {"TessLevelOuter": 3, "TessLevelInner": 1}
 
 
+def direct_hull(language, name):
+    return (language in ("hlsl", "slang") and name == "tessellation-control") or (
+        language == "hlsl" and name == EXTRA
+    )
+
+
+def semantics(code, name):
+    """DXC can renumber a changed semantic to the same location."""
+    code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", code, flags=re.S)
+    user = re.findall(r"\bFLOAT4\s+\w+\s*:\s*(\w+)", code.upper())
+    expected = ["POSITION", "EXTRA"] if name == EXTRA else ["POSITION"]
+    return [s.removesuffix("0") for s in user] == expected
+
+
 def input_points(row):
     # Both of these native formats declare a full gl_MaxPatchVertices
     # array. A by-value Rust translation can copy it before indexing.
@@ -46,12 +60,15 @@ def _shape(target, definitions):
 def _interface(text, slots, name, language, supplied):
     from tests.conformance.interface import InterfaceChanged
 
+    # DXC assigns the patch semantic EXTRA before POSITION.
+    position, patch = ("1", "0") if name == EXTRA and language == "hlsl" else ("0", "1")
+    inputs = ("vec4[32]",) if supplied == 32 else ("vec4[3]", "vec4[32]")
+    if language in ("hlsl", "slang"):
+        inputs = ("vec4[3]",)
     wanted = {
         ("Input", "BuiltIn", "InvocationId"): ("integer",),
-        ("Input", "Location", "0"): (
-            ("vec4[32]",) if supplied == 32 else ("vec4[3]", "vec4[32]")
-        ),
-        ("Output", "Location", "0"): ("vec4[3]",),
+        ("Input", "Location", "0"): inputs,
+        ("Output", "Location", position): ("vec4[3]",),
         ("Output", "BuiltIn", "TessLevelOuter"): ("float[4]",),
         ("Output", "BuiltIn", "TessLevelInner"): ("float[2]",),
     }
@@ -59,7 +76,7 @@ def _interface(text, slots, name, language, supplied):
     if name == VERTICES:
         wanted["Input", "BuiltIn", "PatchVertices"] = ("integer",)
     if name == EXTRA:
-        wanted["Output", "Location", "1"] = ("vec4",)
+        wanted["Output", "Location", patch] = ("vec4",)
         shared.add("extra")
     patches = set()
     decorations, members, definitions = vertices._annotations(text, patches=patches)
@@ -76,7 +93,7 @@ def _interface(text, slots, name, language, supplied):
         elif storage == "Input":
             role = "input"
         else:
-            role = "position" if decoration[1] == "0" else "extra"
+            role = "position" if decoration[1] == position else "extra"
         ids[role] = key
     if (
         wanted
@@ -263,14 +280,17 @@ def entry(text, name, language, *, supplied=3, hull=False):
     _, entry_id, symbol, slots = entries[0]
     modes = re.findall(r"^\s*OpExecutionMode(?:Id)? (.*)$", text, re.M)
     expected = [entry_id + " OutputVertices 3"]
+    if language in ("hlsl", "slang"):
+        _require(direct_hull(language, name))
+        hull = True
     if hull:
         _require(
             name in PROBES
             and name != VERTICES
             and supplied == 3
-            and language in ("glsl", "spirv", "rust")
+            and language in ("glsl", "spirv", "rust", "hlsl", "slang")
         )
-        # The CrossGL hull templates explicitly request these modes. A GLSL
+        # The native and CrossGL hull templates request these modes. A GLSL
         # control shader leaves them to the paired evaluation fixture.
         if language != "glsl":
             expected.extend(
@@ -287,7 +307,7 @@ def entry(text, name, language, *, supplied=3, hull=False):
     if hull and language != "rust":
         from .vulkan_control_helpers import check
 
-        check(text, entry_id, ids, definitions)
+        check(text, entry_id, ids, definitions, language=language)
         return symbol
     _require(text.count("= OpFunction ") == 1)
     if hull:

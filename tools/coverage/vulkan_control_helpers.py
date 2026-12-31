@@ -1,6 +1,6 @@
-"""Trace the two helpers of a compiled CrossGL triangle hull.
+"""Trace the compiled helpers of a triangle hull shader.
 
-Each invocation calls the control-point helper and writes one position.
+Each invocation writes one position, either inline or through a helper.
 Only invocation zero calls the patch-constant helper after the barrier.
 Track integer indices, initialized aggregate fields and constant levels.
 The device remains responsible for the observed floating-point values.
@@ -12,13 +12,20 @@ from . import vulkan_control as control
 from . import vulkan_vertices as vertices
 from .vulkan_control import _require
 
+_POINTS = frozenset((i, 0) for i in range(3))
 
-def _fields(target, definitions):
+
+def _fields(target, definitions, *, patch):
     """Scalar invocation ID, control point or patch constant leaves."""
     shape = definitions[target]
     if shape in vertices._INT:
         return {()}
     op, fields = shape
+    if patch and op == "OpTypeArray":
+        # HLSL materializes an InputPatch as three single-field structs.
+        _require(vertices._output_index(fields[1], definitions) == "3")
+        _require(_fields(fields[0], definitions, patch=False) == {(0,)})
+        return _POINTS
     _require(op == "OpTypeStruct")
     if len(fields) == 1 and vertices._vec4(fields[0], definitions):
         return {(0,)}
@@ -33,7 +40,17 @@ def _fields(target, definitions):
     return leaves
 
 
-def _functions(text, entry):
+def _extract(data, path):
+    """A leaf or a whole subaggregate of a fully initialized value."""
+    _require(isinstance(data, dict))
+    if path in data:
+        return data[path]
+    parts = {k[len(path) :]: v for k, v in data.items() if k[: len(path)] == path}
+    _require(parts)
+    return parts
+
+
+def _functions(text, entry, *, language):
     """Only the entry can branch. All lanes meet once in its first block."""
     functions = {}
     for key, body in re.findall(
@@ -46,10 +63,12 @@ def _functions(text, entry):
             first = next(iter(blocks.values()))
             _require(not params and any(op == "OpControlBarrier" for _, op, _ in first))
         else:
-            _require(len(params) <= 1 and len(blocks) == 1)
+            _require(
+                len(params) <= (2 if language == "hlsl" else 1) and len(blocks) == 1
+            )
         functions[key] = (params, blocks)
     _require(
-        len(functions) == 3
+        len(functions) == (2 if language == "slang" else 3)
         and entry in functions
         and text.count("OpControlBarrier") == 1
     )
@@ -59,7 +78,11 @@ def _functions(text, entry):
 class _Lane:
     """Trace one invocation. Each helper runs at most once, so its SSA IDs stay unique."""
 
-    def __init__(self, lane, ids, definitions):
+    def __init__(self, lane, ids, definitions, language):
+        self.language = language
+        self.typed_patch = language in ("hlsl", "slang")
+        # Slang inlines the point computation and calls only the level writer.
+        self.point_calls = 0 if language == "slang" else 1
         self.roles = {value: name for name, value in ids.items()}
         self.defs = definitions
         self.values = {
@@ -95,7 +118,7 @@ class _Lane:
             args[1:] == ["Function"] and op == "OpTypePointer" and storage == "Function"
         )
         self.local[key] = (key, ())
-        self.fields[key] = _fields(target, self.defs)
+        self.fields[key] = _fields(target, self.defs, patch=self.typed_patch)
         self.memory[key] = {}
 
     def access(self, key, args):
@@ -115,6 +138,9 @@ class _Lane:
         """Read a previously initialized leaf, or an entire initialized structure."""
         _require(len(args) == 2)
         base = args[1]
+        if self.language == "hlsl" and self.roles.get(base) == "input":
+            _require(control._shape(args[0], self.defs) == "vec4[3]")
+            return {(i,): key for i in range(3)}
         if base in self.readonly:
             return self.readonly[base]
         if base in self.pointers:
@@ -124,8 +150,44 @@ class _Lane:
         data = self.memory[root]
         if path in self.fields[root]:
             return data[path]
-        _require(not path and data.keys() == self.fields[root])
-        return data.copy()
+        _require((self.typed_patch or not path) and data.keys() == self.fields[root])
+        return _extract(data, path)
+
+    def construct(self, args):
+        """Flatten a literal aggregate without interpreting its float values."""
+        values = {}
+        for i, key in enumerate(args[1:]):
+            member = self.values[key]
+            fields = member if isinstance(member, dict) else {(): member}
+            values.update({(i, *indices): value for indices, value in fields.items()})
+        if self.language == "slang" and control._shape(args[0], self.defs) in (
+            "float[4]",
+            "float[2]",
+        ):
+            return values
+        _require(values.keys() == _fields(args[0], self.defs, patch=True))
+        return values
+
+    def write_levels(self, role, src):
+        # Slang writes entire arrays. The triangle uses only the first
+        # three outer levels and the first inner level.
+        _require(self.synced and self.lane == 0 and self.language == "slang")
+        levels = self.values[src]
+        _require(isinstance(levels, dict))
+        count = control._LEVELS[role]
+        _require(levels.keys() == {(i,) for i in range(count + 1)})
+        if role == "TessLevelInner":
+            _require(levels[(1,)] == levels[(0,)])
+        else:
+            kind, value = self.defs[levels[(3,)]]
+            _require(kind == "OpConstant" and value[1] == "0")
+        for index in range(count):
+            control._store(
+                [role, levels[(index,)]],
+                {role: (role, index)},
+                self.remaining,
+                self.defs,
+            )
 
     def store(self, args):
         base, src = args
@@ -146,7 +208,26 @@ class _Lane:
     def run(self, functions, fn, main, actual):
         params, blocks = functions[fn]
         _require(len(params) == len(actual))
-        if params:
+        if self.typed_patch:
+            # The helper can read an initialized InputPatch or invocation ID.
+            # The single-assignment rules also forbid changes through aliases.
+            for index, (param, arg) in enumerate(zip(params, actual)):
+                expected = _POINTS if index == 0 else {()}
+                _require(self.fields[arg] == expected)
+                if index == 1 and not self.memory[arg]:
+                    # When a DXC control point ignores its ID, the caller can
+                    # omit the store. Do not allow any use of this parameter.
+                    _require(
+                        all(
+                            param not in args
+                            for instructions in blocks.values()
+                            for _, _, args in instructions
+                        )
+                    )
+                    continue
+                _require(self.memory[arg].keys() == expected)
+                self.local[param] = self.local[arg]
+        elif params:
             arg = actual[0]
             if arg in self.local:
                 _require(self.fields[arg] == {()})
@@ -165,8 +246,22 @@ class _Lane:
                 elif op == "OpLoad":
                     self.values[key] = self.load(key, args)
                 elif op == "OpStore":
-                    _require(main or args[0] in self.local)
-                    self.store(args)
+                    role = self.roles.get(args[0])
+                    if not main and role in control._LEVELS:
+                        self.write_levels(role, args[1])
+                    else:
+                        _require(main or args[0] in self.local)
+                        self.store(args)
+                elif self.typed_patch and op == "OpCompositeExtract":
+                    self.values[key] = _extract(
+                        self.values[args[1]], tuple(map(int, args[2:]))
+                    )
+                elif (
+                    self.typed_patch
+                    and op == "OpCompositeConstruct"
+                    and not vertices._vec4(args[0], self.defs)
+                ):
+                    self.values[key] = self.construct(args)
                 elif op == "OpBitcast":
                     _require(
                         self.defs[args[0]] in vertices._INT
@@ -183,12 +278,16 @@ class _Lane:
                     _require(not main and len(args) == 1)
                     return self.values[args[0]]
                 elif op == "OpFunctionCall":
+                    _require(main and args[1] != fn)
+                    # Both helpers receive the patch in DXC. Slang passes the
+                    # patch to its sole helper. Only the point helper takes an ID.
                     _require(
-                        main
-                        and args[1] != fn
-                        and len(args) == (2 if self.synced else 3)
+                        len(args) == 2 + int(self.typed_patch) + int(not self.synced)
                     )
-                    _require(self.calls == (1 if self.synced else 0))
+                    if self.synced:
+                        _require(self.calls == self.point_calls)
+                    else:
+                        _require(self.calls == 0 and self.point_calls)
                     self.calls += 1
                     self.values[key] = self.run(functions, args[1], False, args[2:])
                 elif op == "OpControlBarrier":
@@ -198,7 +297,7 @@ class _Lane:
                         and [self.number(k) for k in args] == [2, 4, 0]
                     )
                     _require(
-                        self.calls == 1
+                        self.calls == self.point_calls
                         and ("position", self.lane) not in self.remaining
                     )
                     self.synced = True
@@ -213,19 +312,20 @@ class _Lane:
                     _require(main and self.synced)
                     label = args[0]
                 elif op == "OpReturn":
-                    _require(main and self.synced and not self.remaining)
-                    _require(self.calls == (2 if self.lane == 0 else 1))
+                    _require(main or self.language == "slang")
+                    _require(self.synced and not self.remaining)
+                    _require(self.calls == self.point_calls + int(self.lane == 0))
                     return None
                 else:
                     _require(op == "OpSelectionMerge")
         _require(False)
 
 
-def check(text, entry, ids, definitions):
+def check(text, entry, ids, definitions, *, language):
     """Require bounded accesses, one uniform barrier and unique output writers."""
     try:
-        functions = _functions(text, entry)
+        functions = _functions(text, entry, language=language)
         for lane in range(3):
-            _Lane(lane, ids, definitions).run(functions, entry, True, [])
+            _Lane(lane, ids, definitions, language).run(functions, entry, True, [])
     except (ValueError, KeyError, TypeError, IndexError) as exc:
         raise vertices.IndirectOutput("Unrecognized triangle patch helper") from exc
