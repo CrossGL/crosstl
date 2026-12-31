@@ -2388,7 +2388,7 @@ class MetalCodeGen(
 
             referenced_by_helper = any(
                 id(func) not in entry_ids
-                and self.node_uses_identifier(getattr(func, "body", []), name)
+                and self.metal_function_uses_global(func, name)
                 for func in all_functions or []
             )
             if referenced_by_helper:
@@ -2397,7 +2397,7 @@ class MetalCodeGen(
             used_entries = []
             blocked_entry_reference = False
             for stage_name, func, stage_locals in entries:
-                if not self.node_uses_identifier(getattr(func, "body", []), name):
+                if not self.metal_function_uses_global(func, name):
                     continue
                 if stage_name not in METAL_GROUPSHARED_ENTRY_STAGES or (
                     name in self.metal_entry_local_names(func, stage_locals)
