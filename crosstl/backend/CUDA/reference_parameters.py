@@ -485,8 +485,40 @@ def _return_statement(function):
     return function.body[0] if isinstance(function.body, list) else function.body
 
 
+def _scalar_read(node, pending, types, parameters, scope):
+    """An immediate *view(x) read into an arithmetic object, with no escaping pointer or reference."""
+    if isinstance(node, AssignmentNode) and node.operator == "=":
+        field = "right"
+    elif isinstance(node, VariableNode):
+        field = "value"
+    else:
+        return None
+    read = getattr(node, field)
+    if (
+        not isinstance(read, UnaryOpNode)
+        or read.op != "*"
+        or id(read.operand) not in pending
+    ):
+        return None
+    visible = {**parameters, **scope}
+    if isinstance(node, VariableNode):
+        if reference_kind(node.vtype):
+            return None
+        destination = types.resolved(node.vtype)
+    else:
+        destination = types.type_of(node.left, visible)
+    if promoted_type(destination) is None and not (
+        isinstance(node, VariableNode) and destination == "auto"
+    ):
+        return None
+    call = read.operand
+    if promoted_type(types.type_of(call.args[0], visible)) is None:
+        return None
+    return field, call
+
+
 def _address_arguments(program, functions, helpers, record, fields):
-    """The places passed to related accessors and any immediate member reads of a temporary.
+    """The places passed to related accessors and any immediate reads of a temporary.
 
     Check every use before changing the parameters. Do not take the address of a value converted
     to the parameter type, or turn the address of a reference into the address of the caller's own copy.
@@ -516,13 +548,26 @@ def _address_arguments(program, functions, helpers, record, fields):
 
     def declared(node, scope):
         text = _parameter_type(node)
-        return None if "&" in text else type_words(text)
+        # A local reference also hides a parameter of the same name.
+        return "" if "&" in text else type_words(text)
 
-    places, members, inferred = [], [], []
+    places, members, inferred, reads = [], [], [], []
+    types = RecordTypes(program) if promoted_type(record) else None
     for function in functions:
         if any(_parameter_name(param) in helpers for param in _parameters(function)):
             return None
+        if types:
+            parameters = {
+                _parameter_name(p): _parameter_type(p) for p in _parameters(function)
+            }
         for node, scope in scoped_nodes(function.body, {}, declared):
+            if types and (
+                read := _scalar_read(node, pending, types, parameters, scope)
+            ):
+                field, call = read
+                if not _address_place(call.args[0], scope, fields, record):
+                    reads.append((node, field, call.args[0]))
+                    pending.remove(id(call))
             if isinstance(node, VariableNode) and id(node.value) in pending:
                 tokens = _top_level_tokens(node.vtype)
                 if [token for token in tokens if token != "const"] in (
@@ -551,7 +596,7 @@ def _address_arguments(program, functions, helpers, record, fields):
                 return None
             places.append(node)
             pending.remove(id(node))
-    return None if pending else (places, members, inferred)
+    return None if pending else (places, members, inferred, reads)
 
 
 class ReferenceParameters:
@@ -671,7 +716,12 @@ class ReferenceParameters:
         )
         if sites is None:
             return
-        places, members, inferred = sites
+        places, members, inferred, reads = sites
+        # A reference can bind a converted temporary for the duration of
+        # the expression. Read the converted value once, without taking
+        # the address of an rvalue or a by-value parameter.
+        for owner, field, argument in reads:
+            setattr(owner, field, CastNode(record, argument))
         # Pointer lowering needs a pointer type on the local even when the
         # target replaces the call with the caller's address.
         for variable, fixed in inferred:
