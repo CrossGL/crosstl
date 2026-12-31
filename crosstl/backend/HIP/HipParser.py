@@ -17,7 +17,7 @@ from ..CUDA.namespace_qualifiers import (
 )
 from ..CUDA.nested_records import name_typedef_records, place_records
 from ..CUDA.pragma_pack import PragmaPack
-from ..CUDA.record_types import ANONYMOUS_PREFIXES
+from ..CUDA.record_types import ANONYMOUS_PREFIXES, resolve_aliased_bases
 from ..CUDA.template_type_names import TemplateTypeNames
 from .HipAst import ASTNode, BreakNode, ContinueNode
 from .HipLexer import HipLexer, Token
@@ -650,6 +650,7 @@ class HipParser(
                     statements.append(stmt)
 
         refuse_namespace_member_collisions(self.namespace_declarations)
+        resolve_aliased_bases(statements)
         program = HipProgramNode(statements)
         program.namespace_aliases = dict(self.namespace_aliases)
         separate_default_names(program)

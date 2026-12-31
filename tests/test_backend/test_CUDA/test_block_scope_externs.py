@@ -176,6 +176,8 @@ def test_extern_declaration_after_the_scope_of_a_local_reads_the_module_variable
         if (int table = out[1]) { out[1] = table; }
         if (int table = 1; table) { out[1] = table; }
         { extern __device__ int table; out[2] = table; }
+        if (int table = 1; table) { out[1] = 0; } extern __device__ int table;
+        out[3] = table;
     }
     """
     assert convert(source) == convert(
