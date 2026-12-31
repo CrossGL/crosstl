@@ -1070,11 +1070,16 @@ def rows(
 
 
 _OPERATOR_REFERENCES = {
+    "unsigned-vector-arithmetic": "unsigned vector arithmetic",
+    "integer-literal-limits": "integer literal boundaries",
+    "chained-assignment": "chained assignments",
     "float-comparison": "comparison mask",
     "bitwise-logic": "bitwise intermediates",
     "unsigned-negation": "unsigned negations",
+    "unsigned-float-conversion": "float and unsigned conversions",
     "integer-to-float": "signed and unsigned integer conversions",
     "signed-comparison": "comparison mask",
+    "signed-to-unsigned": "signed and unsigned integer casts",
     "unsigned-comparison": "comparison mask",
     "unsigned-division": "unsigned quotient and remainder",
     "unsigned-shift": "unsigned shifts",
@@ -1087,7 +1092,7 @@ def _operator_reference(probe: _Probe) -> bool:
     rule = _OPERATOR_REFERENCES.get(probe.name)
     if (
         probe.runtime != "vulkan-lavapipe"
-        or probe.category != "operator"
+        or probe.category != scalar_operators.category(probe.name)
         or not rule
         or not execution.runs_pair(probe.source, probe.language)
         or not _reference_check(probe.reason, output_only=True)
