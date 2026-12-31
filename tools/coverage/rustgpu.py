@@ -153,7 +153,8 @@ MESH_PROFILES.update(
 )
 TASK_CORE = "vulkan1.2-task"
 TASK_PROFILES = dict.fromkeys(
-    ("task", "task-workgroup-id", "task-payload-array"), TASK_CORE
+    ("task", "task-workgroup-id", "task-payload-array", "task-local-invocation-index"),
+    TASK_CORE,
 )
 DRAW_PROFILES = {
     **VERTEX_PROFILES,
