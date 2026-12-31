@@ -108,14 +108,22 @@ EVALUATION_PROFILES = dict.fromkeys(
     ("tessellation-evaluation", "tessellation-level-input", "tessellation-winding-cw"),
     EVALUATION_CORE,
 )
+# SPV_EXT_mesh_shader requires SPIR-V 1.4. Both halves of a mesh draw
+# already target Vulkan 1.2. Declare only the features that host enables.
+MESH_CORE = "vulkan1.2-mesh-triangles"
+MESH_PROFILES = dict.fromkeys(
+    ("mesh", "mesh-per-primitive-output", "mesh-primitive-id"), MESH_CORE
+)
 DRAW_PROFILES = {
     **VERTEX_PROFILES,
     **FRAGMENT_PROFILES,
     **GEOMETRY_PROFILES,
     **EVALUATION_PROFILES,
+    **MESH_PROFILES,
 }
 DRAW_FLAGS = {
     **VERTEX_FLAGS,
+    MESH_CORE: ("-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader",),
     **FRAGMENT_FLAGS,
     GEOMETRY_CORE: ("-Ctarget-feature=+Geometry",),
     EVALUATION_CORE: ("-Ctarget-feature=+Tessellation", *OPTIMIZED_FLAGS),
