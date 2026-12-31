@@ -306,6 +306,11 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
             ["-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader"],
         ),
         (
+            "task",
+            rustgpu.TASK_CORE,
+            ["-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader"],
+        ),
+        (
             "mesh",
             rustgpu.MESH_CORE,
             ["-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader"],
@@ -359,8 +364,8 @@ def test_graphics_profiles_check_the_exact_compiler_output(
         if other != stage:
             assert not validators.compile_rust(other, profile, [], ".").accepted
     result = validators.compile_rust(stage, profile, ["input.rs"], ".")
-    target = rustgpu.MESH_TARGET if stage == "mesh" else rustgpu.TARGET
-    environment = "vulkan1.2" if stage == "mesh" else "vulkan1.1"
+    target = rustgpu.MESH_TARGET if stage in ("mesh", "task") else rustgpu.TARGET
+    environment = "vulkan1.2" if stage in ("mesh", "task") else "vulkan1.1"
     assert calls == [
         [target, *flags, "input.rs"],
         ["spirv-val", "--target-env", environment, "probe.spv"],

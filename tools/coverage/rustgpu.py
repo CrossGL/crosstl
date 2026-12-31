@@ -140,6 +140,8 @@ MESH_POINTS_LINES = "vulkan1.2-mesh-points-lines"
 MESH_PROFILES.update(
     dict.fromkeys(("mesh-output-points", "mesh-output-lines"), MESH_POINTS_LINES)
 )
+TASK_CORE = "vulkan1.2-task"
+TASK_PROFILES = dict.fromkeys(("task", "task-workgroup-id"), TASK_CORE)
 DRAW_PROFILES = {
     **VERTEX_PROFILES,
     **FRAGMENT_PROFILES,
@@ -147,11 +149,12 @@ DRAW_PROFILES = {
     **CONTROL_PROFILES,
     **EVALUATION_PROFILES,
     **MESH_PROFILES,
+    **TASK_PROFILES,
 }
 DRAW_FLAGS = {
     **VERTEX_FLAGS,
     **dict.fromkeys(
-        MESH_PROFILES.values(),
+        (*MESH_PROFILES.values(), TASK_CORE),
         ("-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader",),
     ),
     **FRAGMENT_FLAGS,

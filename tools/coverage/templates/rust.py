@@ -359,7 +359,7 @@ RUST = {
     ),
     "task": _rust_stage(
         "task_ext(threads(1))",
-        "pub struct Payload {\n    pub value: u32,\n}\n\n",
+        "#[repr(C)]\npub struct Payload {\n    pub value: u32,\n}\n\n",
         params="#[spirv(task_payload_workgroup_ext)] payload: &mut Payload",
         body="    payload.value = 1;\n    unsafe {\n"
         "        spirv_std::arch::emit_mesh_tasks_ext_payload(1, 1, 1, payload);\n    }\n",
