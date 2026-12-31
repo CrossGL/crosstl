@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 
 from ..semantics.device_addresses import DEVICE_CALL
+from .glsl_version_requirements import extension_directives_end
 
 __all__ = [
     "declare_device_memory",
@@ -79,10 +80,8 @@ def declare_device_memory(code):
         if narrow is not None:
             extensions.add(f"GL_EXT_shader_{narrow[3]}bit_storage")
     lines = code.splitlines(keepends=True)
-    last = max(
-        index
-        for index, line in enumerate(lines)
-        if line.startswith(("#version", "#extension"))
-    )
+    # The location macro contains a conditional #extension for older GLSL.
+    # Inserting after that line would hide the blocks on newer profiles.
+    at = extension_directives_end(lines)
     added = [f"#extension {name} : require\n" for name in sorted(extensions)]
-    return "".join([*lines[: last + 1], *added, *declarations, *lines[last + 1 :]])
+    return "".join([*lines[:at], *added, *declarations, *lines[at:]])
