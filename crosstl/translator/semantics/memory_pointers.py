@@ -94,7 +94,7 @@ from .memory_places import (
 )
 from .memory_pointer_arrays import index_pointer_arrays, is_pointer_array
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
-from .memory_pointer_views import local_words
+from .memory_pointer_views import _UnnamedBuffers, local_words
 from .memory_view_constants import constant_words
 from .memory_view_unions import drop_unused_unions
 from .memory_views import (
@@ -118,6 +118,7 @@ from .pointer_addresses import (
     leave_addresses,
     refuse_addresses,
 )
+from .pointer_comparisons import compares_pointers
 from .reference_targets import aim_references
 from .rewrite import child_slot_list, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
@@ -2307,7 +2308,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
                 needs = [needed]
             if not attempts.meet(lowering, needs):
                 return None
-        except _Unlowerable:
+        except (_Unlowerable, _UnnamedBuffers):
             if not attempts.pass_buffers:
                 return None
             attempts.pass_buffers = False
@@ -2417,6 +2418,8 @@ def lower_memory_pointers(program, target, source="") -> None:
                 opened
                 or moved
                 or any(_reads_a_sum(node) for node in program.walk())
+                or target in _SPIRV_TARGETS
+                and compares_pointers(program)
                 or any(
                     is_pointer_array(getattr(node, "var_type", None))
                     for node in program.walk()

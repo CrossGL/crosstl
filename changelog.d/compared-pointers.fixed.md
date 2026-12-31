@@ -1,0 +1,1 @@
+Vulkan output compares pointers in loops such as `for (p = &a[0]; p != &a[0] + 4; ++p)` and in functions that take a first and a last pointer, from Metal, CUDA and OpenCL. It compared the values they point at, so such a loop ran too often or not at all.

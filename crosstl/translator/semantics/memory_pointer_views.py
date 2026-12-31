@@ -65,6 +65,10 @@ class _PointerFormError(Exception):
     """A use of a pointer that has no form as memory and indices."""
 
 
+class _UnnamedBuffers(Exception):
+    """Two parameters of a function that may be one buffer, which names the buffers themselves would tell."""
+
+
 def slots_in(terms):
     """The slots the sum ``terms`` reads."""
     found = set()
