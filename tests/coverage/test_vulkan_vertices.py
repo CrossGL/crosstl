@@ -449,7 +449,13 @@ def test_draw_parameters_are_not_an_unconditional_extension():
 @pytest.mark.parametrize("language", ["slang", "hlsl"])
 @pytest.mark.parametrize(
     "source,wrong",
-    [("glsl", "POSITION"), ("crossgl", "TEXCOORD0"), ("wgsl", "TEXCOORD1")],
+    [
+        ("glsl", "POSITION"),
+        ("crossgl", "TEXCOORD0"),
+        ("wgsl", "TEXCOORD1"),
+        ("gles", "POSITION"),
+        ("gles", "TEXCOORD1"),
+    ],
 )
 def test_directx_semantics_depend_on_the_source_layout(
     tmp_path, language, source, wrong

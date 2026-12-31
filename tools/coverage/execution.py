@@ -114,8 +114,8 @@ from . import (
     gles_compute,
     gles_from_opencl,
     gles_shared,
-    gles_viewport_pairs,
     gles_vulkan,
+    gles_vulkan_pairs,
     glsl_opencl_desktop,
     half_words,
     hlsl_barrier,
@@ -437,7 +437,7 @@ def executable(result: Result) -> bool:
     if result.outcome != "supported" or len(result.sources) != 2:
         return False
     if (
-        gles_viewport_pairs.accepts(result)
+        gles_vulkan_pairs.accepts(result)
         or vulkan_draws.accepts(result)
         or wgsl_samples.accepts(result)
     ):
@@ -2720,7 +2720,7 @@ def comparison_tools(results: list[Result]) -> set[str]:
             or device.endswith("-to-" + _WEBGPU)
         ):
             tools.add("tint")
-        if device != gles_viewport_pairs.TO_VULKAN and not device.removeprefix(
+        if device != gles_vulkan_pairs.TO_VULKAN and not device.removeprefix(
             _MIXED
         ).startswith("vulkan-"):
             continue
@@ -3021,7 +3021,7 @@ def run(
     WGSL pair also accepts the recorded pair of runtime names. A result the selected runtime did not run,
     or ran without a verdict, says why in ``unrun``.
     """
-    runtimes = gles_viewport_pairs.expand(runtimes)
+    runtimes = gles_vulkan_pairs.expand(runtimes)
     runtimes = opengl_pairs.expand(runtimes)
     gl_devices = runtimes == "available" or set(opengl_pairs.DEVICES.values()).issubset(
         runtimes.split(",")
@@ -3047,7 +3047,7 @@ def run(
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
-    viewport_pairs = []
+    mixed_draws = []
     gl_pairs = []
     samplers = []
     draws = []
@@ -3096,15 +3096,15 @@ def run(
             if result.feature.language in direct:
                 direct[result.feature.language].append((index, result))
             continue
-        if gles_viewport_pairs.accepts(result):
+        if gles_vulkan_pairs.accepts(result):
             # Keep any independent ES link verdict when a draw is unavailable.
             result = replace(result, runtime="", unrun="", runtime_failures={})
-            if "available" in selected or set(gles_viewport_pairs.DEVICES).issubset(
+            if "available" in selected or set(gles_vulkan_pairs.DEVICES).issubset(
                 selected
             ):
-                viewport_pairs.append((index, result))
+                mixed_draws.append((index, result))
             else:
-                results[index] = replace(result, unrun=gles_viewport_pairs.NOT_SELECTED)
+                results[index] = replace(result, unrun=gles_vulkan_pairs.NOT_SELECTED)
             continue
         if vulkan_draws.accepts(result):
             draws.append((index, result))
@@ -3196,13 +3196,13 @@ def run(
             ):
                 results[index] = checked
                 used.add(checked.runtime)
-        if viewport_pairs:
-            for index, checked in gles_viewport_pairs.run(
-                viewport_pairs, Path(scratch, "es-viewports")
+        if mixed_draws:
+            for index, checked in gles_vulkan_pairs.run(
+                mixed_draws, Path(scratch, "es-vulkan")
             ):
                 results[index] = checked
                 if checked.runtime:
-                    used.update(gles_viewport_pairs.DEVICES)
+                    used.update(gles_vulkan_pairs.DEVICES)
         if gl_pairs:
             for index, checked in opengl_pairs.run(gl_pairs, Path(scratch, "gl-pairs")):
                 results[index] = checked
@@ -3316,8 +3316,8 @@ def _label(result: Result) -> str:
     if opengl_sampler_pairs.direct(result):
         return "glsl (OpenGL fragment samplers)"
     own = result.feature.language
-    if gles_viewport_pairs.accepts(result):
-        return f"{own} to {result.into} (indexed viewports)"
+    if gles_vulkan_pairs.accepts(result):
+        return f"{own} to {result.into} ({gles_vulkan_pairs.label(result)})"
     if opengl_pairs.applies(result):
         return f"{own} to {result.into} ({opengl_pairs.label(result)})"
     return f"{own} to {result.into}" if result.into and result.into != own else own
@@ -3404,7 +3404,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         path(r)
         for r in results
         if not r.reference
-        and r.unrun != gles_viewport_pairs.NOT_SELECTED
+        and r.unrun != gles_vulkan_pairs.NOT_SELECTED
         and r.unrun != opengl_pairs.NOT_SELECTED
         and r.unrun != opengl_sampler_pairs.NOT_SELECTED
         and executable(r)

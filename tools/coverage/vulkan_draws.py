@@ -897,7 +897,9 @@ def _module(
         # Explicit source location zero maps to TEXCOORD0. A named
         # DirectX position or the template's default attribute uses POSITION.
         semantic = (
-            "TEXCOORD" if origin in ("glsl", "spirv", "rust", "wgsl") else "POSITION"
+            "TEXCOORD"
+            if origin in ("glsl", "gles", "spirv", "rust", "wgsl")
+            else "POSITION"
         )
         if [item for item in semantics if not item.startswith("SV_")] not in (
             [semantic],
