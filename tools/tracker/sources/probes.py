@@ -126,6 +126,7 @@ class _Probe:
     check: str = ""
     group: str = ""
     shared_reference: bool = False
+    pocl_zero_sign: bool = False
     mesh_profile: bool = False
     reference_compiler: str = ""
     validation_target: str = ""
@@ -154,6 +155,30 @@ class _Probe:
             and reason.startswith(
                 f"on {pairs.device(self.language)}, its native probe "
             )
+        )
+
+    def opencl_zero_mismatch(self) -> bool:
+        """The PoCL fract reference returns both the fraction and the integral part."""
+        pair = execution.gles_from_opencl
+        if (
+            not pair.supports(self.source, self.language)
+            or self.runtime != pair.RUNTIME
+            or (self.category, self.name) != ("function", "fract")
+            or not _reference_check(self.reason, output_only=True)
+        ):
+            return False
+        # fractional_parts uploads +0 and -0 first. Each input produces
+        # two zeros with its sign. Require the actual PoCL word diagnostic
+        # so a target failure or a different host check keeps its own key.
+        match = re.fullmatch(
+            r"Word ([0-3]): expected 0x([08]0{7}), got 0x([08]0{7})\. "
+            r"OpenCL [0-9]+\.[0-9]+ PoCL [A-Za-z0-9_+-]+: cpu-[A-Za-z0-9_+.-]+\.",
+            self.reason.partition("\n")[2],
+        )
+        return bool(
+            match
+            and match[2] == ("00000000" if int(match[1]) < 2 else "80000000")
+            and match[2] != match[3]
         )
 
     def webgl_scalar_mismatch(self) -> bool:
@@ -461,7 +486,14 @@ def _report(
     timeouts = any(p.check == "timeout" for p in probes)
     pipelines = [p for p in probes if p.reason == _METAL_PIPELINE]
     replay = _direction_commands(probes) if len(pipelines) == len(probes) else []
-    if first.check == "uniform":
+    pocl = next((p for p in probes if p.pocl_zero_sign), None)
+    if pocl:
+        title = (
+            f"Check OpenCL C fract zero signs on {first.runtime}"
+            if len(probes) == 1
+            else f"Restore OpenCL C to GLSL ES comparisons on {first.runtime}"
+        )
+    elif first.check == "uniform":
         title = f"Check {text.name(first.source)} reference probes for {text.name(first.language)} translations"
     elif matrix and first.runtime:
         title = (
@@ -561,6 +593,16 @@ def _report(
             first = next(p for p in probes if not p.invalid_reference())
             extra = [invalid[0].command(prefix="reference-")]
             intro.append("The second command isolates the rejected native reference.")
+    elif pocl:
+        intro.append(
+            "The original OpenCL C `fract` kernel on PoCL returned a zero with a different sign "
+            "from the host expectation. Check both the fraction and the integral output. "
+            "The comparison with the GLSL ES translation remains unmeasured."
+        )
+        if len(probes) > 1:
+            first = next(p for p in probes if not p.pocl_zero_sign)
+            extra = [pocl.command(prefix="reference-")]
+            intro.append("The second command isolates the OpenCL C reference check.")
     elif not browser_checks and any(_reference_check(probe.reason) for probe in probes):
         intro.append(
             "A native reference shader ran and failed a value or buffer check. Verify the input data, "
@@ -630,6 +672,7 @@ def _report(
                     "```",
                     "",
                     text.fence(first.reason),
+                    *([text.fence(pocl.reason)] if pocl and extra else []),
                 ],
                 ["### Affected checks", "", *text.bullets(listed, 6)],
                 [
@@ -1001,9 +1044,9 @@ def _missing_checks(
         ):
             missing.setdefault((field, device), reason)
     for (field, device), reason in missing.items():
-        # Only an unambiguous native diagnostic can identify the original draw.
+        # Only an unambiguous native diagnostic can identify the original shader.
         failure = replace(probe, reason=reason, runtime=device, check=field)
-        if (probe.mesh_profile or probe.source == "webgl") and any(
+        if (probe.mesh_profile or probe.source in {"webgl", "opencl"}) and any(
             _stable(other) != reason and other.startswith(f"on {device},")
             for other in reasons
         ):
@@ -1014,6 +1057,10 @@ def _missing_checks(
             and failure.webgl_scalar_mismatch()
         ):
             failure = replace(failure, shared_reference=True)
+        elif not feature.get("validation_timeout") and failure.opencl_zero_mismatch():
+            # Keep the existing target/device issue. Otherwise the original marker
+            # can appear twice while another probe on the target is still blocked.
+            failure = replace(failure, pocl_zero_sign=True)
         yield failure
 
 
