@@ -93,6 +93,7 @@ _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # Targets whose fragment generators bind only gl_FragCoord (HLSL, Metal) or no built-in read by name (the rust-gpu
 # output), so every other fragment input is passed here.
 _FRAGMENT_BINDING_TARGETS = _HLSL_TARGETS | {"metal", "rust"}
+_NAMED_INPUT_TARGETS = _HLSL_TARGETS | {"slang"}
 TARGETS = _FRAGMENT_BINDING_TARGETS | {"slang", "wgsl"} | _SPIRV_TARGETS
 _FRAGMENT_INPUTS = {
     "gl_FragCoord": "vec4",
@@ -539,6 +540,38 @@ def _entry_structures(structs, entry, program_names, target):
     return {name: node for name, node in found.items() if name not in program_names}
 
 
+def _hidden_inputs(stage, entry, index, excluded):
+    """HLSL and Slang ordinarily pass each free input to a helper by name.
+
+    A helper can hide the name it forwards to its callee. Overloads also
+    need the same additional arguments even when only one of them reads
+    the input. Give those inputs explicit parameters before generation.
+    """
+    helpers = getattr(stage, "local_functions", None)
+    if not helpers:
+        return {}
+    parameters = {
+        p.name: p.param_type
+        for p in entry.parameters or []
+        if p.name
+        and p.name not in excluded
+        and not {"out", "inout"} & set(p.qualifiers or [])
+    }
+    if not parameters:
+        return {}
+    hidden = set()
+    seen = set()
+    for helper in helpers:
+        if helper is entry or helper.body is None:
+            continue
+        if helper.name in seen:
+            hidden.update(parameters)
+            break
+        seen.add(helper.name)
+        hidden.update(index.declared(helper).intersection(parameters))
+    return {name: A.VariableNode(name, parameters[name]) for name in hidden}
+
+
 def _declared_inputs(stage, inputs):
     """The stage's variables that declare one of its built-in inputs, by name."""
     declared = {}
@@ -732,6 +765,14 @@ def pass_builtin_inputs(
             declared_inputs.update(
                 _entry_structures(structs, entry, program_names, target)
             )
+        elif (
+            target in _NAMED_INPUT_TARGETS
+            and helpers
+            and kind in {"vertex", "fragment", "pixel"}
+        ):
+            declared_inputs.update(
+                _hidden_inputs(stage, entry, index, program_names | candidates)
+            )
         # Of a library's many functions few read an input, and the others have no part in what follows.
         readers = index.readers(candidates | set(declared_inputs)) | set(threaded)
         reading = [helper for helper in helpers if id(helper) in readers]
@@ -794,6 +835,44 @@ def pass_builtin_inputs(
         index.forget(rewritten)
         changed += 1
     return changed
+
+
+def bind_raw_entry_inputs(program, target):
+    """Give a freshly parsed program the same hidden inputs as the semantic pass.
+
+    HLSL and Slang generators also accept a tree directly. Only copy a caller's
+    tree if a helper reads an entry input that cannot be forwarded by name.
+    Copy the entry references with the tree so each value stays in its stage.
+    """
+    if not isinstance(program, A.ShaderNode) or "rule_carrying" in program.annotations:
+        return program
+    if not any(
+        getattr(stage, "local_functions", None)
+        and getattr(getattr(stage, "entry_point", None), "parameters", None)
+        and _stage_kind(stage) in {"vertex", "fragment", "pixel"}
+        for stage in _stages(program)
+    ):
+        return program
+    entries = stage_entries(program)
+    index = _NameIndex(program, entries)
+    excluded = _program_names(program)
+    captured = []
+    for kind, entry, helpers, stage in entries:
+        if entry is None or kind not in {"vertex", "fragment", "pixel"}:
+            continue
+        inputs = _hidden_inputs(
+            stage, entry, index, excluded | set(_stage_inputs(target, kind))
+        )
+        if inputs and any(
+            index.free_reads(helper, inputs.keys()) for helper in helpers
+        ):
+            captured.extend(
+                (entry, name, variable.var_type) for name, variable in inputs.items()
+            )
+    if captured:
+        program, captured = copy.deepcopy((program, captured))
+        pass_copied_inputs(program, target, captured)
+    return program
 
 
 def pass_copied_inputs(program, target, copied) -> None:
