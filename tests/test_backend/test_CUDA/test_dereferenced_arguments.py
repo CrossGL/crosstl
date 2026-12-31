@@ -1,5 +1,7 @@
 """Statements that call a function with a dereferenced pointer, ``f(*p);``, next to declarations such as ``T (*p);``."""
 
+import re
+
 import pytest
 
 import crosstl
@@ -146,6 +148,51 @@ def test_a_statement_is_a_call_unless_it_starts_with_a_type(tmp_path, body, expe
         "\nfloat* o;\nvoid compute_main() { int v[2] = {3, 4}; k(v); o[0] = v[0]; }\n"
     )
     assert run_on_host(tmp_path, code, {"o": [-1]})["o"] == [expected]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("uintptr_t", "intptr_t", "ptrdiff_t", "clock_t", "size_t", "uint32_t"),
+        *("ushort", "ulong", "dim3", "float3", "cuFloatComplex"),
+        *("std::array<int, 2>", "cuda::std::array<int, 2>", "cuda::std::span<int>"),
+    ],
+)
+def test_a_type_of_a_header_declares_a_pointer(tmp_path, name):
+    path = tmp_path / "program.cu"
+    path.write_text(
+        '#include <cstdint>\nextern "C" __global__ void k(int* o) '
+        f"{{ int* r = o; {{ {name} (*r); r = nullptr; }} o[1] = *r; }}",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    assert "(*r);" not in code
+    # The inner pointer has its own declaration, and the outer one keeps its value.
+    assert re.search(r"\{\s*[\w ]+\*+ r;\s*r = nullptr;\s*\}", code), code
+
+
+def test_a_header_type_without_a_value_hides_the_outer_pointer(tmp_path):
+    path = tmp_path / "program.cu"
+    path.write_text(
+        '#include <cstdint>\nextern "C" __global__ void k(int* o) '
+        "{ uintptr_t val = 3; uintptr_t second = 7; uintptr_t* r = &val; "
+        "{ uintptr_t (*r); r = &second; } o[0] = (int)*r; }",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    code += "\nfloat* o;\nvoid compute_main() { int v[1] = {0}; k(v); o[0] = v[0]; }\n"
+    assert run_on_host(tmp_path, code, {"o": [-1]})["o"] == [3]
+
+
+@pytest.mark.parametrize("name", ["ssize_t", "std::string", "sink"])
+def test_an_unknown_name_is_refused(tmp_path, name):
+    path = tmp_path / "program.cu"
+    path.write_text(
+        f'extern "C" __global__ void k(int* o) {{ int* r = o; {{ {name} (*r); }} }}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="is not declared"):
+        crosstl.translate(str(path), backend="cuda", format_output=False)
 
 
 def test_a_functor_parameter_is_called(tmp_path):

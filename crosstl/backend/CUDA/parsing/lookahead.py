@@ -194,8 +194,8 @@ class CudaLookaheadMixin:
     def is_call_with_dereferenced_argument(self):
         """Whether the statement is ``f(*p);`` and no declaration of a pointer such as ``T (*p);``.
 
-        The two differ in what the first name is where it stands ([stmt.ambig]p1). A name that the program does not
-        declare is a type only where a declarator goes on: ``Unknown (*p)(int);``.
+        The two differ in what the first name is where it stands ([stmt.ambig]p1). It is a call only when the program
+        declares that name as a function or a variable. Other names can be types of a header, such as ``uintptr_t``.
         """
         index, name = self.current_index, None
         while index < len(self.tokens):
@@ -206,25 +206,13 @@ class CudaLookaheadMixin:
                     return False
                 continue
             if token_type == "LPAREN" and name is not None:
-                break
+                return bool(self.declared_names().is_callee(self.current_index, index))
             if token_type == "IDENTIFIER":
                 name = value
             elif token_type not in ("SCOPE", "TEMPLATE"):
                 return False
             index += 1
-        if name is None:
-            return False
-        is_value = self.declared_names().is_callee(self.current_index, index)
-        if is_value is not None:
-            return is_value
-        if self.is_identifier_type_name(name):
-            return False
-        end = self.skip_balanced_tokens_at_index(index, "LPAREN", "RPAREN")
-        return (
-            end is not None
-            and end < len(self.tokens)
-            and self.tokens[end][0] not in ("LPAREN", "LBRACKET", "LBRACE", "ASSIGN")
-        )
+        return False
 
     def peek_variable(self):
         saved_index = self.current_index
