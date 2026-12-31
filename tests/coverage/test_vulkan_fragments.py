@@ -605,3 +605,250 @@ OpDecorate %9 BuiltIn {builtin}
         other = "sample-mask" if name == "sample-mask-input" else "sample-mask-input"
         with pytest.raises(InterfaceChanged):
             vulkan_draws.entry(assembly, other)
+
+
+# Each edit is made separately on the reference ES source and on
+# the generated ES target. Predict the failing word before drawing.
+_ES_EDITS = {
+    "fragment": ("vec4(uv, 0.0", "vec4(uv, 0.5", 16, 2),
+    "fragment-coordinate": ("gl_FragCoord.xy", "gl_FragCoord.yx", 24, 4),
+    "front-facing": ("gl_FrontFacing", "!gl_FrontFacing", 40, 2),
+    "discard": ("uv.x < 0.5", "uv.x > 0.5", 64, 0),
+    "flat-interpolation": ("flat in vec2", "in vec2", None, None),
+    "fragment-depth": ("uv.x * 0.5", "uv.y * 0.5", 12, 65),
+    "primitive-id": ("gl_PrimitiveID", "(gl_PrimitiveID & 4)", 12, 10),
+    "point-coordinate": ("gl_PointCoord", "gl_PointCoord.y, gl_PointCoord.x", 24, 4),
+    "conservative-depth": (
+        "gl_FragDepth =",
+        # The bottom-right pixel changes by one ULP and remains above raster depth.
+        "gl_FragDepth = (uv.x > 0.8 && uv.y > 0.8) ? uintBitsToFloat(0x3f300001u) :",
+        1,
+        79,
+    ),
+    # Swapping sample IDs or mask bits preserves the resolved average.
+    # Load into highp before the swap so the altered arithmetic itself
+    # does not acquire a forbidden RelaxedPrecision decoration.
+    "sample-index": (
+        "color = vec4(uv, float(gl_SampleID),",
+        "highp int sid = gl_SampleID;\n    color = vec4(uv, float(sid ^ 1),",
+        64,
+        2,
+    ),
+    "sample-mask-input": ("gl_SampleMaskIn[0]", "(gl_SampleMaskIn[0] >> 1)", 32, 2),
+    "sample-mask": ("gl_SampleMask[0] = 1;", "gl_SampleMask[0] = 9;", 64, 192),
+    "sample-interpolation": ("vec4(uv,", "vec4(uv.yx,", 128, 0),
+    "layer": ("gl_Layer", "(gl_Layer & 2)", 8, 74),
+    # Preserve views zero and two while replacing one. Testing only the
+    # first and last layer would miss the bad middle plane.
+    "view-index": ("gl_ViewID_OVR", "(gl_ViewID_OVR & 2u)", 12, 66),
+    "noperspective-interpolation": ("vec4(uv,", "vec4(uv.yx,", 24, 4),
+    "centroid-interpolation": ("vec4(uv,", "vec4(uv.yx,", 16, 76),
+    "multiple-render-targets": (
+        "uv.y, uv.x, 1.0, 1.0",
+        "uv.y, uv.x, 1.0, 0.0",
+        16,
+        67,
+    ),
+}
+
+
+def test_es_fragment_pairs_restrict_sample_precision_to_the_builtin_load_and_cast():
+    assembly = _INTERFACE.replace('"main" %2 %3', '"main" %2 %3 %11') + """
+OpCapability Shader
+OpCapability SampleRateShading
+OpSource ESSL 320
+OpDecorate %11 BuiltIn SampleId
+OpDecorate %11 Flat
+OpDecorate %11 RelaxedPrecision
+OpDecorate %12 RelaxedPrecision
+OpDecorate %13 RelaxedPrecision
+OpDecorate %15 RelaxedPrecision
+%9 = OpTypeInt 32 1
+%10 = OpTypePointer Input %9
+%11 = OpVariable %10 Input
+%12 = OpLoad %9 %11
+%13 = OpConvertSToF %4 %12
+%14 = OpTypeInt 32 0
+%15 = OpBitcast %14 %12
+%16 = OpIAdd %9 %12 %12
+"""
+
+    def inspect(module, language="gles"):
+        return vulkan_draws._fragment(
+            module, "sample-index", 0, False, "", language=language
+        )
+
+    assert inspect(assembly) == ("main", True)
+    assert vulkan_draws._supported_module(assembly, "", "sample-index", language="gles")
+    with pytest.raises(InterfaceChanged, match="RelaxedPrecision"):
+        inspect(assembly, "glsl")
+    for changed in (
+        assembly + "OpDecorate %2 RelaxedPrecision\n",
+        assembly + "OpDecorate %3 RelaxedPrecision\n",
+        assembly + "OpDecorate %16 RelaxedPrecision\n",
+        assembly.replace("OpBitcast %14 %12", "OpBitcast %4 %12"),
+        assembly.replace("OpConvertSToF %4 %12", "OpConvertSToF %4 %16"),
+        assembly.replace("OpBitcast %14 %12", "OpBitcast %14 %16"),
+    ):
+        with pytest.raises(InterfaceChanged, match="RelaxedPrecision"):
+            inspect(changed)
+
+
+def test_es_fragment_pairs_only_accept_relaxed_reads_of_point_coord():
+    assembly = _INTERFACE.replace('"main" %2 %3', '"main" %2 %3 %9') + """
+OpCapability Shader
+OpSource ESSL 320
+OpDecorate %9 BuiltIn PointCoord
+OpDecorate %9 RelaxedPrecision
+OpDecorate %10 RelaxedPrecision
+OpDecorate %15 RelaxedPrecision
+%9 = OpVariable %7 Input
+%10 = OpLoad %5 %9
+%11 = OpTypeInt 32 0
+%12 = OpConstant %11 1
+%13 = OpTypePointer Input %4
+%14 = OpAccessChain %13 %9 %12
+%15 = OpLoad %4 %14
+%16 = OpLoad %5 %2
+%17 = OpFAdd %5 %10 %16
+"""
+
+    def inspect(module, language="gles", name="point-coordinate"):
+        return vulkan_draws._fragment(module, name, 0, False, "", language=language)
+
+    assert inspect(assembly) == ("main", True)
+    assert vulkan_draws._supported_module(
+        assembly, "", "point-coordinate", language="gles"
+    )
+    assert not vulkan_draws._supported_module(
+        assembly.replace("ESSL 320", "GLSL 460"),
+        "",
+        "point-coordinate",
+        language="gles",
+    )
+    for language in ("glsl", "spirv", "rust", "slang"):
+        with pytest.raises(InterfaceChanged, match="RelaxedPrecision"):
+            inspect(assembly, language)
+    with pytest.raises(InterfaceChanged, match="RelaxedPrecision"):
+        inspect(assembly, name="fragment")
+    for key in (2, 3, 9, 14, 16, 17):
+        with pytest.raises(InterfaceChanged, match="RelaxedPrecision"):
+            inspect(assembly + f"OpDecorate %{key} RelaxedPrecision\n")
+    for before, after in (
+        ("OpConstant %11 1", "OpConstant %11 2"),
+        ("OpConstant %11 1", "OpSpecConstant %11 1"),
+        ("OpAccessChain %13 %9", "OpAccessChain %13 %2"),
+        ("OpLoad %5 %9", "OpLoad %5 %2"),
+    ):
+        with pytest.raises(InterfaceChanged, match="RelaxedPrecision"):
+            inspect(assembly.replace(before, after))
+
+
+@pytest.mark.parametrize(
+    "name,partner",
+    [
+        ("point-coordinate", "hlsl"),
+        ("point-coordinate", "wgsl"),
+        ("conservative-depth", "wgsl"),
+        ("layer", "wgsl"),
+        ("viewport-index", "glsl"),
+        ("view-index", "wgsl"),
+        ("noperspective-interpolation", "rust"),
+        ("centroid-interpolation", "rust"),
+    ],
+)
+def test_es_fragment_pairs_require_the_feature_on_both_sides(name, partner):
+    es = _row(name, "gles")
+    assert not vulkan_draws.accepts(replace(es, direction="pair", into=partner))
+    other = replace(es.feature, language=partner)
+    assert not vulkan_draws.accepts(
+        replace(es, feature=other, direction="pair", into="gles")
+    )
+
+
+@pytest.mark.parametrize("name", _ES_EDITS)
+def test_es_fragment_pairs_do_not_use_the_direct_es_device(name):
+    es = _row(name, "gles")
+    assert not vulkan_draws.accepts(es)
+    assert not vulkan_draws.accepts(replace(es, direction="output"))
+    cases = [
+        replace(es, direction="pair", into="glsl"),
+        replace(_row(name), direction="pair", into="gles"),
+    ]
+    assert all(vulkan_draws.accepts(row) for row in cases)
+    for group in ("", "BuiltIn.HelperInvocation"):
+        assert not vulkan_draws.accepts(
+            replace(cases[0], feature=replace(es.feature, group=group))
+        )
+    checks, devices = execution.run(cases, "opengles-llvmpipe")
+    assert not devices
+    assert all(
+        not row.runtime and not row.linked and row.unrun == vulkan_draws.NOT_SELECTED
+        for row in checks
+    )
+    assert not execution.idle(checks, runtimes="opengles-llvmpipe")
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_es_fragment_pairs_require_exact_images_in_both_directions():
+    from tools.coverage import pairs
+
+    runtime = "vulkan-lavapipe"
+    device = runtimes.provision(runtimes.RUNTIMES[runtime])
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("the pinned GLSL and SPIR-V compilers are required")
+
+    cases = []
+    for name, (before, after, _, _) in _ES_EDITS.items():
+        es = construct_feature("gles", name)
+        gl = construct_feature("glsl", name)
+        source = pairs.run_pair(es, "gles", "glsl", gl)
+        target = pairs.run_pair(gl, "glsl", "gles", es)
+        raw, translated = source.sources[0], target.sources[1]
+        assert raw == probes.build(es, "gles").source
+        assert not source.companion_sources and not target.companion_sources
+        # The generated ES shader uses gl_ViewID_OVR on native ES and
+        # gl_ViewIndex on Vulkan. Alter the active expression in each draw.
+        if name == "view-index":
+            original, changed = "gl_ViewIndex", "(gl_ViewIndex & 2)"
+        else:
+            original, changed = before, after
+        assert raw.count(before) == translated.count(original) == 1
+        cases.extend(
+            (
+                source,
+                target,
+                replace(
+                    source, sources=(raw.replace(before, after), source.sources[1])
+                ),
+                replace(
+                    target,
+                    sources=(target.sources[0], translated.replace(original, changed)),
+                ),
+            )
+        )
+    results, devices = execution.run(cases, runtime, workers=1)
+    assert devices == [runtime] and len(results) == len(cases)
+    for i, (name, (_, _, count, first)) in enumerate(_ES_EDITS.items()):
+        forward, reverse, reference, damaged = results[4 * i : 4 * i + 4]
+        for good in (forward, reverse):
+            assert good.runtime == runtime and good.outcome == "supported", name
+        assert not reference.runtime and "its native probe" in reference.unrun, name
+        assert damaged.runtime == runtime and damaged.outcome == "wrong", name
+        if count is None:
+            assert execution.failure(damaged.detail) == execution.REBOUND
+            assert (
+                "UV interpolation" in reference.unrun
+                and "UV interpolation" in damaged.detail
+            )
+        else:
+            assert "diverged" in reference.unrun, name
+            assert execution.failure(damaged.detail) == execution.DIVERGED, name
+            assert (
+                f"{count} output words differ. The first, word {first}"
+                in damaged.detail
+            ), name

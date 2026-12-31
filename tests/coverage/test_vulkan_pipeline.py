@@ -456,3 +456,109 @@ def test_helper_queries_keep_the_operation_and_axes(language):
     assert not reference.runtime and "its native probe diverged" in reference.unrun
     assert execution.failure(location.detail) == execution.REBOUND
     assert "TEXCOORD0" in location.detail
+
+
+@pytest.mark.parametrize("name", [_EARLY, _HELPER])
+def test_es_fragment_draws_require_a_pair_and_an_es_module(name):
+    feature = construct_feature("gles", name)
+    row = Result(feature, PAIR, "supported", into="glsl")
+    assert vulkan_draws.accepts(row)
+    for direction in ("input", "output"):
+        assert not vulkan_draws.accepts(replace(row, direction=direction, into=""))
+    for bad in (
+        replace(row, into="gles"),
+        replace(row, into="wgsl"),
+        replace(row, partner_target="other"),
+        replace(row, reference="glsl"),
+        replace(row, feature=replace(feature, stage="vertex")),
+        replace(row, feature=replace(feature, target="other")),
+        replace(row, feature=replace(feature, extension="other")),
+        replace(row, feature=replace(feature, name="point-coordinate")),
+    ):
+        assert not vulkan_draws.accepts(bad)
+    for text, stage, profile in (
+        ("gl_VertexID", "fragment", ""),
+        ("", "vertex", ""),
+        ("", "fragment", "other"),
+    ):
+        assert not vulkan_draws._lower("gles", text, profile, stage)[0]
+
+    def accepts(source):
+        return vulkan_draws._supported_module(
+            "OpCapability Shader\n" + source, "", name, language="gles"
+        )
+
+    for version in (310, 320):
+        assert accepts(f"OpSource ESSL {version}\n")
+    for other in (
+        "",
+        "OpSource GLSL 460",
+        "OpSource ESSL 300",
+        "OpSource ESSL 310\nOpCapability Geometry",
+        "OpSource ESSL 310\nOpSource GLSL 460",
+    ):
+        assert not accepts(other)
+
+
+@pytest.mark.parametrize("name", [_EARLY, _HELPER])
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_es_pairs_keep_the_original_shader_and_a_separate_control(name):
+    from tools.coverage import pairs, probes
+
+    _require_vulkan()
+    es = construct_feature("gles", name)
+    gl = construct_feature("glsl", name)
+    source = pairs.run_pair(es, "gles", "glsl", gl)
+    target = pairs.run_pair(gl, "glsl", "gles", es)
+    raw, control = source.sources[0], source.companion_sources[0]
+    translated, result = target.sources[1], target.companion_sources[1]
+    assert raw == probes.build(es, "gles").source
+    for text in (raw, translated, control, result):
+        assert text.startswith(("#version 310 es", "#version 320 es"))
+        assert "precision highp float;" in text
+    if name == _EARLY:
+        declaration = "layout(early_fragment_tests) in;"
+        removed = translated.replace(declaration, "")
+        token = "EarlyFragmentTests"
+        before, after = "uv.x < 0.5", "uv.x > 0.5"
+        difference = "64 output words differ. The first, word 80"
+    else:
+        removed = translated.replace("gl_HelperInvocation", "false")
+        token = "HelperInvocation"
+        before, after = "gl_HelperInvocation", "!gl_HelperInvocation"
+        difference = "6 output words differ. The first, word 66"
+    assert removed != translated and before in control and before in result
+    checks, devices = execution.run(
+        [
+            source,
+            target,
+            replace(target, sources=(target.sources[0], removed)),
+            replace(
+                target,
+                companion_sources=(
+                    target.companion_sources[0],
+                    result.replace(before, after),
+                ),
+            ),
+            replace(
+                source,
+                companion_sources=(
+                    control.replace(before, after),
+                    source.companion_sources[1],
+                ),
+            ),
+        ],
+        _RUNTIME,
+        workers=1,
+    )
+    assert devices == [_RUNTIME]
+    forward, reverse, missing, damaged, reference = checks
+    for clean in (forward, reverse):
+        assert clean.runtime == _RUNTIME and clean.outcome == "supported"
+    assert execution.failure(missing.detail) == execution.REBOUND
+    assert token in missing.detail
+    assert execution.failure(damaged.detail) == execution.DIVERGED
+    assert difference in damaged.detail
+    assert not reference.runtime and "its native probe diverged" in reference.unrun

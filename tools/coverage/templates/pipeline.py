@@ -263,6 +263,8 @@ def early_discard(feature, *, crossgl=False) -> str:
             "if (input.uv.x < 0.5) discard;\n            output.color = vec4(input.uv, 0.0, 1.0);",
         )
     language = feature.language
+    if language == "gles":
+        return gles_pipeline(feature.name, language)
     if language == "rust":
         return _RUST_HEADER + """#[spirv(fragment(early_fragment_tests))]
 pub fn main(uv: Vec2, color: &mut Vec4) {
@@ -325,10 +327,13 @@ pub fn main(uv: Vec2, #[spirv(helper_invocation)] helper: bool, color: &mut Vec4
     )
     if crossgl:
         return _crossgl_fragment(feature.name, "\n            ".join(lines))
-    if feature.language in ("glsl", "spirv"):
-        return _glsl_fragment(
+    if feature.language in ("glsl", "spirv", "gles"):
+        from . import gles
+
+        native = _glsl_fragment(
             "#version 460\n", "layout(location = 0) in", "", "\n    ".join(lines)
         )
+        return gles.program(native) if feature.language == "gles" else native
     raise ValueError(feature.language)
 
 

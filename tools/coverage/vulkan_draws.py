@@ -61,6 +61,31 @@ HELPER = "helper-invocation"
 _EARLY_DISCARD = "early-discard"
 _HELPER_LANES = "helper-lanes"
 FRAGMENT_CONTROLS = {EARLY: _EARLY_DISCARD, HELPER: _HELPER_LANES}
+# Match the ES source to its SPIR-V grammar anchors. A fragment stage
+# has several distinct built-ins with identical color output types.
+_ES_PAIRS = {
+    EARLY: "ExecutionMode.EarlyFragmentTests",
+    HELPER: "BuiltIn.HelperInvocation",
+    "fragment": "ExecutionModel.Fragment",
+    "fragment-coordinate": "BuiltIn.FragCoord",
+    "front-facing": "BuiltIn.FrontFacing",
+    "discard": "OpKill OpDemoteToHelperInvocation",
+    "flat-interpolation": "Decoration.Flat",
+    "fragment-depth": "BuiltIn.FragDepth",
+    "multiple-render-targets": "Decoration.Location",
+    "primitive-id": "BuiltIn.PrimitiveId",
+    "point-coordinate": "BuiltIn.PointCoord",
+    "conservative-depth": "BuiltIn.FragDepth ExecutionMode.DepthGreater",
+    "noperspective-interpolation": "Decoration.NoPerspective",
+    "centroid-interpolation": "Decoration.Centroid",
+    # The pinned glslang cannot compile GL_OES_viewport_array for Vulkan.
+    "layer": "BuiltIn.Layer",
+    "view-index": "BuiltIn.ViewIndex Capability.MultiView",
+    "sample-index": "BuiltIn.SampleId Capability.SampleRateShading",
+    "sample-mask": "BuiltIn.SampleMask",
+    "sample-mask-input": "BuiltIn.SampleMask",
+    "sample-interpolation": "Decoration.Sample Capability.SampleRateShading",
+}
 _DEPTH_ATTACHMENT = (*_DEPTH, EARLY, _EARLY_DISCARD)
 PROBES = {
     **dict.fromkeys(_INTERPOLATION, "graphics"),
@@ -86,7 +111,10 @@ def slang_patch(language: str, name: str) -> bool:
     return language == "slang" and name == vulkan_control.EXTRA
 
 
-def _supported(language: str, target: str, name: str) -> bool:
+def _supported(language: str, target: str, name: str, *, paired: bool = False) -> bool:
+    # Direct ES probes have an independent host on the actual ES context.
+    if language == "gles":
+        return paired and not target and name in _ES_PAIRS
     if name in FRAGMENT_CONTROLS and language not in (
         "glsl",
         "hlsl",
@@ -144,9 +172,11 @@ def _supported(language: str, target: str, name: str) -> bool:
     return language in LANGUAGES and target == ""
 
 
-def supports(feature: Feature) -> bool:
+def supports(feature: Feature, *, paired: bool = False) -> bool:
+    if feature.language == "gles" and _ES_PAIRS.get(feature.name) != feature.group:
+        return False
     return (
-        _supported(feature.language, feature.target, feature.name)
+        _supported(feature.language, feature.target, feature.name, paired=paired)
         and (
             (
                 feature.stage == "fragment"
@@ -193,7 +223,10 @@ def supports(feature: Feature) -> bool:
 def accepts(result: Result) -> bool:
     if vulkan_projections.accepts(result):
         return True
-    if not supports(result.feature) or result.reference:
+    if (
+        not supports(result.feature, paired=result.direction == PAIR)
+        or result.reference
+    ):
         return False
     if result.feature.name == vulkan_control.CCW:
         # HLSL and Slang exports from these inputs use additional,
@@ -215,7 +248,9 @@ def accepts(result: Result) -> bool:
             if sides != {"hlsl", "slang"}:
                 return False
         return (
-            _supported(result.into, result.partner_target, result.feature.name)
+            _supported(
+                result.into, result.partner_target, result.feature.name, paired=True
+            )
             and result.into != result.feature.language
         )
     return (
@@ -445,8 +480,64 @@ def _helper_query(name, language):
     return name == HELPER and language in ("hlsl", "slang")
 
 
+_ES_RELAXED_INPUTS = {"point-coordinate": "PointCoord", "sample-index": "SampleId"}
+
+
+def _es_builtin_reads(location, definitions, name):
+    # glslang marks these ESSL inputs with RelaxedPrecision. Both
+    # fixtures give exactly representable values, eighths and 0 through 3.
+    inputs = {
+        key
+        for key, (op, args) in definitions.items()
+        if op == "OpVariable"
+        and args[1:] == ["Input"]
+        and location.get(key) == ("BuiltIn", _ES_RELAXED_INPUTS[name])
+    }
+    pointers = inputs.copy()
+    if name == "point-coordinate":
+        for key, (op, args) in definitions.items():
+            if op == "OpAccessChain" and len(args) == 3 and args[1] in inputs:
+                kind, index = definitions.get(args[2], ("", []))
+                if (
+                    kind == "OpConstant"
+                    and index[1:] in (["0"], ["1"])
+                    and definitions.get(index[0]) in _INT32
+                ):
+                    pointers.add(key)
+    reads = {
+        key: definitions.get(args[0])
+        for key, (op, args) in definitions.items()
+        if op == "OpLoad" and len(args) == 2 and args[1] in pointers
+    }
+    allowed = inputs.union(reads)
+    if name == "sample-index":
+        # glslang also marks float(gl_SampleID) or uint(gl_SampleID).
+        # Limit this to the immediate conversion of a signed 32-bit load.
+        casts = {
+            "OpConvertSToF": ("OpTypeFloat", ["32"]),
+            "OpBitcast": ("OpTypeInt", ["32", "0"]),
+        }
+        for key, (op, args) in definitions.items():
+            if (
+                op in casts
+                and len(args) == 2
+                and reads.get(args[1]) == ("OpTypeInt", ["32", "1"])
+                and definitions.get(args[0]) == casts[op]
+            ):
+                allowed.add(key)
+    return allowed
+
+
 def _fragment(
-    text, name, uv_location, scalar, operation, *, companion=False, query=False
+    text,
+    name,
+    uv_location,
+    scalar,
+    operation,
+    *,
+    companion=False,
+    query=False,
+    language="",
 ):
     from tests.conformance.interface import InterfaceChanged
 
@@ -474,6 +565,7 @@ def _fragment(
     decorations = re.findall(r"^\s*OpDecorate (%\S+) (\S+)(.*)$", text, re.M)
     location = {}
     interpolation = {}
+    relaxed = set()
     for key, kind, value in decorations:
         if kind in ("Location", "BuiltIn"):
             if key in location:
@@ -481,6 +573,14 @@ def _fragment(
             location[key] = kind, value.strip()
         elif kind in _INTERPOLATION.values() and key not in interpolation:
             interpolation[key] = kind
+        elif (
+            kind == "RelaxedPrecision"
+            and language == "gles"
+            and name in _ES_RELAXED_INPUTS
+            and not value.strip()
+            and key not in relaxed
+        ):
+            relaxed.add(key)
         else:
             raise InterfaceChanged(f"Unexpected fragment decoration {kind}")
     if re.search(
@@ -494,6 +594,10 @@ def _fragment(
         match = lowering.DEFINITION.match(line)
         if match:
             definitions[match[1]] = (match[2], match[3].split())
+    if relaxed and not relaxed <= _es_builtin_reads(location, definitions, name):
+        raise InterfaceChanged(
+            f"Unexpected RelaxedPrecision outside {_ES_RELAXED_INPUTS[name]} reads"
+        )
     attributes = []
     for key, (op, words) in definitions.items():
         if op != "OpVariable" or words[1] in ("Private", "Function"):
@@ -760,7 +864,8 @@ def _supported_module(
     required = {"Shader"}
     if language == "gles" and (
         (
-            not vulkan_derivatives.opcode(language, name)
+            name not in _ES_PAIRS
+            and not vulkan_derivatives.opcode(language, name)
             and not vulkan_interpolants.opcode(language, name)
         )
         or profile
@@ -1165,6 +1270,7 @@ def _module(
                 vulkan_interpolants.opcode(language, name),
                 companion=visible,
                 query=_helper_query(name, language),
+                language=language,
             )
     except (
         vulkan_interpolants.UnsafePosition,
