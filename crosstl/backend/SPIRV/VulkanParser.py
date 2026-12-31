@@ -59,6 +59,7 @@ from .ray_tracing_import import (
 from .replicated_composites import expand_replicated_composites
 from .sampled_images import sampled_image_arguments  # noqa: F401
 from .struct_result_import import constructed_element, spirv_struct_result_member
+from .unrolled_array_copies import recover_array_copies
 from .VulkanAst import *
 from .VulkanLexer import *
 from .workgroup_size_import import workgroup_size_component  # noqa: F401
@@ -1023,6 +1024,7 @@ class VulkanParser(
                 )
             )
         )
+        instructions = recover_array_copies(instructions)
         instructions, self.spirv_device_alignments = import_device_pointers(
             instructions
         )
