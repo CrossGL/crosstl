@@ -319,6 +319,42 @@ def execute_vulkan(job):
     return _run_vulkan(job, args, env)
 
 
+def execute_vulkan_callable(job):
+    """Launch exactly one ray and collect the caller result and callee trace separately."""
+    seed = job["seed"]
+    if type(seed) is not int or not 0 <= seed <= 0xFFFFFFFF:
+        raise ValueError("Expected a binary32 seed word")
+    if type(job.get("vulkan_memory_model", False)) is not bool:
+        raise ValueError("Expected a Boolean Vulkan memory model selection")
+    if not all(
+        isinstance(job[key], str) and job[key]
+        for key in ("binary", "callable", "entry")
+    ):
+        raise ValueError("Expected two modules and a ray generation entry")
+
+    directory = Path(job["directory"])
+    output, trace = directory / "caller.bin", directory / "callable.bin"
+    for path in (output, trace):
+        path.unlink(missing_ok=True)
+    args = [
+        os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun"),
+        "--callable",
+        job["binary"],
+        job["callable"],
+        job["entry"],
+        output,
+        trace,
+        f"{seed:08x}",
+    ]
+    if job.get("vulkan_memory_model"):
+        args.append("--vulkan-memory-model")
+    identity = _run_vulkan(job, args)
+    for path, words in ((output, 8), (trace, 34)):
+        if not path.is_file() or path.stat().st_size != words * 4:
+            raise RuntimeError(f"Expected {words} Vulkan words in {path.name}")
+    return identity
+
+
 def execute_vulkan_draw(job):
     """Draw a descriptor-free graphics fixture with a fresh readback."""
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
@@ -520,7 +556,7 @@ def _run_vulkan(job, args, env=None):
             result.log.removeprefix("unavailable ").strip()[-1500:]
         )
     if re.match(
-        r"error (vkCreateShaderModule|vkCreateComputePipelines|vkCreateGraphicsPipelines)",
+        r"error (vkCreateShaderModule|vkCreateComputePipelines|vkCreateGraphicsPipelines|vkCreateRayTracingPipelinesKHR)",
         result.log,
     ):
         raise DriverRejected(result.log[-1500:])
