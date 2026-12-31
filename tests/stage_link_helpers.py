@@ -14,6 +14,7 @@ import crosstl
 from tests.conformance import toolchains
 from tests.kernel_value_helpers import vulkan_environment
 from tests.mesh_primitive_links import primitive_link
+from tests.mesh_workgroup_layout import mesh_workgroup_layout
 from tests.test_translator.test_memory_pointers import _vulkan_runtime
 
 STAGES = {"vertex": "vert", "geometry": "geom", "fragment": "frag"}
@@ -111,14 +112,33 @@ def _spirv(tmp_path, code, target, stage, with_mesh=False):
         entry = re.search(named, code)[1]
         arguments = ("-target", "spirv", "-entry", entry, "-stage", stage)
         _run("slangc", written, *arguments, "-o", module)
+    elif with_mesh:
+        # Keep the raw module for each entry. Selecting an entry after compilation
+        # would leave the mesh stage's workgroup variables in the fragment module.
+        # Naga's default Y flip also writes single components, which lavapipe 25.2 loses.
+        raw = tmp_path / f"{stage}.naga.spv"
+        _run(
+            "naga",
+            "--spirv-version",
+            "1.4",
+            "--keep-coordinate-space",
+            "--entry-point",
+            f"{stage}_main",
+            written,
+            raw,
+        )
+        _run("spirv-val", "--target-env", "spv1.4", raw)
+        assembly = _run("spirv-dis", "--raw-id", raw)
+        text.write_text(_one_stage(mesh_workgroup_layout(assembly), stage))
     else:
-        # naga turns y around component by component, which lavapipe 25.2 loses in the outputs of mesh shaders.
-        options = ("--spirv-version", "1.4", "--keep-coordinate-space")
-        _run("naga", *(options if with_mesh else ()), written, module)
+        _run("naga", written, module)
         text.write_text(_one_stage(_run("spirv-dis", "--raw-id", module), stage))
+    naga_mesh = with_mesh and target == "wgsl"
     if text.exists():
-        _run("spirv-as", "--target-env", version, text, "-o", module)
-    if target == "vulkan":
+        # Preserve Naga's SPIR-V version when renaming the entry to main.
+        environment = "spv1.4" if naga_mesh else version
+        _run("spirv-as", "--target-env", environment, text, "-o", module)
+    if target == "vulkan" or naga_mesh:
         _run("spirv-val", "--target-env", version, module)
     return module
 
