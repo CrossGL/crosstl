@@ -21,6 +21,7 @@ from typing import Any, Iterator
 
 from .external_functions import iterate_nodes
 from .free_operator_names import OPERATOR_HELPER_PREFIX
+from .MetalAst import MethodCallNode
 
 __all__ = ["drop_unused_recursive_functions"]
 
@@ -32,10 +33,16 @@ def _short(name: Any) -> str:
 
 
 def _named(root: Any, names: set[str]) -> set[str]:
-    """The function ``names`` that occur anywhere under ``root``."""
+    """The function ``names`` that occur anywhere under ``root``.
+
+    ``make(2).at(x)`` is a call of ``Scale__at``, the lowered member function, although it names only ``at``.
+    """
 
     found: set[str] = set()
     for node in iterate_nodes(root):
+        if isinstance(node, MethodCallNode):
+            member = f"__{node.method}"
+            found.update(name for name in names if name.endswith(member))
         for value in vars(node).values():
             if isinstance(value, str) and not names.isdisjoint(
                 words := _NAME_RE.findall(value)

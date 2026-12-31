@@ -380,6 +380,16 @@ class CallResultScope:
 
     source: str | None = None
     indexed: CallResultTypes | None = None
+    # The source around member functions, for calls whose name is known to be no member's.
+    around_members: CallResultScope | None = None
+
+    @contextmanager
+    def around(self, source: str) -> Iterator[None]:
+        previous, self.around_members = self.around_members, CallResultScope(source)
+        try:
+            yield
+        finally:
+            self.around_members = previous
 
     @contextmanager
     def active(self, source: str) -> Iterator[None]:

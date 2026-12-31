@@ -69,6 +69,7 @@ from .constrained_template_retention import (
     orphaned_specializations,
     removable_constrained_templates,
 )
+from .deduced_tags import spell_deduced_tags, tag_deducing_template_names
 from .defaulted_template_arguments import (
     StructArgumentSpellings,
     canonical_struct_template_arguments,
@@ -76,6 +77,7 @@ from .defaulted_template_arguments import (
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
+from .discarded_statements import without_discarded_statements
 from .elaborated_types import name_elaborated_types
 from .elided_static_members import (
     has_dependent_member,
@@ -147,10 +149,12 @@ from .nested_namespace_names import (
     qualified_names,
     with_plain_structure_names,
 )
+from .number_typedefs import expand_number_typedefs
 from .numeric_limits_constants import (
     fold_numeric_limits_constants,
     numeric_limits_constant_template_names,
 )
+from .omitted_call_arguments import overload_defaulted_templates
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
 from .overload_partial_order import most_specialized_templates
 from .parameter_packs import expand_parameter_packs
@@ -238,16 +242,18 @@ from .preprocessing.type_inference import MetalTypeInferenceMixin
 from .preprocessing.type_traits import MetalTypeTraitMixin
 from .preprocessing.variable_type_views import MetalVariableTypeViewMixin
 from .raytracing_library import lower_raytracing_library
+from .redeclared_template_defaults import merge_redeclared_defaults
 from .reference_binding import member_call_result
 from .reference_locals import replace_reference_locals
-from .return_type_enablers import fold_concrete_enablers
+from .return_type_enablers import fold_concrete_enablers, spell_enablers_as_aliases
+from .selecting_alias_templates import expand_selecting_alias_templates
 from .simd_aliases import expand_simd_type_aliases
 from .simd_group_template_overloads import (
     canonicalize_struct_template_ids,
     only_simd_group_overloads,
     overloads_simd_group_function,
 )
-from .source_analysis_cache import SourceAnalysisCache
+from .source_analysis_cache import SourceAnalysisCache, memoized
 from .specialization_arguments import spell_specialization_arguments
 from .specialized_member_types import specialized_member_type_template_names
 from .static_assertion_sources import asserting_template_names
@@ -524,6 +530,7 @@ class MetalPreprocessor(
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
         code = name_elaborated_types(normalize_typedef_declarators(code))
+        code = expand_number_typedefs(self, code)
         code = name_array_parameters(code)
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
@@ -539,6 +546,8 @@ class MetalPreprocessor(
 
     def lower_template_spellings(self, code: str) -> str:
         """Name the functions, arguments, packs and library aliases of an expanded unit's templates before any is instantiated."""
+        code = spell_enablers_as_aliases(self, code)
+        code = merge_redeclared_defaults(self, code)
         code = expand_function_names(self, code)
         code = function_references_as_pointers(self, code)
         code = replace_reference_locals(self, code)
@@ -546,6 +555,9 @@ class MetalPreprocessor(
         code, self._expanded_pack_names = expand_parameter_packs(self, code)
         # `lib::array<T, N>` declared as `using array = ::metal::array<T, N>` (library_alias_templates.py).
         code = expand_library_alias_templates(self, code)
+        code = expand_selecting_alias_templates(self, code)
+        code = overload_defaulted_templates(self, code)
+        code = spell_deduced_tags(self, code)
         # `result_of<F, T>` as a call operator's result (instantiated_alias_types.py), here in concrete code and in
         # each instantiation as it is materialized.
         self._instantiated_aliases = InstantiatedAliasTypes(self, code)
@@ -809,6 +821,7 @@ class MetalPreprocessor(
             | asserting_template_names(self, code, templates)
             | value_argument_caller_names(self, code, templates)
             | array_reference_template_names(self, code, templates)
+            | tag_deducing_template_names(self, code, templates)
             | template_argument_user_names(self, code, templates)
             # A pack takes whatever a call passes, also the pointers no generic function carries.
             | self._expanded_pack_names.intersection(
@@ -2998,6 +3011,7 @@ class MetalPreprocessor(
         )
         materialized = fold_integral_constant_function_arithmetic(self, materialized)
         materialized = integral_constants_as_numbers(self, materialized)
+        materialized = without_discarded_statements(self, materialized)
         if self._instantiated_aliases is not None:
             materialized = self._instantiated_aliases.expand(materialized)
         materialized = self._rename_function_definition(
@@ -3922,6 +3936,23 @@ class MetalPreprocessor(
         return instantiations, selected_partial_specializations
 
     def _reachable_function_spans(
+        self,
+        code: str,
+        excluded_spans: List[Tuple[int, int]],
+    ) -> Optional[List[Tuple[int, int]]]:
+        """The functions of ``code`` that an entry point calls, or ``None`` without any entry point.
+
+        Several steps in a row ask this about the same text, and the answer takes a scan of every declaration.
+        """
+        roots = self._additional_reachability_roots
+        spans = memoized(
+            self._source_analysis(code).values,
+            ("reachable functions", tuple(excluded_spans), roots),
+            lambda: self._find_reachable_function_spans(code, excluded_spans),
+        )
+        return None if spans is None else list(spans)
+
+    def _find_reachable_function_spans(
         self,
         code: str,
         excluded_spans: List[Tuple[int, int]],

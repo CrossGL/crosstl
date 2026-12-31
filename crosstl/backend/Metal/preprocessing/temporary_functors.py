@@ -13,7 +13,9 @@ from typing import (
 
 from ..address_space_overloads import as_void_pointer
 from ..array_reference_parameters import ArrayArgument, deduced_extents
+from ..deduced_tags import leaves_tag_undeduced
 from ..deduction_arguments import deduction_argument_type
+from ..discarded_statements import without_discarded_statements
 from ..integral_constant_arithmetic import (
     fold_integral_constant_parameter_arithmetic,
     integral_constants_as_numbers,
@@ -1150,6 +1152,11 @@ class MetalTemporaryFunctorMixin:
                         != canonical_scalar_type_spelling(right)
                     ):
                         return None
+        if any(
+            leaves_tag_undeduced(declared, template_parameter_set, bindings)
+            for declared in declared_parameter_types
+        ):
+            return None
         # Apply declared defaults only after explicit and inferred bindings so a
         # dependent default can reference an earlier template parameter.
         for name in method.template_parameters:
@@ -1280,6 +1287,7 @@ class MetalTemporaryFunctorMixin:
             self, instantiated_parameters, instantiated_body
         )
         instantiated_body = integral_constants_as_numbers(self, instantiated_body)
+        instantiated_body = without_discarded_statements(self, instantiated_body)
         concrete_parameters = self._strip_function_parameter_defaults(
             instantiated_parameters
         )

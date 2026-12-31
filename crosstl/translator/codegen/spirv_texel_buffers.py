@@ -13,10 +13,14 @@ descriptor types).
 import re
 from typing import Dict, Optional
 
+from ..wide_image_types import WIDE_IMAGE_FORMATS, WIDE_IMAGE_SCALARS
+
 __all__ = ["emit_texel_buffer_fetch", "texel_buffer_type_info"]
 
-_TEXEL_BUFFER = re.compile(r"([iu]?)(samplerBuffer|textureBuffer|imageBuffer)")
-_COMPONENT_TYPES = {"": "float", "i": "int", "u": "uint"}
+_TEXEL_BUFFER = re.compile(
+    r"((?:[iu](?:64(?=image))?)?)(samplerBuffer|textureBuffer|imageBuffer)"
+)
+_COMPONENT_TYPES = {"": "float", "i": "int", "u": "uint", **WIDE_IMAGE_SCALARS}
 
 
 def texel_buffer_type_info(type_name: str) -> Optional[Dict[str, object]]:
@@ -26,7 +30,7 @@ def texel_buffer_type_info(type_name: str) -> Optional[Dict[str, object]]:
         return None
     prefix, base = match.groups()
     storage = base == "imageBuffer"
-    return {
+    info = {
         "kind": "storage_image" if storage else "texture",
         "component_type": _COMPONENT_TYPES[prefix],
         "dim": "Buffer",
@@ -36,6 +40,9 @@ def texel_buffer_type_info(type_name: str) -> Optional[Dict[str, object]]:
         "sampled": 2 if storage else 1,
         "format": "Unknown",
     }
+    if prefix in WIDE_IMAGE_FORMATS:
+        info["format"] = "R64i" if prefix == "i64" else "R64ui"
+    return info
 
 
 def emit_texel_buffer_fetch(codegen, function_name, args):

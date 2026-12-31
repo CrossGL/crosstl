@@ -27,6 +27,7 @@ from bisect import bisect_left
 from contextlib import contextmanager
 from typing import Any, Iterator, Sequence
 
+from .deduced_tags import tag_deducing_template_names
 from .method_struct_carriers import method_struct_template_uses
 from .name_patterns import any_name
 from .value_receiver_calls import deduces_receiver_type
@@ -181,7 +182,8 @@ def _passed_struct_names(
 ) -> set[str]:
     """Those of ``names`` that the arguments of the call at ``open_paren`` are objects of.
 
-    An argument is a temporary (``Add{}``) or a variable, whose nearest declaration before the call gives its type.
+    An argument is a temporary (``Scale{2.0}``), or a variable or the call of a function, whose nearest declaration
+    before the call gives its type.
     """
 
     close = preprocessor._find_matching_delimiter(masked, open_paren, "(", ")")
@@ -190,7 +192,7 @@ def _passed_struct_names(
     found = set()
     for identifier in set(
         re.findall(
-            r"(?<![\w.:>])([A-Za-z_]\w*)(?=\s*(?:<[^;{}()]*>\s*)?(?:\{\s*\}|\(\s*\))|\s*(?:,|$))",
+            r"(?<![\w.:>])([A-Za-z_]\w*)(?=\s*(?:<[^;{}()]*>\s*)?[{(]|\s*(?:,|$))",
             masked[open_paren + 1 : close],
         )
     ):
@@ -267,6 +269,9 @@ def pending_receiver_struct_names(
     }.union(concrete_names)
     concrete_re = re.compile(r"(?<![\w:])(" + any_name(concrete_names) + r")\b")
     uses: dict[str, set[str]] = {}
+    # A template that deduces a value is instantiated after this pass, so ``S::load(x, step)`` waits for it too.
+    instantiated = tag_deducing_template_names(preprocessor, code, templates)
+    static_call_re = re.compile(concrete_re.pattern + r"\s*::")
     for template in templates:
         named = {
             match.group(1)
@@ -283,6 +288,13 @@ def pending_receiver_struct_names(
                 match.group(1)
                 for match in concrete_re.finditer(
                     masked, template.span[0], template.span[1]
+                )
+            )
+        if template.name in instantiated:
+            named.update(
+                match.group(1)
+                for match in static_call_re.finditer(
+                    masked, template.body_start, template.span[1]
                 )
             )
         # `Op op; op(a, b)` of a type parameter names no structure here, but the arguments of a call do.
@@ -479,6 +491,16 @@ def functor_member_keeps_members(
 def reset_deferred_receiver_structs(preprocessor: Any) -> None:
     setattr(preprocessor, _DEFERRAL_ATTRIBUTE, True)
     setattr(preprocessor, _DEFERRED_ATTRIBUTE, set())
+
+
+def keeps_whole_structs(preprocessor: Any, code: str) -> bool:
+    """Whether a structure in ``code`` still has the members that a pending template call kept it whole for."""
+
+    deferred = deferred_receiver_structs(preprocessor)
+    return bool(deferred) and any(
+        struct.name in deferred and (struct.methods or struct.template_methods)
+        for struct in preprocessor._find_concrete_struct_definitions(code)
+    )
 
 
 @contextmanager

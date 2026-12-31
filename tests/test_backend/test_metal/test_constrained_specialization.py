@@ -139,7 +139,7 @@ Scalar update_value<Scalar>(device Scalar* values, Scalar value, uint index) {
 kernel void select_body""",
     )
     with pytest.raises(
-        MetalTemplateSpecializationError, match="more than one explicit body"
+        MetalTemplateSpecializationError, match="defined more than once"
     ):
         MetalPreprocessor().preprocess(text)
 

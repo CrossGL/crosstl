@@ -150,6 +150,13 @@ the product and difference, and the remaining high bits. The compute rows
 use four disjoint blocks of 64 words. WebGL returns one RGBA32F pixel per
 input. The host computes each result modulo 2³² before checking every word.
 
+Unsigned negation keeps the original summary, including the equality of
+the first negation and the complement plus one. The summary misses the
+middle 24 bits of the second negation and matching errors in the equality
+operands. Three more words expose the low 24 bits of each negation and both
+upper bytes. The host checks the full results of −k and 4 − k modulo 2³²
+in four compute blocks or four WebGL channels, using the original inputs.
+
 The bitwise logic probe also returns four values. The first is the original
 sum of the OR and the complement. That sum alone hides changes to the upper
 bits and one bit of the AND. The three remaining values expose the AND,
@@ -538,9 +545,11 @@ constant for both observable shaders.
 For structure selection the CrossGL input to the output row keeps both ternary
 expressions. Its WebGL reference selects the same whole structures with branches.
 The host checks the selected fields, the updated copy and the unchanged original.
-An input row still draws the original WebGL source. If the browser rejects its
-structure ternaries, that comparison stays unmeasured. The pair matrix keeps its original
-probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
+For the direct input row, WebGL 2 disallows a structure as the result of a
+conditional expression. Each arm assigns the whole structure and yields a
+scalar member. Both conditions, the copy and its writeback remain observable.
+The pair matrix and IR comparisons keep the original probe shapes.
+Templates without an observable output receive no execution credit.
 
 For WebGL 2 operators, types, control flow, uniform blocks and exact function
 overloads translated to desktop GLSL or GLSL ES,

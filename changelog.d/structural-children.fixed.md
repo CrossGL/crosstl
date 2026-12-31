@@ -1,0 +1,1 @@
+- Keep shader expressions and pattern fields in structural walks even when their Python value is false or cannot be used as a condition.

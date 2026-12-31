@@ -22,8 +22,7 @@ from __future__ import annotations
 from .. import ast as A
 from .builtin_input_reads import _builtin_of, _declared, _fresh, _program_names
 from .hub_types import iter_functions
-from .nested_stage_interfaces import interface_type_names
-from .received_inputs import receive_apart, release_structure
+from .received_inputs import receive_apart, release_structure, stage_uses_structure
 from .rewrite import child_slot_list, clone, get_child, set_child
 from .stage_varyings import int_literal
 from .written_stage_inputs import _entries, _walk
@@ -193,8 +192,8 @@ class _Inputs:
             if _input_of(member or parameter) in names
         ):
             struct = self.structs.get(getattr(parameter.param_type, "name", None))
-            if struct is not None and struct.name in interface_type_names(
-                self.program, without=_FRAGMENT
+            if struct is not None and stage_uses_structure(
+                self.program, struct, without=_FRAGMENT
             ):
                 # Another stage writes the structure, and its shading rate is the one that it asks for.
                 continue

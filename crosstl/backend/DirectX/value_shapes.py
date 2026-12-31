@@ -27,6 +27,10 @@ from ..common_ast import (
 from .struct_templates import templated_struct_type
 from .subpass_inputs import subpass_input_crossgl_type
 
+_WORD_MATRIX = re.compile(
+    r"(?:min16u?int|min12int|u?int16_t|u?int64_t)[2-4]x[2-4]|"
+    r"matrix\s*<\s*(?:min16u?int|min12int|u?int16_t|u?int64_t)\s*,.*>"
+)
 _FOUR_COMPONENT_INTRINSICS = frozenset({"dst", "lit", "WaveActiveBallot", "WaveMatch"})
 
 
@@ -700,6 +704,11 @@ class HLSLValueShapeMixin:
         matrix_alias_type = self.map_hlsl_matrix_alias_type(type_name)
         if matrix_alias_type:
             return matrix_alias_type
+        if _WORD_MATRIX.fullmatch(type_name):
+            return self.refuse_import(
+                f"DirectX type {type_name}: CrossGL's integer matrices hold 32-bit numbers only",
+                placeholder="int2x2",
+            )
         if "<" in type_name and type_name.endswith(">"):
             base, generic_args = type_name.split("<", 1)
             base = base.strip()

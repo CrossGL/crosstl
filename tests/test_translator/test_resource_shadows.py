@@ -326,3 +326,22 @@ def test_an_array_of_a_block_is_not_the_constant_behind_it(tmp_path, target):
     values = [("f", [0, 0])]
     (found,) = kernel_values(tmp_path, CUDA_BLOCKS, target, values, 1, **options)
     assert found == [2.5, 2.5]
+
+
+CONSTANT_REFERENCE = """#include <metal_stdlib>
+using namespace metal;
+kernel void main0(device float* out [[buffer(0)]], constant uint& scale [[buffer(1)]],
+                  uint i [[thread_position_in_grid]]) {
+  { float scale = out[i]; scale += 0.5f; out[i + 1] = scale; }
+  for (float scale = 0.5f; scale < 2; scale += 1) { out[i] += scale; }
+  out[i + 2] = scale;
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_local_hides_a_constant_of_another_type(tmp_path, target):
+    """Slang output converted every ``scale`` of the kernel to the type of its constant."""
+    buffers = [("f", [1.25, 0, 0]), ("I", [7])]
+    values = kernel_values(tmp_path, CONSTANT_REFERENCE, target, buffers, 1)
+    assert values[0] == [3.25, 1.75, 7]

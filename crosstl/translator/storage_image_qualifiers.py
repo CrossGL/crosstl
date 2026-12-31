@@ -47,13 +47,17 @@ STORAGE_IMAGE_QUALIFIER_NAMES = frozenset(
 
 
 class UnsupportedImageFormatError(TranslationDiagnostic):
-    """A storage image declaration that names a format CrossGL does not have."""
+    """A storage image declaration that names a format CrossGL does not have, or one that ``image_type`` cannot hold."""
 
-    def __init__(self, name, context):
+    def __init__(self, name, context, image_type=None):
         self.image_format = name
+        problem = (
+            f"does not have the texels of {image_type}"
+            if image_type
+            else "is not a CrossGL storage image format or qualifier"
+        )
         super().__init__(
-            f"Unsupported storage image format on {context}: @{name} is not a "
-            "CrossGL storage image format or qualifier",
+            f"Unsupported storage image format on {context}: @{name} {problem}",
             code=f"{CODE_PREFIX}image-format-unsupported",
         )
 

@@ -1,0 +1,1 @@
+- The Metal reader finds the functions that a text's entry points reach once for each text. Several steps in a row asked for them, which took about a tenth of the time of MLX's largest kernel files.

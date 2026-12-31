@@ -68,3 +68,45 @@ def test_each_extension_is_required_once_after_the_version():
 )
 def test_declared_or_unused_builtins_add_nothing(code):
     assert require_builtin_extensions(code) == code
+
+
+def test_get_attribute_at_vertex_needs_the_extension_without_weights(tmp_path):
+    path = tmp_path / "pervertex.hlsl"
+    path.write_text("""
+float4 PSMain(nointerpolation float2 uv : TEXCOORD3) : SV_Target {
+    return float4(GetAttributeAtVertex(uv, 2), uv);
+}
+""")
+    code = crosstl.translate(str(path), backend="opengl", format_output=False)
+    assert "gl_BaryCoord" not in code
+    assert "pervertexEXT in vec2" in code
+    assert code.count("#extension GL_EXT_fragment_shader_barycentric : require") == 1
+    assert int(code.splitlines()[0].split()[1]) >= 450
+    if GLSLANG:
+        out = tmp_path / "pervertex.frag"
+        out.write_text(code)
+        result = subprocess.run(
+            [
+                GLSLANG,
+                "-G",
+                "-DGL_FRAGMENT_SHADER=1",
+                str(out),
+                "-o",
+                str(tmp_path / "out.spv"),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_only_a_per_vertex_declaration_requires_the_extension():
+    plain = "float pervertexEXT; // pervertexEXT in vec2 v[3];\n"
+    assert require_builtin_extensions(plain) == plain
+    qualifier = "pervertexEXT flat in int kind[3];\n"
+    assert "GL_EXT_fragment_shader_barycentric" in require_builtin_extensions(qualifier)
+    code = qualifier + "vec3 b = gl_BaryCoordEXT;"
+    assert (
+        require_builtin_extensions(code).count("GL_EXT_fragment_shader_barycentric")
+        == 1
+    )

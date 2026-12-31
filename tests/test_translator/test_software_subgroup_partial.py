@@ -1569,3 +1569,150 @@ def test_hlsl_wave_sum_reports_the_full_software_width_on_opengl(tmp_path):
     )
     assert (tmp_path / "input.bin").read_bytes() == inputs
     assert (tmp_path / "output.bin").read_bytes() == expected + guard
+
+
+def _translate_glsl_project(root, text, software, *, when_used=False):
+    source = root / "lanes.comp"
+    source.write_text(text)
+    options = {"opengl": {"software_subgroup_width": 32}} if software else {}
+    if when_used:
+        options["opengl"]["software_subgroup_applicability"] = "when-used"
+    config = ProjectConfig(
+        root=root,
+        targets=("opengl",),
+        output_dir="out",
+        entry_points={source.name: "main"},
+        workgroup_size=(64, 1, 1),
+        source_options={"glsl": {"target_options": options}} if software else {},
+    )
+    return translate_project(config, format_output=False, validate=True).to_json()
+
+
+def _rotations():
+    fixture = Path(__file__).parents[1] / "conformance/cases/g_wave_rotations/src.comp"
+    return fixture.read_text().replace(
+        "int(gl_SubgroupSize);",
+        "int(gl_SubgroupSize + 100u * gl_SubgroupInvocationID);",
+    )
+
+
+@pytest.mark.parametrize("software", [False, True])
+def test_glsl_rotation_extensions_follow_the_selected_mode(tmp_path, software):
+    source = _rotations().replace(
+        "#version 450", "#version 450\n#extension GL_ARB_gpu_shader_int64 : enable"
+    )
+    report = _translate_glsl_project(tmp_path, source, software)
+    assert report["summary"]["translatedCount"] == 1, report["diagnostics"]
+    code = (tmp_path / report["artifacts"][0]["path"]).read_text()
+    assert "#extension GL_ARB_gpu_shader_int64 : enable" in code
+    if software:
+        assert "GL_KHR_shader_subgroup" not in code
+        assert "gl_Subgroup" not in code
+        assert "#define CROSSTL_SOFTWARE_SUBGROUP_WIDTH 32u" in code
+    else:
+        assert "CROSSTL_SOFTWARE_SUBGROUP_WIDTH" not in code
+        assert "gl_SubgroupSize" in code
+        assert "gl_SubgroupInvocationID" in code
+        assert "GL_KHR_shader_subgroup_basic" in code
+
+
+def test_glsl_unhandled_hardware_inputs_still_fail(tmp_path):
+    source = _rotations().replace(
+        "100u * gl_SubgroupInvocationID", "gl_SubgroupEqMask.x"
+    )
+    source = source.replace(
+        "#version 450",
+        "#version 450\n#extension GL_KHR_shader_subgroup_ballot : require",
+    )
+    report = _translate_glsl_project(tmp_path, source, True)
+    assert report["summary"]["failedCount"] == 1
+    assert "subgroup-builtin-unsupported" in str(report["diagnostics"])
+
+
+def _arithmetic_and_shuffles():
+    return (
+        _rotations()
+        .replace(
+            "GL_KHR_shader_subgroup_rotate : require",
+            "GL_KHR_shader_subgroup_arithmetic : require\n"
+            "#extension GL_KHR_shader_subgroup_shuffle : enable",
+        )
+        .replace("subgroupRotate(x, 3u)", "subgroupAdd(x)")
+        .replace("subgroupClusteredRotate(x, 1u, 4u)", "subgroupShuffleXor(x, 1u)")
+        .replace(
+            "subgroupRotate(x, gl_SubgroupSize - 1u)",
+            "subgroupShuffle(x, gl_SubgroupSize - 1u)",
+        )
+    )
+
+
+def test_glsl_lane_reads_alone_request_the_software_layout(tmp_path):
+    source = """#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : disable
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer Output { uint values[]; };
+uint offset() { return gl_SubgroupSize; }
+void main() {
+    values[gl_GlobalInvocationID.x] = offset() + gl_SubgroupInvocationID;
+}
+"""
+    report = _translate_glsl_project(tmp_path, source, True, when_used=True)
+    assert report["summary"]["translatedCount"] == 1, report["diagnostics"]
+    artifact = report["artifacts"][0]
+    policy = artifact["provenance"]["softwareSubgroupPolicy"]
+    assert policy["effectiveWidth"] == 32
+    assert policy["requirements"] == [
+        "operation:WaveGetLaneCount",
+        "operation:WaveGetLaneIndex",
+    ]
+    code = (tmp_path / artifact["path"]).read_text()
+    assert "gl_Subgroup" not in code and "barrier()" not in code
+    assert "GL_KHR_shader_subgroup_basic" not in code
+    assert "GL_KHR_shader_subgroup_shuffle : disable" in code
+
+
+@pytest.mark.parametrize("source", [_rotations, _arithmetic_and_shuffles])
+def test_glsl_collectives_use_the_selected_width_and_lane_on_opengl(tmp_path, source):
+    """Use both software subgroups in each of two workgroups."""
+    from tests.conformance.native import execute_opengl
+
+    if os.environ.get(REQUIRE_ENV) != "1" or sys.platform != "linux":
+        pytest.skip("requires the Linux OpenGL subgroup readbacks")
+    report = _translate_glsl_project(tmp_path, source(), True)
+    assert report["summary"]["translatedCount"] == 1, report["diagnostics"]
+    artifact, module = _compile(
+        (tmp_path / report["artifacts"][0]["path"]).read_text(), "opengl", tmp_path
+    )
+    assert module.is_file()
+    values = list(range(-64, 64))
+    inputs = struct.pack("<128i", *values)
+    guard = bytes([0xA5]) * 64
+    (tmp_path / "input.bin").write_bytes(inputs)
+    (tmp_path / "output.bin").write_bytes(bytes(128 * 16) + guard)
+    execute_opengl(
+        {
+            "runtime": "opengl-llvmpipe",
+            "expect": "llvmpipe",
+            "directory": str(tmp_path),
+            "artifact": str(artifact),
+            "group": [64, 1, 1],
+            "threads": 128,
+            "bindings": [0, 1],
+        }
+    )
+    expected = bytearray()
+    for i in range(len(values)):
+        lane = i % 32
+        base = i - lane
+        if source is _rotations:
+            first = values[base + (lane + 3) % 32]
+            second = values[i - i % 4 + (i + 1) % 4]
+            third = values[base + (lane - 1) % 32]
+        else:
+            first = sum(values[base : base + 32])
+            second = values[i ^ 1]
+            third = values[base + 31]
+        expected.extend(struct.pack("<4i", first, second, third, 32 + 100 * lane))
+    assert (tmp_path / "input.bin").read_bytes() == inputs
+    assert (tmp_path / "output.bin").read_bytes() == expected + guard

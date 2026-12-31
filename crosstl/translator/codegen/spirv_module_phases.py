@@ -90,10 +90,17 @@ class SpirvModulePhaseMixin:
                     self.enum_declarations.setdefault(node.name, node)
 
         collect_type_declarations(struct_declarations)
-        # Generic parameters are unbound where a generic body is read; instances naming them stay generic.
-        self.program_generic_parameter_names = frozenset(
-            collect_generic_parameter_names(ast)
-        ) - set(self.struct_declarations)
+        # Only generic structures need to distinguish concrete arguments
+        # from unbound parameters elsewhere in the program. Include nested
+        # and stage-local structures already registered above.
+        self.program_generic_parameter_names = frozenset()
+        if any(
+            getattr(node, "generic_params", None)
+            for node in self.struct_declarations.values()
+        ):
+            self.program_generic_parameter_names = frozenset(
+                collect_generic_parameter_names(ast)
+            ) - set(self.struct_declarations)
         self.generic_struct_instance_spellings = {}
         self.glsl_buffer_block_type_names = self.collect_glsl_buffer_block_type_names(
             ast
