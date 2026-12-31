@@ -15,7 +15,7 @@
 //   --draw-mesh-groups draws one workgroup on the left and two on the right, with no task stage.
 //   --draw-mesh-payload adds a task module after <output>, with one or two task workgroups.
 // usage: vkrun --draw-task <mesh.spv> <fragment.spv> <task-entry> <output> <task.spv> [--vulkan-memory-model]
-//   --draw-task-groups launches a second group on the right.
+//   --draw-task-groups launches a second group on the right. --draw-task-array passes two uints per group.
 // usage: vkrun --evaluate-triangles <vertex.spv> <fragment.spv> <evaluation-entry> <output> <control.spv> <evaluation.spv> <geometry.spv> [--vulkan-memory-model]
 //   --evaluate-quads and --evaluate-isolines take the same arguments. Each draw supplies four
 //   three-point input patches. The control fixture determines the output count for each domain.
@@ -431,11 +431,11 @@ typedef enum {
   DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VIEWS, DRAW_VERTICES, DRAW_INSTANCES,
   DRAW_BASE_VERTEX, DRAW_BASE_INSTANCE, DRAW_INDEX,
   DRAW_SIZE, DRAW_CLIP, DRAW_CULL, DRAW_STENCIL, DRAW_MESH, DRAW_MESH_TRIANGLE, DRAW_MESH_LAYERS, DRAW_MESH_VIEWPORTS, DRAW_MESH_GROUPS, DRAW_MESH_POINTS_LINES,
-  DRAW_MESH_PAYLOAD, DRAW_TASK, DRAW_TASK_GROUPS
+  DRAW_MESH_PAYLOAD, DRAW_TASK, DRAW_TASK_GROUPS, DRAW_TASK_ARRAY
 } DrawRoute;
 
 static int task_probe(DrawRoute route) {
-  return route == DRAW_TASK || route == DRAW_TASK_GROUPS;
+  return route == DRAW_TASK || route == DRAW_TASK_GROUPS || route == DRAW_TASK_ARRAY;
 }
 
 static int group_draw(DrawRoute route) {
@@ -930,6 +930,7 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--draw-mesh-viewports")) route = DRAW_MESH_VIEWPORTS;
   if (argc > 1 && !strcmp(argv[1], "--draw-mesh-groups")) route = DRAW_MESH_GROUPS;
   if (argc > 1 && !strcmp(argv[1], "--draw-task")) route = DRAW_TASK;
+  if (argc > 1 && !strcmp(argv[1], "--draw-task-array")) route = DRAW_TASK_ARRAY;
   if (argc > 1 && !strcmp(argv[1], "--draw-task-groups")) route = DRAW_TASK_GROUPS;
   if (argc > 1 && !strcmp(argv[1], "--draw-mesh-payload")) route = DRAW_MESH_PAYLOAD;
   if (argc > 1 && !strcmp(argv[1], "--draw-mesh-points-lines")) route = DRAW_MESH_POINTS_LINES;
@@ -1232,12 +1233,13 @@ int main(int argc, char **argv) {
       VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &limits};
       vkGetPhysicalDeviceProperties2(pd, &properties);
       uint32_t task_groups = group_draw(route) ? 2 : 1;
+      size_t payload_bytes = sizeof(uint32_t) * (route == DRAW_TASK_ARRAY ? 2 : 1);
       if (task && (!mesh.taskShader || limits.maxTaskWorkGroupCount[0] < task_groups ||
                    limits.maxTaskWorkGroupTotalCount < task_groups ||
-                   limits.maxTaskPayloadSize < sizeof(uint32_t) ||
-                   limits.maxTaskPayloadAndSharedMemorySize < sizeof(uint32_t) ||
-                   limits.maxMeshPayloadAndSharedMemorySize < sizeof(uint32_t))) {
-        printf("unavailable the device cannot dispatch the requested task groups with a uint payload\n");
+                   limits.maxTaskPayloadSize < payload_bytes ||
+                   limits.maxTaskPayloadAndSharedMemorySize < payload_bytes ||
+                   limits.maxMeshPayloadAndSharedMemorySize < payload_bytes)) {
+        printf("unavailable the device cannot dispatch the requested task groups with this payload\n");
         return VKRUN_UNAVAILABLE;
       }
       uint32_t groups = task ? 1 : 2;

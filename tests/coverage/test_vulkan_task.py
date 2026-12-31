@@ -40,7 +40,7 @@ def test_task_comparisons_require_the_exact_stage_and_profile(language, name):
         dict(stage="compute"),
         dict(stage="mesh"),
         dict(category="resource"),
-        dict(name="task-payload-array"),
+        dict(name="task-local-invocation-id"),
         dict(target="vulkan1.2"),
         dict(target=rustgpu.MESH_CORE),
     ):
@@ -254,3 +254,88 @@ def test_rust_task_emits_the_checked_record_and_profile_without_a_host(name):
         feature.target,
         name,
     )
+
+
+_ARRAY = _MODULE.replace(
+    "%record = OpTypeStruct %uint",
+    "%two = OpConstant %uint 2\n%array = OpTypeArray %uint %two\n%record = OpTypeStruct %array",
+).replace(
+    "OpAccessChain %scalar %payload %zero\nOpStore %leaf %one",
+    "OpAccessChain %scalar %payload %zero %zero\nOpStore %leaf %one\n"
+    "%other = OpAccessChain %scalar %payload %zero %one\nOpStore %other %two",
+)
+
+
+def test_array_output_is_a_single_record_with_two_unsigned_elements():
+    assert vulkan_task.entry(_ARRAY, vulkan_task.ARRAY) == "start"
+    for text in [
+        _MODULE,
+        _ARRAY.replace("OpTypeArray %uint %two", "OpTypeArray %uint %one"),
+    ]:
+        with pytest.raises(InterfaceChanged):
+            vulkan_task.entry(text, vulkan_task.ARRAY)
+    with pytest.raises(InterfaceChanged):
+        vulkan_task.entry(_ARRAY, "task")
+
+
+@pytest.mark.parametrize(
+    "original,changed",
+    [
+        ("OpStore %other %two", ""),
+        ("OpStore %leaf %one", ""),
+        ("OpStore %other %two", "OpStore %leaf %two"),
+        ("%payload %zero %one", "%payload %zero %two"),
+        ("OpStore %other %two", "%v = OpLoad %uint %leaf\nOpStore %other %v"),
+        ("OpStore %other %two", "%r = OpLoad %record %payload\nOpStore %payload %r"),
+    ],
+)
+def test_task_array_needs_proof_for_each_slot(original, changed):
+    assert original in _ARRAY
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_task.entry(_ARRAY.replace(original, changed), vulkan_task.ARRAY)
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_array_mutations_do_not_mask_bad_or_partial_native_writes():
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("requires GLSL and SPIR-V validators")
+    row = runner.run_output(construct_feature("glsl", vulkan_task.ARRAY), "glsl")
+    assert row.outcome == "supported" and row.sources
+    source, target = row.sources
+    second = "payload.values[1] = 2u;"
+    assert second in source and second in target
+    wrong0 = target.replace("payload.values[0] = 1u;", "payload.values[0] = 2u;")
+    wrong1 = target.replace(second, "payload.values[1] = 1u;")
+    missing = target.replace(second, "")
+    jobs = [
+        row,
+        *(
+            replace(row, sources=pair)
+            for pair in (
+                (source, wrong0),
+                (source, wrong1),
+                (source.replace(second, "payload.values[1] = 1u;"), wrong1),
+                (source, missing),
+                (source.replace(second, ""), target),
+            )
+        ),
+    ]
+    (good, first, other, both, unsafe, incomplete), devices = execution.run(
+        jobs, runtime.id, workers=1
+    )
+    assert devices == [runtime.id]
+    assert good.runtime == runtime.id and good.outcome == "supported"
+    for wrong in first, other:
+        assert (
+            wrong.outcome == "wrong"
+            and execution.failure(wrong.detail) == execution.DIVERGED
+        )
+    assert not both.runtime and "native probe diverged" in both.unrun
+    for unverified in unsafe, incomplete:
+        assert not unverified.runtime and "straight-line" in unverified.unrun

@@ -1272,10 +1272,10 @@ def run(items, selection, root: Path):
             )
         if variant == "task-fragment":
             return _fixture(root / "task-color.frag", task_reader.FRAGMENT)
-        if variant == "task-mesh":
+        if variant in ("task-mesh", "task-array"):
             return _fixture(
-                root / "task-reader.mesh",
-                task_reader.MESH,
+                root / f"{variant}.mesh",
+                task_reader.ARRAY_MESH if variant == "task-array" else task_reader.MESH,
                 environment=validators.SPIRV_1_4_ENVIRONMENT,
             )
         if variant == "payload-producer":
@@ -1355,7 +1355,10 @@ def run(items, selection, root: Path):
                 reader, reason = fixture(0, "geometry-reader")
             options = {}
             if helper and task:
-                options["mesh"], reason = fixture(0, "task-mesh")
+                reader_variant = (
+                    "task-array" if name == vulkan_task.ARRAY else "task-mesh"
+                )
+                options["mesh"], reason = fixture(0, reader_variant)
             if helper and name == "mesh-task-payload":
                 options["task"], reason = fixture(0, "payload-producer")
             if helper and name in _SAMPLES:

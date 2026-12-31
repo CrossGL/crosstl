@@ -7,7 +7,8 @@ from . import vulkan_vertices as vertices
 from .vulkan_vertices import IndirectOutput
 
 GROUP = "task-workgroup-id"
-PROBES = {"task": "stage", GROUP: "graphics"}
+ARRAY = "task-payload-array"
+PROBES = {"task": "stage", GROUP: "graphics", ARRAY: "graphics"}
 _STORAGE = "TaskPayloadWorkgroupEXT"
 _UINT = ("OpTypeInt", ["32", "0"])
 
@@ -23,12 +24,16 @@ def _interface(slots, name, definitions, decorations, members):
         _, target = definitions[pointer][1]
         kind, fields = definitions[target]
         if storage == _STORAGE and payload is None:
-            if (
-                kind != "OpTypeStruct"
-                or len(fields) != 1
-                or definitions[fields[0]] != _UINT
-            ):
-                raise InterfaceChanged("Expected a task payload record with one uint")
+            if kind != "OpTypeStruct" or len(fields) != 1:
+                raise InterfaceChanged("Expected one task payload member")
+            element = fields[0]
+            if name == ARRAY:
+                op, args = definitions[element]
+                if op != "OpTypeArray" or mesh._int(args[1], definitions) != 2:
+                    raise InterfaceChanged("Expected a two-element task payload array")
+                element = args[0]
+            if definitions[element] != _UINT:
+                raise InterfaceChanged("Expected unsigned 32-bit task payload data")
             payload = key
         elif (
             storage == "Input"
@@ -71,13 +76,19 @@ def _instructions(text, entry):
             yield key, op, [aliases.get(arg, arg) for arg in args]
 
 
-def _launch(text, entry, definitions, payload, group):
+def _launch(text, entry, definitions, payload, group, *, array):
     """Only accept scalar writes, input copies and DXC's one-lane payload copy."""
     pointers = {payload: (payload,)}
     if group:
         pointers[group] = (group,)
+    # Accept either a combined access chain or an intermediate pointer
+    # to the array. The latter cannot itself be the target of a write.
+    pending = {(payload, 0, i) for i in range(2)} if array else {(payload, 0)}
+    paths = pending | {(payload, 0)}
+    if group:
+        paths.update((group, i) for i in range(3))
     values = {}
-    written = launched = False
+    launched = False
     for key, op, args in _instructions(text, entry):
         if launched:
             raise IndirectOutput("Unexpected instructions after a task launch")
@@ -86,17 +97,12 @@ def _launch(text, entry, definitions, payload, group):
         if op in ("OpAccessChain", "OpInBoundsAccessChain"):
             base = pointers.get(args[1], ())
             indices = tuple(mesh._int(index, definitions) for index in args[2:])
-            if (
-                not base
-                or len(base) != 1
-                or len(indices) != 1
-                or not (0 <= indices[0] < (1 if base[0] == payload else 3))
-            ):
+            if not base or not indices or base + indices not in paths:
                 raise IndirectOutput("Indirect task payload or input index")
             pointers[key] = base + indices
         elif op == "OpLoad":
             source = pointers.get(args[1], ())
-            if not source or (source[0] == payload and not written):
+            if not source or (source[0] == payload and pending):
                 raise IndirectOutput("Uninitialized task load")
             values[key] = source
         elif op == "OpCompositeExtract" and group and values.get(args[1]) == (group,):
@@ -106,10 +112,10 @@ def _launch(text, entry, definitions, payload, group):
         elif op == "OpStore":
             dest, value = args[:2]
             path = pointers.get(dest)
-            if path == (payload, 0) and not written:
+            if path in pending:
                 if value not in values:
                     mesh._int(value, definitions)
-                written = True
+                pending.remove(path)
             elif path == (payload,) and values.get(value) == (payload,):
                 # A single invocation can reload and forward its own record.
                 continue
@@ -123,9 +129,9 @@ def _launch(text, entry, definitions, payload, group):
                 pointers[dest] = (group,)
             else:
                 raise IndirectOutput("Unexpected task payload writer")
-        elif op == "OpControlBarrier" and written:
+        elif op == "OpControlBarrier" and not pending:
             continue
-        elif op == "OpEmitMeshTasksEXT" and written:
+        elif op == "OpEmitMeshTasksEXT" and not pending:
             from tests.conformance.interface import InterfaceChanged
 
             if args[3:] != [payload]:
@@ -158,5 +164,5 @@ def entry(text, name):
                 raise IndirectOutput("Expected one task invocation")
             del decorations[key]
     payload, group = _interface(slots, name, definitions, decorations, members)
-    _launch(text, entry_id, definitions, payload, group)
+    _launch(text, entry_id, definitions, payload, group, array=name == ARRAY)
     return symbol

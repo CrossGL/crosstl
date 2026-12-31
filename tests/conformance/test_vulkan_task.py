@@ -9,7 +9,7 @@ from . import native, process, runtimes, vulkan_draw, vulkan_mesh, vulkan_task
 from .test_vulkan_draw import _module
 
 
-@pytest.mark.parametrize("route", ["task", "task-workgroup-id"])
+@pytest.mark.parametrize("route", ["task", "task-workgroup-id", "task-payload-array"])
 def test_task_needs_a_mesh_reader_and_a_producer(route):
     for change in ({"mesh": None}, {"task": ""}, {"geometry_shader": True}):
         with pytest.raises(ValueError, match="task fixture"):
@@ -95,12 +95,44 @@ def test_task_payload_controls_a_whole_row(tmp_path, route, expression, groups, 
     assert (pixels == struct.pack("<64f", *vulkan_task.expected(route))) == match
 
 
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize("first, second", [(1, 2), (0, 2), (1, 0), (2, 1)])
+def test_task_array_observes_both_elements_and_guards(tmp_path, first, second):
+    source = f"""#version 460
+#extension GL_EXT_mesh_shader : require
+layout(local_size_x = 1) in;
+struct Payload {{ uint values[2]; }};
+taskPayloadSharedEXT Payload sent;
+void main() {{
+    sent.values[0] = {first}u;
+    sent.values[1] = {second}u;
+    EmitMeshTasksEXT(1u, 1u, 1u);
+}}
+"""
+    name = "task-payload-array"
+    pixels = _render(tmp_path, name, source)
+    for i, pixel in enumerate(struct.iter_unpack("<4f", pixels)):
+        y, x = divmod(i, 4)
+        expected = (
+            (first, second, x + 0.5, y + 0.5) if y == first else (-11, -12, -13, -14)
+        )
+        assert pixel == expected
+    assert (pixels == struct.pack("<64f", *vulkan_task.expected(name))) == (
+        (first, second) == (1, 2)
+    )
+
+
 def _render(tmp_path, route, task):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     device = runtimes.provision(runtime)
     if not device.available:
         pytest.skip(device.reason)
-    mesh = _module(tmp_path, "reader.mesh", vulkan_task.MESH, environment="vulkan1.2")
+    reader = (
+        vulkan_task.ARRAY_MESH if route == "task-payload-array" else vulkan_task.MESH
+    )
+    mesh = _module(tmp_path, "reader.mesh", reader, environment="vulkan1.2")
     fragment = _module(
         tmp_path, "read.frag", vulkan_task.FRAGMENT, environment="vulkan1.2"
     )
