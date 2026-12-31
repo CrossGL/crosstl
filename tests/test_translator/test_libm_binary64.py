@@ -592,6 +592,17 @@ def _words(value):
     return (raw >> 32, raw & 0xFFFFFFFF)
 
 
+def test_every_block_of_two_over_pi_round_trips():
+    from crosstl.translator.semantics.libm_binary64 import trig
+
+    words = np.asarray((0, 0, *trig.TWO_OVER_PI), dtype=np.uint32)
+    blocks = np.arange(len(words) // 4, dtype=np.int32)
+    lanes = libm64_accuracy.evaluator().call(
+        trig._TWO_OVER_PI_CHUNK, [blocks], np.ones(blocks.shape, bool)
+    )
+    np.testing.assert_array_equal(np.column_stack(lanes).reshape(-1), words)
+
+
 def test_trigonometric_reduction_uses_integer_chunk_indices(tmp_path):
     code = crossgl(tmp_path, "data[i] = sin(x) + cos(x);", "vulkan")
     assert "OpUDiv" in code and "OpFDiv" not in code

@@ -126,12 +126,17 @@ _PIO2_TERMS = len(PIO2_CHUNKS)
 
 
 def _chunk_lookup():
-    """``uint two_over_pi(int index)``: TWO_OVER_PI[index], 0 below 0, by binary search."""
+    """Return four consecutive 24-bit chunks per lookup, including two leading zeros."""
+    # The first product at jv uses the two preceding chunks. Pad on the
+    # left so it starts at index jv even when the exponent gives jv = 0.
+    chunks = (0, 0, *TWO_OVER_PI)
 
     def search(low, high, indent):
         pad = " " * indent
         if high - low == 1:
-            return [f"{pad}return 0x{TWO_OVER_PI[low]:06X}u;"]
+            offset = 4 * low
+            words = ", ".join(f"0x{word:06X}u" for word in chunks[offset : offset + 4])
+            return [f"{pad}return uvec4({words});"]
         middle = (low + high) // 2
         return (
             [f"{pad}if (index < {middle}) {{"]
@@ -141,11 +146,8 @@ def _chunk_lookup():
         )
 
     lines = [
-        f"uint {_TWO_OVER_PI_CHUNK}(int index) {{",
-        "    if (index < 0) {",
-        "        return 0u;",
-        "    }",
-        *search(0, len(TWO_OVER_PI), 4),
+        f"uvec4 {_TWO_OVER_PI_CHUNK}(int index) {{",
+        *search(0, len(chunks) // 4, 4),
         "}",
     ]
     return "\n".join(lines)
@@ -251,6 +253,27 @@ def _power_of_two(exponent):
     return f"{BITS}(uint({exponent} + 1023) << 20u, 0u)"
 
 
+def _chunk_loads(scalar_type):
+    """Load the same digits of 2/pi for binary64 and integer products."""
+    # Read eleven consecutive chunks. A window starting at the last word
+    # of a block can span four blocks. Choose its alignment using only
+    # scalar selectors so no target needs a dynamically indexed table.
+    lines = [
+        "    int chunkBlock = int(uint(jv) >> 2u);",
+        "    bool firstPair = (uint(jv) & 2u) == 0u;",
+        "    bool evenChunk = (uint(jv) & 1u) == 0u;",
+    ]
+    for i in range(4):
+        lines.append(f"    uvec4 words{i} = {_TWO_OVER_PI_CHUNK}(chunkBlock + {i});")
+    words = [f"words{i}.{lane}" for i in range(4) for lane in "xyzw"]
+    for m in range(_COLUMNS + 3):
+        a, b, c, d = words[m : m + 4]
+        lines.append(
+            f"    {scalar_type} g{m} = {scalar_type}(firstPair ? (evenChunk ? {a} : {b}) : (evenChunk ? {c} : {d}));"
+        )
+    return lines
+
+
 def _large_reduction():
     """k_rem_pio2.c for ``prec = 2`` and three 24-bit chunks of ``x``, unrolled over fixed column counts."""
     columns, chunks = _COLUMNS, _CHUNKS
@@ -273,13 +296,7 @@ def _large_reduction():
         "    int jv = e0 > 3 ? int(uint(e0 - 3) / 24u) : 0;",
         "    int q0 = e0 - int(24u * uint(jv + 1));",
     ]
-    # g{m} = two_over_pi[jv + m - 2] for m = 0 .. columns + 2.
-    for m in range(columns + 3):
-        offset = m - 2
-        index = (
-            "jv" if offset == 0 else f"jv {'+' if offset > 0 else '-'} {abs(offset)}"
-        )
-        lines.append(f"    double g{m} = double({_TWO_OVER_PI_CHUNK}({index}));")
+    lines.extend(_chunk_loads("double"))
     # column{i} = x0 two_over_pi[jv + i] + x1 two_over_pi[jv + i - 1] + x2 two_over_pi[jv + i - 2], exact.
     for i in range(columns + 1):
         lines.append(

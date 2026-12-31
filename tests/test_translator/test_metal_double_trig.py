@@ -63,14 +63,17 @@ def test_both_operations_share_one_range_reduction(sine_and_cosine_shader):
     code = sine_and_cosine_shader
     assert has_no_double(code)
     assert code.count("Copyright (C) 1993 by Sun Microsystems") == 1
-    assert code.count("uint cgl_rule_libm64_two_over_pi(") == 1
+    assert code.count("uint4 cgl_rule_libm64_two_over_pi(") == 1
     assert code.count("ulong3 cgl_rule_libm64_rem_pio2_large(") == 1
     assert code.count("ulong3 cgl_rule_libm64_rem_pio2(") == 1
     for op in ("sin", "cos"):
         assert code.count(f"uint64_t cgl_rule_libm64_k{op}(") == 1
         assert f"return cgl_rule_libm64_{op}(x);" in code
     large = code.split("ulong3 cgl_rule_libm64_rem_pio2_large(")[1].split("\n}")[0]
-    assert "uint64_t(cgl_rule_libm64_two_over_pi(" in large
+    assert large.count("cgl_rule_libm64_two_over_pi(") == 4
+    for i in range(4):
+        assert f"uint4 words{i} = cgl_rule_libm64_two_over_pi(" in large
+    assert large.count("= uint64_t(firstPair ?") == 11
     assert "uint64_t cgl_rule_libm64_scaled_column(" in code
     assert "cgl_rule_libm64_scaled_column(" in large
     assert "cgl_double_mul(" not in large
@@ -184,14 +187,22 @@ def _example():
     return _buffers(positive)
 
 
-def _chunk_boundaries():
+def _chunk_boundaries(powers):
     # Move the binary point across a digit boundary and start the
     # next chunk. Repeat near the high end of the exponent range.
     positive = []
-    for power in (47, 48, 49, 50, 1007, 1008, 1009, 1010):
+    for power in powers:
         center = _bits(math.ldexp(math.pi / 2, power))
         positive.extend((_bits(2.0**power), center - 1, center, center + 1))
     return _buffers(positive)
+
+
+def _cases():
+    yield _example()
+    yield _chunk_boundaries((47, 48, 49, 50, 1007, 1008, 1009, 1010))
+    # The first 24-bit digit can occupy any lane of a four-word load.
+    # Cross from lane 1 to 2, 2 to 3 and 3 to the next block.
+    yield _chunk_boundaries((73, 74, 97, 98, 121, 122, 985, 986))
 
 
 def _buffers(positive):
@@ -227,7 +238,7 @@ def _check(buffers, actual):
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 def test_sine_and_cosine_on_metal(tmp_path, suffix, source):
     sine_and_cosine_shader = _translate(tmp_path, suffix, source)
-    for buffers in (_example(), _chunk_boundaries()):
+    for buffers in _cases():
         after = _run_metal(sine_and_cosine_shader, buffers, threads=64)
         _check(buffers, [after["a"], after["out"]])
 
@@ -253,5 +264,5 @@ def test_sine_and_cosine_on_vulkan(tmp_path, suffix, language, source):
     env = _vulkan_runtime()
     if env is None:
         pytest.skip("no host Vulkan runtime with vkrun")
-    for buffers in (_example(), _chunk_boundaries()):
+    for buffers in _cases():
         _check(buffers, _run(tmp_path, env, assembly, buffers.values()))
