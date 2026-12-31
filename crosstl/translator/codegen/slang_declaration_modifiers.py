@@ -32,6 +32,7 @@ __all__ = [
     "MATRIX_ORIENTATIONS",
     "SLANG_DECLARATION_METADATA_ATTRIBUTES",
     "is_slang_declaration_metadata_attribute",
+    "one_interpolation_modifier",
     "slang_matrix_orientation",
     "slang_member_modifier_prefix",
     "slang_packoffset_suffix",
@@ -85,6 +86,36 @@ def is_slang_declaration_metadata_attribute(attr) -> bool:
 def slang_precise_prefix(node) -> str:
     """``precise `` for a declaration whose arithmetic must not be contracted or reordered."""
     return "precise " if "precise" in _modifier_names(node) else ""
+
+
+_SAMPLING = frozenset({"centroid", "sample"})
+_INTERPOLATION = _SAMPLING | {"linear", "nointerpolation", "noperspective"}
+
+
+def one_interpolation_modifier(codegen, qualifiers, node):
+    """``qualifiers`` with a single interpolation modifier, all that slangc takes (error E31202 for more).
+
+    HLSL's ``linear centroid`` is Slang's ``centroid``, and ``linear noperspective`` is ``noperspective``, because
+    ``linear`` is the default. A flat value is the same at every sample. Nothing in Slang says
+    ``noperspective centroid``.
+    """
+    words = [word for qualifier in qualifiers for word in qualifier.split()]
+    modes = set(words) & _INTERPOLATION
+    if len(modes) < 2:
+        return words
+    sampling = modes & _SAMPLING
+    if "nointerpolation" in modes:
+        kept = "nointerpolation"
+    elif "noperspective" not in modes:
+        kept = max(sampling)
+    else:
+        kept = "noperspective"
+        if sampling:
+            codegen.refuse_lowering(
+                f"Slang has no interpolation that is both noperspective and {max(sampling)}, which "
+                f"'{getattr(node, 'name', '')}' needs"
+            )
+    return [word for word in words if word not in _INTERPOLATION or word == kept]
 
 
 def slang_matrix_orientation(node):

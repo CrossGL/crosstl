@@ -753,9 +753,11 @@ def test_monogame_style_vertex_semantics_generate_valid_glsl_helpers():
 
     generated = GLSLCodeGen().generate(parse_crossgl(generate_crossgl(hlsl)))
 
-    assert "struct VSOutput" in generated
+    # SpriteVertexShader is the vertex entry: GLSL main reads its attributes and writes the position and varyings.
+    assert "layout(location = 0) in vec4 position;" in generated
+    assert "layout(location = 5) in vec2 texCoord;" in generated
     assert (
-        "VSOutput SpriteVertexShader(vec4 position, vec4 color, vec2 texCoord)"
+        "void main() {\n    gl_Position = position;\n    Color = color;\n    TextureCoordinate = texCoord;"
         in generated
     )
     assert "vec4 position layout(location = 0)" not in generated

@@ -49,6 +49,7 @@ from .entry_stage_hints import (
     demote_name_hinted_helpers,
     discards_pixels,
     entry_name_stage_hint,
+    mark_unnamed_entries,
 )
 from .function_templates import (
     begin_template_declaration,
@@ -61,6 +62,7 @@ from .function_templates import (
 from .matrix_pack_pragma import apply_matrix_orientation, pack_matrix_orientation
 from .namespaces import qualify_namespace_declarations, using_directive_path
 from .number_type_names import canonical_number_types
+from .ray_interface_semantics import drop_ray_interface_semantics
 from .template_syntax import (
     declared_template_names,
     template_argument_list_end,
@@ -563,7 +565,9 @@ class HLSLParser:
 
         demote_name_hinted_helpers(self, functions, structs)
         self.apply_struct_parameter_stage_qualifiers(functions, structs)
+        mark_unnamed_entries(self, functions, structs)
         self.apply_effect_stage_entries(functions)
+        drop_ray_interface_semantics(self, functions, structs)
 
         shader = ShaderNode(
             includes=[],
