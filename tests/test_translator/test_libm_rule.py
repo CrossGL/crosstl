@@ -120,6 +120,86 @@ def test_opencl_vector_sine_uses_the_lane_helper(tmp_path):
     assert metal.count("cgl_rule_libm_trig(float") == 1
 
 
+@pytest.mark.parametrize(
+    "operand, sibling, helper",
+    [
+        ("float", "int", SIN),
+        ("float", "double", SIN),
+        ("float3", "uint", SIN + "3"),
+        ("float4", "float2", SIN + "4"),
+    ],
+)
+def test_a_sibling_parameter_does_not_select_the_sine_helper(
+    tmp_path, operand, sibling, helper
+):
+    waves = f"""
+__kernel void waves(__global {operand} *result, {operand} n) {{ result[0] = sin(n); }}
+"""
+    other = f"""
+__kernel void other(__global {sibling} *counts, {sibling} n) {{ counts[0] = n; }}
+"""
+    expected = f"result[0] = {helper}(waves_Args.n);"
+    for source in (waves + other, other + waves):
+        assert expected in translate(tmp_path, source, ".cl", "metal")
+    selected = translate(tmp_path, waves + other, ".cl", "metal", entry_point="waves")
+    assert expected in selected
+    hlsl = translate(tmp_path, waves + other, ".cl", "directx")
+    # HLSL uses a padded buffer element for OpenCL's 16-byte float3 stride.
+    output = "result[0].value" if operand == "float3" else "result[0]"
+    assert f"{output} = {helper}(n);" in hlsl
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_sinf_uses_the_float_argument_before_a_kernel_with_an_int(tmp_path, suffix):
+    source = """extern "C" __global__ void waves(float *result, float n) { result[0] = sinf(n); }
+extern "C" __global__ void other(int *counts, int n) { counts[0] = n; }
+"""
+    for backend in ("directx", "metal"):
+        translated = translate(tmp_path, source, suffix, backend)
+        assert f"result[0] = {SIN}(" in translated
+
+
+def test_cosine_follows_buffer_elements_of_its_own_entry(tmp_path):
+    source = """
+__kernel void waves(__global float *result, __global const float *n) {
+    result[0] = cos(n[0]);
+}
+__kernel void other(__global int *counts, __global const int *n) { counts[0] = n[0]; }
+"""
+    metal = translate(tmp_path, source, ".cl", "metal")
+    assert f"result[0] = {COS}(n[0]);" in metal
+
+
+def test_cosine_follows_a_local_and_a_helper_parameter_before_another_entry(tmp_path):
+    source = """
+float wave(float n) { return cos(n); }
+__kernel void local_wave(__global float *values, float v) {
+    float n = v;
+    values[0] = cos(n) + wave(n);
+}
+__kernel void other(__global int *counts, int n) { counts[0] = n; }
+"""
+    metal = translate(tmp_path, source, ".cl", "metal")
+    assert f"return {COS}(n);" in metal
+    assert f"values[0] = {COS}(n) + wave(n);" in metal
+
+
+def test_a_genuinely_integer_libm_operand_is_still_refused(tmp_path):
+    source = """shader W {
+    compute {
+        layout(std430, binding = 0) buffer Data { int values[]; };
+        [numthreads(1, 1, 1)]
+        void main() {
+            int n = values[0];
+            values[1] = int(__cgl_libm_sin(n));
+        }
+    }
+}
+"""
+    with pytest.raises(RuleInexpressibleError, match="32-bit signed integer operand"):
+        translate(tmp_path, source, ".cgl", "metal")
+
+
 def test_a_binary64_operand_calls_the_binary64_helper(tmp_path):
     source = """__global__ void k(const double *a, double *o) {
     unsigned int i = threadIdx.x;
@@ -189,6 +269,21 @@ def test_the_metal_helpers_compile(tmp_path):
 @pytest.mark.skipif(shutil.which("spirv-val") is None, reason="needs SPIRV-Tools")
 def test_the_spirv_helpers_validate(tmp_path):
     spvasm = cuda(tmp_path, "sinf(a[i]) + cosf(a[i])", backend="vulkan")
+    _validate_spirv(tmp_path, spvasm)
+
+
+@pytest.mark.skipif(shutil.which("spirv-val") is None, reason="needs SPIRV-Tools")
+def test_a_sibling_parameter_cannot_shorten_a_spirv_sine_call(tmp_path):
+    source = """
+__kernel void waves(__global float4 *result, float4 n) { result[0] = sin(n); }
+__kernel void other(__global float2 *counts, float2 n) { counts[0] = n; }
+"""
+    spvasm = translate(tmp_path, source, ".cl", "vulkan")
+    assert spvasm.count("OpEntryPoint GLCompute") == 2
+    _validate_spirv(tmp_path, spvasm)
+
+
+def _validate_spirv(tmp_path, spvasm):
     source = tmp_path / "k.spvasm"
     source.write_text(spvasm, encoding="utf-8")
     binary = tmp_path / "k.spv"
