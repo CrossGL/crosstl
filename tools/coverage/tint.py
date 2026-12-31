@@ -93,7 +93,9 @@ def translation(
     source: str, words: list[int], count: int, *, single_group: bool = False
 ) -> tuple[list[int] | None, str]:
     """Read all the WGSL translation's output words, then the input buffer after dispatch."""
-    request = (None, source, words, {}, count)
+    from .validators import host_workgroup_constants
+
+    request = (None, source, words, host_workgroup_constants(source), count)
     if single_group:
         request += (None, True)
     return _readback(request, count + len(words))

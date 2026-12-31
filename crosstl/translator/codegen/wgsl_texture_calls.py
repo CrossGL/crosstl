@@ -25,6 +25,7 @@ from .wgsl_texture_grad_1d import (
     refuse_wgsl_1d_texture_offset,
     wgsl_texture_1d_grad_call,
 )
+from .wgsl_wide_texels import is_wide_image, wide_texel_words
 
 _COLOUR_LOOKUP = re.compile(
     r"texture(?:Lod|Grad|Proj)*(?:Offset)?|texelFetch(?:Offset)?|textureGather(?:Offsets?)?"
@@ -890,10 +891,11 @@ class WGSLTextureCallMixin:
         image, coords = node.arguments
         self.require_readable_storage_texture_resource(image, function_name)
         call_args = self.storage_texture_coordinate_args(image, coords)
-        return (
+        load = (
             f"textureLoad({self.generate_expression(image)}, "
             f"{', '.join(call_args)})"
         )
+        return wide_texel_words(self, load) if is_wide_image(self, image) else load
 
     def generate_image_store_call(self, node, function_name):
         if len(node.arguments) != 3:

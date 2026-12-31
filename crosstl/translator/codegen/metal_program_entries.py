@@ -475,8 +475,12 @@ class MetalProgramEntryMixin:
         ast = rename_metal_namespace_names(ast, in_place=ast is not original)
         ast = rename_metal_keyword_parameters(ast)
         ast = lower_metal_post_tessellation(ast, self)
+        # Assigning argument tables either returns its input or a private deep copy.
+        original = ast
         ast = assign_metal_argument_tables(ast, self)
-        ast = rename_metal_shadowing_declarations(ast, self)
+        ast = rename_metal_shadowing_declarations(
+            ast, self, in_place=ast is not original
+        )
         refuse_unbound_metal_vertex_inputs(ast, self)
         ast = split_metal_stage_input_builtins(ast, self)
         ast = widen_metal_color_outputs(ast)

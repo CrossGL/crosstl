@@ -16,6 +16,7 @@ otherwise. Loads widen to four components and stores keep the declared ones.
 
 import re
 
+from ..wide_image_types import WIDE_IMAGE_SCALARS
 from .hlsl_image_formats import strip_texel_modifier
 from .image_access_contracts import (
     explicit_image_format,
@@ -23,6 +24,9 @@ from .image_access_contracts import (
     image_format_component_kind,
 )
 
+WIDE_TEXEL_BUFFERS = {
+    f"{kind}imageBuffer": scalar for kind, scalar in WIDE_IMAGE_SCALARS.items()
+}
 SAMPLED_TEXEL_BUFFER_TYPES = {
     "samplerBuffer": "float",
     "isamplerBuffer": "int",
@@ -32,6 +36,7 @@ STORAGE_TEXEL_BUFFER_TYPES = {
     "imageBuffer": "float",
     "iimageBuffer": "int",
     "uimageBuffer": "uint",
+    **WIDE_TEXEL_BUFFERS,
 }
 TEXEL_BUFFER_TYPES = {**SAMPLED_TEXEL_BUFFER_TYPES, **STORAGE_TEXEL_BUFFER_TYPES}
 
@@ -43,6 +48,7 @@ HLSL_TEXEL_BUFFER_TYPES = {
     "imageBuffer": "RWBuffer<float4>",
     "iimageBuffer": "RWBuffer<int4>",
     "uimageBuffer": "RWBuffer<uint4>",
+    **{name: f"RWBuffer<{scalar}>" for name, scalar in WIDE_TEXEL_BUFFERS.items()},
 }
 
 IMAGE_ATOMIC_INTRINSICS = {
@@ -61,13 +67,20 @@ TEXEL_BUFFER_OPERATIONS = frozenset(
     | set(IMAGE_ATOMIC_INTRINSICS)
 )
 
-ZERO = {"float": "0.0", "int": "0", "uint": "0u"}
-ONE = {"float": "1.0", "int": "1", "uint": "1u"}
+ZERO = {"float": "0.0", "int": "0", "uint": "0u", "int64_t": "0", "uint64_t": "0u"}
+ONE = {"float": "1.0", "int": "1", "uint": "1u", "int64_t": "1", "uint64_t": "1u"}
 
 
 _HLSL_TEXEL_BUFFER = re.compile(
-    r"(Buffer|RWBuffer|RasterizerOrderedBuffer)<\s*(?:[su]norm\s+)?(float|int|uint)[1-4]?\s*>"
+    r"(Buffer|RWBuffer|RasterizerOrderedBuffer)<\s*(?:[su]norm\s+)?(float|int64_t|uint64_t|int|uint)[1-4]?\s*>"
 )
+_TEXEL_PREFIXES = {
+    "float": "",
+    "int": "i",
+    "uint": "u",
+    "int64_t": "i64",
+    "uint64_t": "u64",
+}
 
 
 def texel_buffer_base_type(type_name):
@@ -84,7 +97,7 @@ def texel_buffer_base_type(type_name):
     match = _HLSL_TEXEL_BUFFER.fullmatch(text)
     if match is None:
         return None
-    prefix = {"float": "", "int": "i", "uint": "u"}[match.group(2)]
+    prefix = _TEXEL_PREFIXES[match.group(2)]
     base = "samplerBuffer" if match.group(1) == "Buffer" else "imageBuffer"
     return prefix + base
 
@@ -139,6 +152,8 @@ class HLSLTexelBuffers:
         return hlsl_type
 
     def storage_declaration_type(self, var_name, crossgl_type, family, node):
+        if crossgl_type in WIDE_TEXEL_BUFFERS:
+            return HLSL_TEXEL_BUFFER_TYPES[crossgl_type]
         image_format = explicit_image_format(
             node, self.codegen.attribute_value_to_string
         )
@@ -239,8 +254,8 @@ class HLSLTexelBuffers:
     def generate_atomic(self, func_name, args, crossgl_type, hlsl_type):
         scalar, count = hlsl_texel_buffer_element(hlsl_type)
         value_count = 2 if func_name == "imageAtomicCompSwap" else 1
-        exchanges = func_name == "imageAtomicExchange" and scalar == "float"
-        if count != 1 or not (exchanges or scalar in {"int", "uint"}):
+        exchanges = func_name == "imageAtomicExchange"
+        if count != 1 or (scalar == "float" and not exchanges):
             return self.refuse(
                 f"'{func_name}' on {crossgl_type} needs a single-channel 32-bit "
                 f"integer texel buffer, which {hlsl_type} is not"

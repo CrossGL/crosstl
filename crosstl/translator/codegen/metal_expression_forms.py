@@ -40,7 +40,7 @@ from .metal_comparison_signs import (
 from .metal_feature_errors import (
     UnsupportedMetalFeatureError,
 )
-from .metal_texture_operands import selected_level_text
+from .metal_texture_operands import selected_query_text
 from .metal_texture_subscripts import metal_texture_subscript_refusal
 from .relational_builtins import (
     metal_logical_not_operand,
@@ -489,9 +489,9 @@ class MetalExpressionFormMixin:
             obj = self.generate_expression_with_expected(expr.object, None)
         finally:
             self.suppress_image_load_component_suffix = previous_suppression
-        level = selected_level_text(expr.object, obj, expr.member)
-        if level is not None:
-            return level
+        query = selected_query_text(expr.object, obj, expr.member)
+        if query is not None:
+            return query
         if isinstance(
             expr.object, (BinaryOpNode, TernaryOpNode, UnaryOpNode)
         ) and not self.metal_expression_is_parenthesized(obj):

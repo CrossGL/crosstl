@@ -109,7 +109,11 @@ def _walk(node, seen):
             continue
         if isinstance(value, A.ASTNode):
             yield from _walk(value, seen)
-        elif isinstance(value, (list, tuple)):
+            continue
+        if isinstance(node, A.ConstructorNode) and isinstance(value, dict):
+            # ``Pair { a: step(v) }`` calls the program's function ``step`` too.
+            value = list(value.values())
+        if isinstance(value, (list, tuple)):
             for item in value:
                 if isinstance(item, A.ASTNode):
                     yield from _walk(item, seen)

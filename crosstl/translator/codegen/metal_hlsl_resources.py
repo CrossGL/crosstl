@@ -44,6 +44,7 @@ from .hlsl_buffer_layout import (
 )
 from .metal_compare_exchange import compare_exchange_loop
 from .metal_hlsl_buffer_layout import LAYOUT_LABELS, MetalHlslBufferLayouts
+from .metal_nodes import iter_metal_nodes
 from .metal_packed_pointer_locals import plan_packed_pointer_locals
 from .metal_unbounded_arrays import BLOCK_ELEMENT, BUFFER_ELEMENT, BUFFER_MEMBER
 from .push_constant_blocks import is_push_constant, push_constant_block_layout
@@ -1020,26 +1021,7 @@ class MetalHlslResourceMixin:
         return loaded
 
     def iter_unique_ast_nodes(self, root):
-        """Yield every AST node reachable from ``root`` once, iteratively."""
-        seen = set()
-        stack = [root]
-        while stack:
-            node = stack.pop()
-            if node is None or isinstance(node, (str, int, float, bool)):
-                continue
-            if isinstance(node, (list, tuple, set)):
-                stack.extend(node)
-                continue
-            if isinstance(node, dict):
-                stack.extend(node.values())
-                continue
-            if not hasattr(node, "__dict__") or id(node) in seen:
-                continue
-            seen.add(id(node))
-            yield node
-            for key, value in vars(node).items():
-                if key not in {"parent", "annotations"}:
-                    stack.append(value)
+        return iter_metal_nodes(root)
 
     def metal_image_store_fence_statement(self, stmt, indent_str):
         """Fence after an image store whose image the program also reads.

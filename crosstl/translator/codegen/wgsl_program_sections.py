@@ -83,6 +83,7 @@ from .wgsl_uniform_registers import (
     wgsl_uniform_register_helpers,
 )
 from .wgsl_whole_stage_members import wgsl_stage_structure_helpers
+from .wgsl_wide_texels import wide_texel_helpers
 
 
 class WGSLProgramSectionMixin:
@@ -150,6 +151,7 @@ class WGSLProgramSectionMixin:
         self._stage_structure_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
+        self._wide_texel_helpers = set()
         self._uniform_registers = None
         self._half_conversion_helpers = {}
         self._constant_values = {}
@@ -551,6 +553,8 @@ class WGSLProgramSectionMixin:
         nan_aware_min_max_helpers = wgsl_nan_aware_min_max_helpers(self)
         if nan_aware_min_max_helpers:
             emitted_sections.append(nan_aware_min_max_helpers)
+        if self._wide_texel_helpers:
+            emitted_sections.append(wide_texel_helpers(self))
         uniform_register_helpers = wgsl_uniform_register_helpers(self)
         if uniform_register_helpers:
             emitted_sections.append(uniform_register_helpers)

@@ -338,11 +338,17 @@ def test_spirv_input_keeps_image_formats(tmp_path, spirv_format, crossgl_format)
     assert f"image2D img @set(0) @binding(0) @{crossgl_format};" in code
 
 
-def test_spirv_input_refuses_image_format_crossgl_lacks(tmp_path):
-    module = SPIRV_PACKED_MODULE.replace(
-        "%float 2D 0 0 0 2 FORMAT", "%float 2D 0 0 0 2 R64ui"
-    )
-    with pytest.raises(SpirvImageFormatUnsupportedError, match="R64ui"):
+@pytest.mark.parametrize(
+    ("spirv_format", "error"),
+    [
+        ("Rgb9E5", SpirvImageFormatUnsupportedError),
+        # An image of 32-bit floats cannot hold texels of 64 bits.
+        ("R64ui", UnsupportedImageFormatError),
+    ],
+)
+def test_spirv_input_refuses_image_format_crossgl_lacks(tmp_path, spirv_format, error):
+    module = SPIRV_PACKED_MODULE.replace("FORMAT", spirv_format)
+    with pytest.raises(error, match=re.compile(spirv_format, re.IGNORECASE)):
         translate(tmp_path, module, "cgl", suffix=".spvasm")
 
 

@@ -6126,8 +6126,8 @@ def test_codegen_texture_query_methods_lower_to_crossgl_queries():
 
     assert "ivec2 size = textureSize(tex, uint(lod));" in crossgl
     assert "ivec3 layerSize = textureSize(layers, 1);" in crossgl
-    assert "int levels = textureQueryLevels(tex);" in crossgl
-    assert "int samples = textureSamples(msTex);" in crossgl
+    assert "int levels = uint(textureQueryLevels(tex));" in crossgl
+    assert "int samples = uint(textureSamples(msTex));" in crossgl
     assert ".get_width" not in crossgl
     assert ".get_height" not in crossgl
     assert ".get_array_size" not in crossgl

@@ -210,6 +210,17 @@ class _PartitionedWaveLowering(ScopedWalker):
         if value is None:
             self.refuse(node, "the operand type cannot be inferred", "operand-type")
         operator, scope = _OPERATIONS[node.operation]
+        arguments, narrow = list(node.arguments), None
+        if (
+            value.kind in "iu"
+            and value.bits < 32
+            and not (scope == "exclusive" and operator in ("min", "max"))
+        ):
+            # The low bits of the 32-bit result are the result of the small type. Only the identity of a minimum or
+            # maximum over no lane at all differs.
+            narrow = type_spelling(value)
+            value = HubType(value.kind, 32, value.lanes)
+            arguments[0] = call(type_spelling(value), arguments[:1])
         spelling = folded_type_spelling(value)
         if (
             spelling is None
@@ -222,7 +233,9 @@ class _PartitionedWaveLowering(ScopedWalker):
                 "operand-type",
             )
         name = self.helper(node.operation, operator, scope, value, spelling)
-        replacement = call(name, list(node.arguments))
+        replacement = call(name, arguments)
+        if narrow is not None:
+            replacement = call(narrow, [replacement])
         replacement.source_location = getattr(node, "source_location", None)
         self.replacements[id(node)] = replacement
         self.originals.append(node)

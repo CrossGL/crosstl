@@ -8,6 +8,7 @@ the runtime chooses, and map sampled HLSL texture types.
 """
 
 from crosstl.translator.refusals import DirectXSourceRefusal
+from crosstl.translator.wide_image_types import WIDE_IMAGE_FORMATS, wide_element_kind
 
 from ..common_ast import (
     ArrayAccessNode,
@@ -27,6 +28,15 @@ from ..storage_image_texels import (
     texel_attribute_arguments,
 )
 from .subpass_inputs import SUBPASS_INPUT_TYPES
+
+# Vector type of a texel -> its scalar, and the texel fill's zero and one.
+_TEXEL_FILL = {
+    "vec4": ("float", "0.0", "1.0"),
+    "ivec4": ("int", "0", "1"),
+    "uvec4": ("uint", "0u", "1u"),
+    "i64vec4": ("int64_t", "0", "1"),
+    "u64vec4": ("uint64_t", "0u", "1u"),
+}
 
 
 class HLSLTexelAccessMixin:
@@ -97,6 +107,9 @@ class HLSLTexelAccessMixin:
             self.first_template_argument(resource_type)
         )
         family = self.numeric_type_family(element)
+        wide = wide_element_kind(element)
+        if wide is not None:
+            return f"{wide}vec4"
         if family == "uint":
             return "uvec4"
         if family == "int":
@@ -109,8 +122,7 @@ class HLSLTexelAccessMixin:
         if count is None or count == 4:
             return rendered_value
         vector_type = self.texel_vector_type(resource_type)
-        zero = {"vec4": "0.0", "ivec4": "0", "uvec4": "0u"}[vector_type]
-        scalar = {"vec4": "float", "ivec4": "int", "uvec4": "uint"}[vector_type]
+        scalar, zero, one = _TEXEL_FILL[vector_type]
         value_type = self.expression_value_raw_type(value)
         value_width = self.storage_image_component_count(value_type)
         if value_width is not None and value_width > count:
@@ -123,7 +135,6 @@ class HLSLTexelAccessMixin:
         ):
             # HLSL promotes a scalar to every component of the element.
             rendered_value = f"{vector_type[:-1]}{count}({rendered_value})"
-        one = {"vec4": "1.0", "ivec4": "1", "uvec4": "1u"}[vector_type]
         # The components the element lacks take the texel fill (0, 0, 1).
         padding = ", ".join([zero, zero, one][count - 1 :])
         return f"{vector_type}({rendered_value}, {padding})"
@@ -165,6 +176,15 @@ class HLSLTexelAccessMixin:
                 self.expression_is_side_effect_free(arg) for arg in expr.args
             )
         return False
+
+    def steps_a_texel(self, node):
+        """Whether ``node`` increments or decrements a texel of a storage image or one of its components."""
+        if not isinstance(node, UnaryOpNode) or str(node.op) not in ("++", "--"):
+            return False
+        place = node.operand
+        if isinstance(place, MemberAccessNode):
+            place = place.object
+        return self.is_storage_image_texel_access(place)
 
     def generate_storage_image_component_update(self, node, indent, is_main=False):
         """Lower ``image[coord].yz = value`` to a texel read-modify-write.
@@ -323,6 +343,10 @@ class HLSLTexelAccessMixin:
                 self.canonical_composite_type(element) if element else None,
                 declared,
             )
+        wide = wide_element_kind(self.canonical_composite_type(element or ""))
+        if wide is not None:
+            # One 64-bit integer has one format only.
+            declared = WIDE_IMAGE_FORMATS[wide]
         if declared:
             return f"{prefix}@ format({declared})\n"
         lines = f"{prefix}@ format(unknown)\n"

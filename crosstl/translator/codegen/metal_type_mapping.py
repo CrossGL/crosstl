@@ -1,6 +1,7 @@
 """Type mapping in the Metal generator: types, cooperative matrix contracts, geometry streams, tessellation patches, storage pointer reinterprets, and operator and semantic mapping."""
 
 import re
+from types import MappingProxyType
 
 from ..ast import (
     ArrayAccessNode,
@@ -46,6 +47,12 @@ from .written_type_names import (
 
 class MetalTypeMappingMixin:
     """Type mapping members of ``MetalCodeGen``."""
+
+    # A generator may map a name before its first program. The program
+    # replaces these read-only defaults with its own declarations.
+    enum_type_names = frozenset()
+    enum_struct_type_names = frozenset()
+    generic_enum_struct_definitions = MappingProxyType({})
 
     def map_type(self, vtype, *, memoized=True):
         """Map types to Metal equivalents, handling both strings and TypeNode objects.
@@ -147,10 +154,10 @@ class MetalTypeMappingMixin:
         if option_payload is not None:
             return self.map_type(option_payload)
 
-        if vtype_str in getattr(self, "enum_type_names", set()):
+        if vtype_str in self.enum_type_names:
             return "int"
 
-        if vtype_str in getattr(self, "enum_struct_type_names", set()):
+        if vtype_str in self.enum_struct_type_names:
             return vtype_str
 
         fixed_width_vector = re.fullmatch(

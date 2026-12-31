@@ -4,6 +4,7 @@ from ..ast import (
     StructNode,
 )
 from ..semantics.rewrite import pure_user_function_names
+from ..semantics.unsigned_promotion import promote_in_generic_copies
 from .array_utils import (
     collect_literal_int_constants,
     collect_struct_member_types,
@@ -665,6 +666,9 @@ class MetalProgramStateMixin:
                 **metal_generic_buffer_resource_types(self, global_vars),
             },
             ast=ast,
+        )
+        promote_in_generic_copies(
+            ast, generic_function_specializations.values(), "metal"
         )
         self.function_return_types.update(
             {

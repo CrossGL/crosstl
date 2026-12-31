@@ -6,7 +6,6 @@ from ...backend.common_ast import AssignmentNode as BackendAssignmentNode
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
-    ArrayNode,
     AssignmentNode,
     BinaryOpNode,
     BreakNode,
@@ -46,10 +45,10 @@ from .match_utils import (
     is_switch_lowerable_match,
 )
 from .matrix_compound_assignment import matrix_product_assignment
-from .mentioned_words import mentioned_words
 from .metal_array_copies import generate_metal_array_copy
 from .metal_debug_printf import metal_debug_printf_statement
 from .metal_narrow_vectors import metal_wrapped_by
+from .metal_identifier_uses import identifier_uses, unused_locals
 from .metal_safe_math import precise_namespace_eligible
 
 
@@ -1114,69 +1113,19 @@ class MetalStatementMixin:
 
         code = ""
         previous_unused_declarations = self.current_unused_local_declaration_names
-        mentions = {}
+        unused = unused_locals(statements)
         try:
             for index, stmt in enumerate(statements):
                 self.current_unused_local_declaration_names = (
-                    self.unused_local_declaration_names_for_statement(
-                        stmt,
-                        statements[index + 1 :],
-                        mentions,
-                    )
+                    {unused[index]} if index in unused else set()
                 )
                 code += self.generate_statement(stmt, indent)
         finally:
             self.current_unused_local_declaration_names = previous_unused_declarations
         return code
 
-    def unused_local_declaration_names_for_statement(
-        self, stmt, remaining_statements, mentions
-    ):
-        """The local ``stmt`` declares when nothing after it reads the variable.
-
-        ``mentions`` remembers the words in each statement for the other declarations of the same block, so a
-        statement is searched for a name only when it has that word.
-        """
-        name = getattr(stmt, "name", None)
-        if not name or not isinstance(stmt, (VariableNode, ArrayNode)):
-            return set()
-        for index, following in enumerate(remaining_statements):
-            words = mentions.get(id(following))
-            if words is None:
-                words = mentions[id(following)] = mentioned_words(following)
-            if name in words:
-                following = remaining_statements[index:]
-                break
-        else:
-            return {name}
-        if self.statement_sequence_uses_identifier(following, name):
-            return set()
-        return {name}
-
-    def statement_sequence_uses_identifier(self, statements, name):
-        for stmt in statements:
-            if (
-                isinstance(stmt, (VariableNode, ArrayNode))
-                and getattr(stmt, "name", None) == name
-            ):
-                return False
-            if self.statement_uses_identifier(stmt, name):
-                return True
-        return False
-
-    def statement_uses_identifier(self, stmt, name):
-        if isinstance(stmt, VariableNode):
-            return self.node_uses_identifier(getattr(stmt, "initial_value", None), name)
-        if isinstance(stmt, ArrayNode):
-            return False
-        return self.node_uses_identifier(stmt, name)
-
-    def statement_body_uses_identifier(self, body, name):
-        if hasattr(body, "statements"):
-            return self.statement_sequence_uses_identifier(body.statements, name)
-        if isinstance(body, list):
-            return self.statement_sequence_uses_identifier(body, name)
-        return self.node_uses_identifier(body, name)
+    def node_uses_identifier(self, node, name):
+        return name in identifier_uses(node)
 
     def generate_for_initializer(self, init):
         if init is None:

@@ -539,6 +539,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                 "image",
                 "iimage",
                 "uimage",
+                "i64image",
+                "u64image",
             )
         )
 
@@ -926,7 +928,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     def _is_image_resource_type(self, type_name):
         if not type_name:
             return False
-        return str(type_name).startswith(("image", "iimage", "uimage"))
+        return str(type_name).startswith(
+            ("image", "iimage", "uimage", "i64image", "u64image")
+        )
 
     def supports_image_format_metadata(self, type_name):
         return self._is_image_resource_type(type_name)

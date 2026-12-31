@@ -161,7 +161,12 @@ def lower(
                 return "", error.log
             source = vulkan_glsl(source)
         elif language == "wgsl":
-            source = validators.naga_source(source)
+            # Naga accepts subgroup builtins without the directive, but its
+            # default SPIR-V 1.0 cannot declare GroupNonUniform capabilities.
+            read = validators.naga_source(source)
+            if read != source:
+                arguments = (*arguments, "--spirv-version", "1.3")
+            source = read
         elif language == "rust":
             source = validators.host_sized_rust(source)
         Path(scratch, name).write_text(source)
