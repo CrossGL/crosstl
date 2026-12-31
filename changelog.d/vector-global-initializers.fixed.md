@@ -1,0 +1,1 @@
+Initialize private vectors such as `f16vec2` and the globals that depend on them in declaration order when their values call shader functions. This keeps generated HLSL from calling a helper before its declaration.
