@@ -18,7 +18,7 @@ from .enum_utils import (
 )
 from .generic_function_utils import (
     collect_unresolved_generic_function_call_names,
-    iter_function_nodes,
+    generic_call_roots,
     raise_unresolved_generic_function_call,
 )
 from .mojo_shared_memory import MOJO_SHARED_ADDRESS_SPACES
@@ -76,9 +76,7 @@ class MojoGenericTypeMixin:
                 self.struct_types[struct_name][field_name] = self.type_name(field_type)
 
     def reject_unsupported_generic_functions(self, ast):
-        functions = list(iter_function_nodes(ast)) + list(
-            (self.generic_function_specializations or {}).values()
-        )
+        functions = generic_call_roots(self, ast)
         unresolved = collect_unresolved_generic_function_call_names(self, functions)
         if unresolved:
             raise_unresolved_generic_function_call(self, unresolved[0], "Mojo")

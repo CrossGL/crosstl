@@ -1,0 +1,1 @@
+- Metal function templates are found when a call leaves out arguments that have default values, as `f(v)` does for `template <typename T> T f(T a, int n = 3)`. Default template arguments that only a forward declaration states count too.

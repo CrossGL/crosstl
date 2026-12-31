@@ -15,6 +15,7 @@ from ..MetalAst import (
     MemberAccessNode,
     VariableNode,
 )
+from ..structured_bindings import MetalStructuredBindingError
 from ..texture_atomics import atomic_texel_format
 from ..type_layout import metal_type_layout
 from .support import (
@@ -271,6 +272,15 @@ class MetalDeclarationTypeMixin:
         if selected_callable is not None:
             return_type = deduced_call_return_type(
                 self, declaration, initializer, selected_callable, return_type
+            )
+        # A call returning a reference can alias existing storage. Taking a
+        # value copy here would detach even a read-only binding from later writes.
+        if getattr(declaration, "structured_binding_temporary", False) and (
+            not return_type
+            or self.reference_element_type(self.resolve_type_alias(return_type))
+        ):
+            raise MetalStructuredBindingError(
+                "Metal cannot bind structured references to a call that may return a reference"
             )
         inferred_type = self.metal_source_overload_value_type(return_type)
         if self.metal_auto_pointer_depth(declared_type):

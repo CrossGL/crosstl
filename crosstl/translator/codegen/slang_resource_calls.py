@@ -1,5 +1,6 @@
 """Resource calls of the Slang generator: image atomics, resource queries and sampled-texture arguments."""
 
+from .hlsl_image_formats import HLSL_WIDE_IMAGE_TYPES
 from .slang_byte_address_words import slang_byte_address_vector_call
 from .slang_projected_compare import (
     generate_slang_projected_compare,
@@ -82,15 +83,17 @@ class SlangResourceCallsMixin:
             "RWTexture2DArray<uint>": "uimage2DArray",
             "RWBuffer<int>": "iimageBuffer",
             "RWBuffer<uint>": "uimageBuffer",
+            **{hlsl_type: name for name, hlsl_type in HLSL_WIDE_IMAGE_TYPES.items()},
         }.get(image_type)
 
     def image_atomic_return_type(self, image_type):
         element_type = self.image_resource_element_type(image_type)
-        if element_type in {"int", "uint"}:
+        if element_type in {"int", "uint", "int64_t", "uint64_t"}:
             return element_type
         return None
 
     def image_atomic_coord_type(self, image_type):
+        image_type = str(image_type).replace("64_t>", ">")
         if image_type in {
             "RWTexture1D<int>",
             "RWTexture1D<uint>",

@@ -386,7 +386,7 @@ def carry_clip_distances(program, source, target) -> None:
     for stage in stages(program):
         if normalize_stage_name(getattr(stage, "stage", None)) == "mesh":
             interfaces.separate_mesh_outputs(stage)
-    interfaces.release_members()
+    interfaces.finish()
 
 
 def fragment_takes_clip_distances(program):

@@ -87,6 +87,7 @@ HLSL = {
     "global-constant": Template(
         "outp[i] = fin[i] * SCALE;", "static const float SCALE = 2.0;"
     ),
+    "array": aggregates.private_array("asuint", "asfloat"),
     "runtime-array-length": Template(
         "uint count;\nuint stride;\nfin.GetDimensions(count, stride);\noutp[i] = float(count);"
     ),

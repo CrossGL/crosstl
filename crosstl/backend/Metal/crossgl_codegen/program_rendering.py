@@ -28,6 +28,7 @@ from ..MetalParser import (
     VariableNode,
 )
 from ..null_array_parameters import declare_null_array_parameters
+from ..own_member_extents import resolve_own_extents
 from ..portable_builtins import generate_portable_builtin_support_code
 from ..reference_arrays import point_reference_arrays
 from ..static_array_members import hoist_static_array_members
@@ -284,6 +285,7 @@ class MetalProgramRenderingMixin:
         # A static constant may have the value of an enumerator.
         self.name_program_enums(enums)
         self.collect_struct_static_constants(structs)
+        resolve_own_extents(self, structs)
         self.wide_vector_reserved_names.update(
             self.map_struct_name(struct_node.name)
             for struct_node in structs

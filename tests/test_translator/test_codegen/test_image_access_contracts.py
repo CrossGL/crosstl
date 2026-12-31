@@ -2627,7 +2627,12 @@ def test_component_shape_requirement_describes_scalar_or_exact_width():
 
 
 def test_image_atomic_format_helpers_allow_float_only_for_exchange():
-    assert image_atomic_format_allowed_names("imageAtomicAdd") == ("r32i", "r32ui")
+    assert image_atomic_format_allowed_names("imageAtomicAdd") == (
+        "r32i",
+        "r32ui",
+        "r64i",
+        "r64ui",
+    )
     assert image_atomic_format_requirement("imageAtomicAdd") == "r32i or r32ui"
     assert (
         image_atomic_explicit_format_component_kind("imageAtomicAdd", "r32ui") == "uint"
@@ -2637,6 +2642,8 @@ def test_image_atomic_format_helpers_allow_float_only_for_exchange():
         "r32i",
         "r32ui",
         "r32f",
+        "r64i",
+        "r64ui",
     )
     assert (
         image_atomic_explicit_format_component_kind("imageAtomicExchange", "r32f")

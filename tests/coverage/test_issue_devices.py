@@ -51,6 +51,15 @@ def _open(row):
         ("slang", "AllMemoryBarrierWithGroupSync", "slangc"),
         ("spirv", "OpControlBarrier", ""),
         *[
+            (language, f"{scope}MemoryBarrier", compiler)
+            for scope in ("Group", "Device", "All")
+            for language, compiler in (
+                ("hlsl", "dxc"),
+                ("hlsl", ""),
+                ("slang", "slangc"),
+            )
+        ],
+        *[
             ("hlsl", f"{scope}MemoryBarrierWithGroupSync", compiler)
             for scope in ("Group", "Device", "All")
             for compiler in ("dxc", "")
@@ -67,11 +76,17 @@ def test_a_withheld_barrier_shader_needs_a_real_device_comparison_to_recover(
         (OTHER, DEVICE) if language == "hlsl" and not compiler else (DEVICE, OTHER)
     )
     via = f" as SPIR-V from {compiler}" if compiler else ""
-    detail = f"on {host}{via}, the translation {execution.LOST_BARRIER}"
+    fence = name.endswith("MemoryBarrier")
+    reason = execution.LOST_FENCE if fence else execution.LOST_BARRIER
+    detail = f"on {host}{via}, the translation {reason}"
     failed = source(feature_entry(name, "wrong", detail=detail))
     assert failed["executed"] == 0
     state, bug = _open(failed)
-    assert "withheld to avoid a data race" in bug.body
+    if fence:
+        assert "withheld before dispatch" in bug.body
+        assert "memory ordering before the store" in bug.body
+    else:
+        assert "withheld to avoid a data race" in bug.body
     assert f"--runtimes {host}" in bug.body
     passed = feature_entry(name, "supported")
     for row in (failed, source(passed), source(passed | {"runtime": other})):

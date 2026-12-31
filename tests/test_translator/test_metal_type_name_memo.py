@@ -83,6 +83,48 @@ def test_memo_follows_the_names_a_mapping_maps_in_turn():
         assert generator.map_type("float16_t2") == first
 
 
+def test_a_warm_inner_lookup_still_invalidates_the_outer_spelling():
+    class Palette(MetalCodeGen):
+        def resolve_metal_type_alias(self, type_name):
+            if type_name == "Color":
+                return "vec3"
+            return super().resolve_metal_type_alias(type_name)
+
+    generator = Palette()
+    assert generator.map_type("vec3") == "float3"
+    assert generator.map_type("Color") == "float3"
+    generator.type_mapping["vec3"] = "half3"
+    assert generator.map_type("Color") == "half3"
+    generator.enum_type_names = {"vec3"}
+    assert generator.map_type("Color") == "int"
+    generator.enum_type_names.clear()
+    assert generator.map_type("Color") == "half3"
+
+
+@pytest.mark.parametrize(
+    "field", ["generic_struct_definitions", "generic_enum_struct_definitions"]
+)
+def test_a_declaration_can_take_a_cached_name_without_growing_its_table(
+    monkeypatch, field
+):
+    generator = MetalCodeGen()
+    definitions = {"Other": {"generic_params": ["T"]}}
+    setattr(generator, field, definitions)
+    assert generator.map_type("Payload") == "Payload"
+    definitions["Payload"] = definitions.pop("Other")
+    original = MetalCodeGen.map_type
+    lookups = []
+
+    def counting(self, vtype, *, memoized=True):
+        if not memoized:
+            lookups.append(vtype)
+        return original(self, vtype, memoized=memoized)
+
+    monkeypatch.setattr(MetalCodeGen, "map_type", counting)
+    assert generator.map_type("Payload") == "Payload"
+    assert lookups == ["Payload"]
+
+
 def test_memo_replays_emulated_matrix_shapes_on_every_hit():
     generator = MetalCodeGen()
     name = "int2x3"

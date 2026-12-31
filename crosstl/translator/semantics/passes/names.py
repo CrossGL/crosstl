@@ -7,8 +7,10 @@ free function, and that each type, function and identifier a body names exists.
 from __future__ import annotations
 
 from ...codegen.spirv_inline_requirements import INLINE_REQUIREMENT_ATTRIBUTES
+from ...standard_constants import STANDARD_MATH_CONSTANTS
 from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
+from ..argument_buffer_addresses import write_argument_buffer_addresses
 from ..array_pointer_parameters import point_array_parameters
 from ..atomic_counter_buffers import lower_atomic_counters
 from ..atomic_subtraction import add_negated_floats
@@ -31,11 +33,13 @@ from ..device_traps import refuse_device_traps
 from ..double_atomics import exchange_doubles
 from ..empty_constructors import fill_empty_constructors
 from ..endless_generic_structs import refuse_endless_generic_structs
+from ..entry_named_structs import rename_entry_named_structs
 from ..external_functions import resolve_external_functions
 from ..function_shadows import rename_function_shadows
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
 from ..host_pointer_structures import bind_host_pointers
+from ..image_atomic_formats import state_atomic_image_formats
 from ..inferred_locals import type_inferred_locals
 from ..lane_bit_casts import lower_lane_bit_casts
 from ..lane_matrices import lower_lane_matrices
@@ -46,6 +50,7 @@ from ..local_constants import keep_local_constants
 from ..local_structs import hoist_local_structs
 from ..math_constants import lower_double_math_constants
 from ..matrix_array_lists import assign_matrix_lists
+from ..matrix_row_arguments import pass_matrices_of_rows
 from ..metal_half_unpacks import METAL_HALF_UNPACKS, lower_metal_half_unpacks
 from ..module_requirements import (
     EXECUTION_MODES,
@@ -53,6 +58,7 @@ from ..module_requirements import (
     refuse_execution_modes,
 )
 from ..narrow_float_atomics import add_narrow_floats_in_words
+from ..null_resources import lower_null_resource_tests
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import (
@@ -64,7 +70,7 @@ from ..overloaded_functions import (
 )
 from ..pointer_places import point_into_arrays
 from ..portable_opencl_math import lower_exported_opencl_math
-from ..program_words import STATIC_ASSERTIONS
+from ..program_words import MATRIX_TYPE_WORDS, STATIC_ASSERTIONS
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..reference_call_order import evaluate_writes_before_references
@@ -101,6 +107,7 @@ from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..table_arguments import pass_tables_by_value
 from ..template_assertions import resolve_template_assertions
+from ..texel_storage_buffers import write_texel_buffers_as_storage
 from ..text_literals import write_character_literals, write_text_arguments
 from ..texture_buffers import read_texture_buffers
 from ..tuple_fields import refuse_tuple_fields
@@ -171,6 +178,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(("SwitchNode",)):
         declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
+    rename_entry_named_structs(program, report.target)
     rename_library_type_names(program, report.target)
     fill_generic_struct_defaults(program, report.target)
     refuse_endless_generic_structs(program)
@@ -180,6 +188,8 @@ def run(program, report, entry_point=None) -> None:
     bind_stage_functions(program)
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
+    state_atomic_image_formats(program, report.target)
+    write_texel_buffers_as_storage(program, report.target)
     lower_struct_methods(program, report.target)
     rename_pointer_overloads(program, report.target, report.source)
     rename_array_overloads(program, report.target, report.source)
@@ -189,6 +199,9 @@ def run(program, report, entry_point=None) -> None:
     name_resource_variables(program, report.target)
     write_to_chosen_places(program, report.target)
     evaluate_writes_before_references(program, report.target, report.source)
+    lower_null_resource_tests(program, report.target)
+    if write_argument_buffer_addresses(program, report.target, report.source):
+        report.add_names(DESCRIPTOR_HEAPS)
     lower_descriptor_heaps(
         program,
         report.target,
@@ -256,7 +269,8 @@ def run(program, report, entry_point=None) -> None:
             refuse_undeclared_functions(program, report.target, entry_point)
         _refuse_kernel_libraries(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
-    lower_double_math_constants(program, report.target)
+    if report.may_use(STANDARD_MATH_CONSTANTS):
+        lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
     instantiate_typed_calls(
@@ -268,6 +282,8 @@ def run(program, report, entry_point=None) -> None:
     fill_empty_constructors(program, report.target)
     pass_tables_by_value(program, report.target)
     resolve_unsized_parameters(program, report.target)
+    if report.may_use_part(*MATRIX_TYPE_WORDS):
+        pass_matrices_of_rows(program, report.target)
     rename_enum_overloads(program, report.target)
     if report.source == "slang":
         # The pass below chooses as C++ does, which slangc does not.

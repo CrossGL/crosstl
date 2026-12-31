@@ -15,6 +15,20 @@ from .base import ABSENT, Template
 from .family import PAIR
 from .statements import c_text
 
+
+def private_array(to_bits: str, from_bits: str) -> Template:
+    """Preserve the input sign when a nonnegative scale produces zero."""
+    # Some Vulkan implementations fold the zero product to +0. Leave every
+    # bit of nonzero products and the runtime subscript observable.
+    return Template(
+        f"float values[4];\nuint signBit = {to_bits}(fin[i]) & 0x80000000u;\n"
+        "for (int k = 0; k < 4; k++) {\n"
+        f"    uint product = {to_bits}(fin[i] * float(k));\n"
+        f"    values[k] = {from_bits}((product & 0x7fffffffu) == 0u ? signBit : product);\n}}\n"
+        "outp[i] = values[iin[i] & 3];"
+    )
+
+
 # absorb changes a member of one argument and two elements of the other, after reading what the caller stored.
 ABSORB = (
     "void absorb(inout Pair q, inout float v[3]) {\n    q.a = q.a + v[0];\n    v[1] = q.b * 2.0;\n    q.b = 3.0;\n"

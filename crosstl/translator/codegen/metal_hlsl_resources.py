@@ -44,6 +44,7 @@ from .hlsl_buffer_layout import (
 )
 from .metal_compare_exchange import compare_exchange_loop
 from .metal_hlsl_buffer_layout import LAYOUT_LABELS, MetalHlslBufferLayouts
+from .metal_nodes import iter_metal_nodes
 from .metal_packed_pointer_locals import plan_packed_pointer_locals
 from .metal_unbounded_arrays import BLOCK_ELEMENT, BUFFER_ELEMENT, BUFFER_MEMBER
 from .push_constant_blocks import is_push_constant, push_constant_block_layout
@@ -235,24 +236,35 @@ class MetalHlslResourceMixin:
             int_constants=getattr(self, "literal_int_constants", None),
         )
         self.metal_hlsl_layout_planner = planner
+        blocks = []
         for cbuffer in self.cbuffer_variables or []:
             layout = self.metal_constant_block_layout(cbuffer, cbuffer.name)
             if layout is None:
                 layout = STD140_LAYOUT
             if layout != HLSL_CBUFFER_LAYOUT and layout not in GLSL_BLOCK_LAYOUTS:
                 continue
-            try:
-                members = [
-                    (
-                        member.name,
-                        self.struct_member_raw_type(member),
-                        member_is_row_major(member),
-                        member_explicit_offset(member),
-                        member_explicit_alignment(member),
+            members = [
+                (
+                    member.name,
+                    self.struct_member_raw_type(member),
+                    member_is_row_major(member),
+                    member_explicit_offset(member),
+                    member_explicit_alignment(member),
+                )
+                for member in getattr(cbuffer, "members", []) or []
+                if getattr(member, "name", None)
+            ]
+            blocks.append((cbuffer, layout, members))
+        for cbuffer, layout, members in blocks:
+            if layout == HLSL_CBUFFER_LAYOUT:
+                try:
+                    planner.find_shared_tails(
+                        planner.block_layout_type(cbuffer.name, members)
                     )
-                    for member in getattr(cbuffer, "members", []) or []
-                    if getattr(member, "name", None)
-                ]
+                except HlslLayoutError:
+                    continue  # The plan below names what has no layout.
+        for cbuffer, layout, members in blocks:
+            try:
                 plan = planner.plan_cbuffer(cbuffer.name, members, layout)
             except HlslLayoutError as exc:
                 raise metal_layout_refusal(
@@ -578,7 +590,7 @@ class MetalHlslResourceMixin:
         subscripts = [self.generate_expression(index) for index in indices]
         if member.element_load:
             flat = metal_flattened_index(subscripts, member.inner_counts)
-            return f"{member.element_load}({base}, {flat})", None
+            return f"{member.element_load}({base}, {flat})", member.read_conversion
         access = base + "".join(f"[{index}]" for index in subscripts)
         return f"{access}{member.element_suffix}", member.read_conversion
 
@@ -614,16 +626,23 @@ class MetalHlslResourceMixin:
         if not isinstance(root, MemberAccessNode):
             return None
         member = self.metal_hlsl_layout_member(root)
-        if (
-            member is None
-            or member.element_load
-            or member.storage_type not in words
-            or len(indices) != member.dimensions
-        ):
+        if member is None or len(indices) != member.dimensions:
+            return None
+        if member.storage_type in planner.trimmed_matrices:
+            element = self.metal_hlsl_element_reference(root, indices, member)
+            return element, planner.trimmed_matrices[member.storage_type]
+        if member.element_load or member.storage_type not in words:
             return None
         lvalue = f"{self.metal_hlsl_layout_member_object_code(root)}.{root.member}"
         lvalue += "".join(f"[{self.generate_expression(index)}]" for index in indices)
         return lvalue, member.storage_type
+
+    def metal_hlsl_element_reference(self, root, indices, member):
+        """The call of the helper that refers to an element of the array member ``root``."""
+        array = f"{self.metal_hlsl_layout_member_object_code(root)}.{root.member}"
+        subscripts = [self.generate_expression(index) for index in indices]
+        flat = metal_flattened_index(subscripts, member.inner_counts)
+        return f"{member.element_load}({array}, {flat})"
 
     def metal_hlsl_matrix_element_store_target(self, target):
         """``(lhs, write_conversion)`` for a store to one element of a matrix held as words.
@@ -655,10 +674,59 @@ class MetalHlslResourceMixin:
         )
         return f"{lvalue}.v[{index}]", conversion
 
+    def metal_hlsl_trimmed_element_store_target(self, target):
+        """``(lhs, write_conversion)`` for a store to an element, or a component of one, of an array that is held as
+        register words without the last element's padding."""
+        planner = getattr(self, "metal_hlsl_layout_planner", None)
+        if planner is None or not planner.trimmed_arrays:
+            return None
+        access, component = target, None
+        if isinstance(target, MemberAccessNode):
+            component = METAL_COMPONENT_INDICES.get(str(target.member))
+            if component is None:
+                return None
+            access = target.object
+        root, indices = metal_layout_subscripts(access)
+        member = (
+            self.metal_hlsl_layout_member(root)
+            if isinstance(root, MemberAccessNode)
+            else None
+        )
+        storage = planner.trimmed_arrays.get(getattr(member, "storage_type", None))
+        if storage is None:
+            return None
+        word, width, step = storage
+        subscripts = [self.generate_expression(index) for index in indices]
+        if component is None and len(subscripts) == member.dimensions + 1:
+            component = subscripts.pop()
+        if len(subscripts) != member.dimensions:
+            return None
+        flat = metal_flattened_index(subscripts, member.inner_counts)
+        first = str(step * int(flat)) if flat.isdigit() else f"{step} * ({flat})"
+        words = f"{self.metal_hlsl_layout_member_object_code(root)}.{root.member}.v"
+        is_bool = member.read_conversion is None and "_bool" in member.storage_type
+        if component is not None or width == 1:
+            if component not in (None, "0"):
+                known = first.isdigit() and component.isdigit()
+                first = (
+                    str(int(first) + int(component))
+                    if known
+                    else f"{first} + {component}"
+                )
+            return f"{words}[{first}]", word if is_bool else None
+        space = self.argument_address_space(root) or "thread"
+        vector = f"{space} packed_{word}{width}"
+        return (
+            f"reinterpret_cast<{vector}&>({words}[{first}])",
+            f"{word}{width}" if is_bool else None,
+        )
+
     @staticmethod
     def metal_hlsl_layout_whole_element(target, member_node, member):
         """Whether ``target`` selects one whole element, ``s.m[k]``, of the word-held array member ``member_node``."""
-        if member.array_count is None or member.element_load:
+        if member.array_count is None and not (
+            member.element_load and member.write_conversion
+        ):
             return False
         root, indices = metal_layout_subscripts(target)
         return root is member_node and len(indices) == member.dimensions
@@ -666,7 +734,9 @@ class MetalHlslResourceMixin:
     def metal_hlsl_layout_store_target(self, target):
         """``(lhs, write_conversion)`` for a store into HLSL layout storage."""
         planner = getattr(self, "metal_hlsl_layout_planner", None)
-        element_store = self.metal_hlsl_matrix_element_store_target(target)
+        element_store = self.metal_hlsl_matrix_element_store_target(
+            target
+        ) or self.metal_hlsl_trimmed_element_store_target(target)
         if element_store is not None:
             return element_store
         node = target
@@ -677,7 +747,10 @@ class MetalHlslResourceMixin:
             member = self.metal_hlsl_layout_member(node)
             if (
                 member is not None
-                and member.storage_type in planner.matrix_storages
+                and (
+                    member.storage_type in planner.matrix_storages
+                    or member.storage_type in planner.trimmed_matrices
+                )
                 and not self.metal_hlsl_layout_whole_element(target, node, member)
             ):
                 kind = "array" if member.element_load else "matrix"
@@ -703,7 +776,7 @@ class MetalHlslResourceMixin:
             member = self.metal_hlsl_layout_member(target)
             if (
                 member is not None
-                and member.array_count is None
+                and not member.dimensions
                 and (member.read_conversion or member.write_conversion)
             ):
                 obj = self.metal_hlsl_layout_member_object_code(target)
@@ -712,11 +785,7 @@ class MetalHlslResourceMixin:
                 target, "object", getattr(target, "object_expr", None)
             )
             inner = self.metal_hlsl_layout_member(object_expr)
-            if (
-                inner is not None
-                and inner.array_count is None
-                and inner.read_conversion
-            ):
+            if inner is not None and not inner.dimensions and inner.read_conversion:
                 obj = self.metal_hlsl_layout_member_object_code(object_expr)
                 return f"{obj}.{object_expr.member}.{target.member}", None
             if isinstance(object_expr, (MemberAccessNode, ArrayAccessNode)):
@@ -745,10 +814,17 @@ class MetalHlslResourceMixin:
                 member = self.metal_hlsl_layout_member(root)
                 if (
                     member is not None
-                    and member.array_count is not None
+                    and (member.array_count is not None or member.element_load)
                     and member.read_conversion
                 ):
                     if len(indices) == member.dimensions:
+                        if member.element_load:
+                            return (
+                                self.metal_hlsl_element_reference(
+                                    root, indices, member
+                                ),
+                                member.write_conversion,
+                            )
                         access = self.generate_expression(root) + "".join(
                             f"[{self.generate_expression(index)}]" for index in indices
                         )
@@ -892,8 +968,9 @@ class MetalHlslResourceMixin:
         Each resource keeps its register number when that slot is free in the Metal
         namespace and otherwise takes the next free slot. Resources are visited in
         register-class order (b, t, u, s), then register number, so the mapping does
-        not depend on declaration order. Overlapping registers of the same class
-        remain errors.
+        not depend on declaration order. Two resources with one register remain an
+        error. An array may reach over the registers after its own: that is HLSL for
+        Vulkan, where DXC gives an array a single binding.
         """
         deferred = sorted(
             self.metal_deferred_register_bindings,
@@ -912,7 +989,7 @@ class MetalHlslResourceMixin:
                 f"register {register_class}",
                 0,
                 register_index,
-                count,
+                1,
                 name,
                 stage_scope=self.metal_source_binding_stage_scope(node),
             )
@@ -1019,26 +1096,7 @@ class MetalHlslResourceMixin:
         return loaded
 
     def iter_unique_ast_nodes(self, root):
-        """Yield every AST node reachable from ``root`` once, iteratively."""
-        seen = set()
-        stack = [root]
-        while stack:
-            node = stack.pop()
-            if node is None or isinstance(node, (str, int, float, bool)):
-                continue
-            if isinstance(node, (list, tuple, set)):
-                stack.extend(node)
-                continue
-            if isinstance(node, dict):
-                stack.extend(node.values())
-                continue
-            if not hasattr(node, "__dict__") or id(node) in seen:
-                continue
-            seen.add(id(node))
-            yield node
-            for key, value in vars(node).items():
-                if key not in {"parent", "annotations"}:
-                    stack.append(value)
+        return iter_metal_nodes(root)
 
     def metal_image_store_fence_statement(self, stmt, indent_str):
         """Fence after an image store whose image the program also reads.

@@ -17,6 +17,7 @@ from ..array_element_receivers import (
 from ..atomic_handle_parameters import is_library_atomic_type
 from ..auto_placeholders import deduced_auto_type, record_deduced_pointer
 from ..declarator_lists import plain_declarators_after
+from ..integral_constant_tags import is_library_tag_type
 from ..library_arrays import library_array_declarations
 from ..text_scanners import declares_function, find_named_type_declarations
 from .support import (
@@ -1053,10 +1054,6 @@ class MetalDeclaredTypeMixin:
                 continue
             raw_type = match.group("type")
             normalized = self._normalize_inferred_type(raw_type)
-            if code.startswith(
-                "{", match.end()
-            ) and not self._is_metal_scalar_or_vector_type(normalized):
-                continue
             if (
                 not self._is_metal_scalar_or_vector_type(normalized)
                 and normalized not in recognized_aggregates
@@ -1082,7 +1079,16 @@ class MetalDeclaredTypeMixin:
             if (
                 not self._is_metal_scalar_or_vector_type(normalized)
                 and normalized not in recognized_aggregates
-                and not is_library_atomic_type(normalized)
+                and (
+                    # `name{...}` declares a local of a type that is known.
+                    code.startswith("{", match.end())
+                    or not is_library_atomic_type(normalized)
+                )
+                and not is_library_tag_type(normalized)
+            ):
+                continue
+            if normalized in recognized_aggregates and code.startswith(
+                "{", match.end()
             ):
                 continue
             pointer_type = None
@@ -1172,6 +1178,7 @@ class MetalDeclaredTypeMixin:
                 if (
                     self._is_metal_scalar_or_vector_type(scalar)
                     or scalar in recognized_aggregates
+                    or is_library_tag_type(scalar)
                 ):
                     local_variable_types.setdefault(name, []).append(
                         (body_start, scalar)

@@ -22,6 +22,7 @@ A construct with no CrossGL form is refused with :class:`~.wgsl_types.WgslImport
 
 from __future__ import annotations
 
+from crosstl.translator.entry_names import stage_entry_attribute
 from crosstl.translator.lexer import KEYWORDS as CROSSGL_KEYWORDS
 from crosstl.translator.parsing.vocabulary import (
     RESOURCE_ADDRESS_SPACE_NAMES,
@@ -568,8 +569,8 @@ class WgslToCrossGLConverter(PointerParameterMixin, ExpressionMixin):
             lines.append(f"    {self._workgroup_size(function)}")
             prologue = self._workgroup_zero_init(function)
         # The entry point of a stage block is the function named main, or the one marked @stage_entry.
-        if name != "main":
-            lines.append("    @ stage_entry")
+        if not name == function.name == "main":
+            lines.append(f"    @ {stage_entry_attribute(function.name, name)}")
         header = f"{returned} {name}({', '.join(params)}){return_semantics} {{"
         body = self._function_body(function, symbols, return_type, stage, prologue)
         lines += [f"    {header}", *[f"    {line}" for line in body], "    }", "}", ""]

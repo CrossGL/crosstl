@@ -5,6 +5,7 @@ import re
 
 from crosstl.translator.codegen.stage_distance_layout import distance_semantic_spelling
 from crosstl.translator.ray_query_vocabulary import canonical_ray_query_type
+from crosstl.translator.wide_image_types import wide_image_type
 
 from ..hlsl_matrix_import import crossgl_matrix_type_name
 from ..import_tables import CONSERVATIVE_DEPTH_LAYOUTS, CROSSGL_ATTRIBUTE_SEMANTICS
@@ -392,6 +393,14 @@ class TypeMappingMixin:
             return None
 
         element = self.canonical_composite_type(element_type)
+        wide = wide_image_type(image_type, element)
+        if wide is not None:
+            return wide
+        if "64" in element:
+            self.refuse_import(
+                f"DirectX {base_type}<{element_type}> holds more than one 64-bit "
+                "integer in a texel; no target has such an image format"
+            )
         if element.startswith("uint"):
             return f"u{image_type}"
         if element.startswith("int"):

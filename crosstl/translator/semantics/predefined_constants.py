@@ -6,17 +6,22 @@ declares the integer ones without a header, and every output refused a program t
 none of the names, and their output copied ``INFINITY`` and ``FLT_MAX``, which their compilers do not know; the other
 generators write the floating-point ones themselves.
 
-A name that the program declares itself keeps its meaning.
+A name that the program declares itself keeps its meaning where that declaration is in scope.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
-from ..float_limit_constants import float_limit_constant
-from ..standard_constants import standard_math_constant
+from ..float_limit_constants import FLOAT_LIMIT_CONSTANTS, float_limit_constant
+from ..standard_constants import STANDARD_MATH_CONSTANTS, standard_math_constant
+from .constant_walk import ConstantWalker
 from .rewrite import call, child_slot_list, get_child, set_child
 
-__all__ = ["lower_predefined_constants", "predefined_integer"]
+__all__ = [
+    "PREDEFINED_CONSTANT_NAMES",
+    "lower_predefined_constants",
+    "predefined_integer",
+]
 
 # The targets whose generator does not write the limits of ``float`` itself.
 _LIMIT_TARGETS = frozenset({"slang", "wgsl", "cuda", "hip"})
@@ -50,6 +55,9 @@ _INTEGERS = {
     "FLT_MIN_10_EXP": ("int", -37),
     "FLT_RADIX": ("int", 2),
 }
+PREDEFINED_CONSTANT_NAMES = frozenset(_INTEGERS).union(
+    STANDARD_MATH_CONSTANTS, FLOAT_LIMIT_CONSTANTS
+)
 
 
 def predefined_integer(name):
@@ -103,16 +111,43 @@ def _slots(program):
             stack.append(child)
 
 
+class _ShadowedConstants(ConstantWalker):
+    """Replace an ambiguous name only where no declaration of the value is visible."""
+
+    def __init__(self, program, target, names):
+        super().__init__(program)
+        self.target = target
+        self.names = names
+
+    def visit_slots(self, node, slots):
+        for field, key in slots:
+            if isinstance(node, A.FunctionCallNode) and field == "function":
+                continue
+            child = get_child(node, field, key)
+            if (
+                isinstance(child, A.IdentifierNode)
+                and child.name in self.names
+                and not self.scope.is_declared(child.name)
+            ):
+                set_child(node, field, key, _value(child.name, self.target))
+
+
 def lower_predefined_constants(program, target) -> None:
     """Write the predefined constants ``target``'s generator does not know as their values."""
     if not isinstance(program, A.ShaderNode):
         return
-    declared, uses = set(), []
+    declared, reserved, uses = set(), set(), []
     for node, field, key, child in _slots(program):
         if not isinstance(child, A.IdentifierNode):
             name = getattr(child, "name", None)
             if isinstance(name, str) and not isinstance(child, A.FunctionCallNode):
                 declared.add(name)
+                # A lexical value scope knows parameters, variables and fields. Keep other declarations,
+                # such as an enumerator or a function name, reserved throughout the program.
+                if not isinstance(
+                    child, (A.ParameterNode, A.VariableNode, A.StructMemberNode)
+                ):
+                    reserved.add(name)
         elif not (isinstance(node, A.FunctionCallNode) and field == "function"):
             uses.append((node, field, key, child.name))
     for node, field, key, name in uses:
@@ -120,3 +155,8 @@ def lower_predefined_constants(program, target) -> None:
             value = _value(name, target)
             if value is not None:
                 set_child(node, field, key, value)
+    shadowed = {
+        name for name in declared - reserved if _value(name, target) is not None
+    }
+    if shadowed:
+        _ShadowedConstants(program, target, shadowed).run_program()

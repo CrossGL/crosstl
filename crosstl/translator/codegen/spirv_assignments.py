@@ -25,6 +25,7 @@ from .pointer_reinterpret import PointerReinterpretationError
 from .spirv_bfloat16_constants import bfloat16_constant_bits
 from .spirv_constant_folding import spirv_folded_constant
 from .spirv_constant_matrices import constant_matrix_constructor
+from .spirv_module_constants import module_constant_value
 from .spirv_pointer_rebinding import rebind_storage_pointer_alias
 from .spirv_single_evaluation import evaluate_subscript_index, evaluates_in_order
 from .spirv_specialization_conversions import specialization_constituent
@@ -257,6 +258,9 @@ class SpirvAssignmentMixin:
     ) -> Optional[SpirvId]:
         if isinstance(expr, ArrayLiteralNode):
             return self.process_array_literal(expr, target_type, constant=True)
+        named = module_constant_value(self, expr)
+        if named is not None:
+            return named
 
         vector_list = self.process_vector_list_constructor(expr, constant=True)
         if vector_list is not None:

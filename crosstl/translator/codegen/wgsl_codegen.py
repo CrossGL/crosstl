@@ -666,6 +666,12 @@ class WGSLCodeGen(
         "uimage3d": "3d",
         "uimagecube": "2d_array",
         "uimagecubearray": "2d_array",
+        "u64image1d": "1d",
+        "u64image2d": "2d",
+        "u64image2darray": "2d_array",
+        "u64image3d": "3d",
+        "u64imagecube": "2d_array",
+        "u64imagecubearray": "2d_array",
     }
     SAMPLER_TYPE_NAMES = {
         "sampler",
@@ -996,6 +1002,7 @@ class WGSLCodeGen(
         self._stage_structure_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
+        self._wide_texel_helpers = set()
         self._uniform_registers = None
         self._half_conversion_helpers = {}
         self._constant_values = {}
@@ -1459,7 +1466,7 @@ class WGSLCodeGen(
             mapped_builtin = self.BUILTIN_IDENTIFIER_ALIASES.get(expr.name)
             if mapped_builtin:
                 # An entry point takes a built-in once, so a read by name is a read of the parameter it declares.
-                value = self._entry_builtin_names.get(mapped_builtin) or mapped_builtin
+                value = self.input_builtin_name(mapped_builtin)
                 if expr.name in self.SIGNED_BUILTIN_IDENTIFIERS:
                     return f"i32({value})"
                 return value

@@ -10,9 +10,12 @@ the DXR values. Metal's ``instance_id`` is the position of the instance (``Insta
 ``user_instance_id`` the application's number (``InstanceID``). The transforms are ``float4x3``, the type CrossGL gives
 ``ObjectToWorld3x4()``; the ``4x3`` forms are their transposes.
 
+Metal does not report the corners of a triangle. They are read from the primitive data that the host stores with the
+geometry, where the data of each triangle starts with three ``packed_float3`` (:mod:`.metal_ray_pipeline`).
+
 The ray flags of the query's type and of ``TraceRayInline`` are combined and applied to the ``intersection_params`` of
-the trace (:mod:`.metal_ray_flags`). What Metal cannot report is refused: the hit group offset of an instance, the
-vertex positions of a triangle, cluster numbers and the flags of a running query.
+the trace (:mod:`.metal_ray_flags`). What Metal cannot report is refused: the hit group offset of an instance,
+cluster numbers and the flags of a running query.
 """
 
 from __future__ import annotations
@@ -77,6 +80,16 @@ for _hit in ("Candidate", "Committed"):
             f"transpose(query.get_{_hit.lower()}_{_getter}())",
         )
 
+# Operation: (CrossGL result type, parameter, Metal expression on ``query`` and the parameter).
+_INDEXED_READS = {
+    f"{hit}TriangleVertexPosition": (
+        "vec3",
+        "uint index",
+        f"float3(static_cast<const device packed_float3*>(query.get_{hit.lower()}_primitive_data())[index])",
+    )
+    for hit in ("Candidate", "Committed")
+}
+
 _COMMANDS = {
     "Abort": ("", "query.abort()"),
     "CommitNonOpaqueTriangleHit": ("", "query.commit_triangle_intersection()"),
@@ -117,6 +130,7 @@ METAL_RAY_QUERY_RETURN_TYPES = {
     "TraceRayInline": "void",
     "CommittedStatus": "uint",
     **{operation: result_type for operation, (result_type, _text) in _READS.items()},
+    **{operation: read[0] for operation, read in _INDEXED_READS.items()},
     **{operation: "void" for operation in _COMMANDS},
     **{operation: result_type for operation, (result_type, _text) in _REFUSED.items()},
 }
@@ -160,7 +174,10 @@ class MetalRayQueryMixin:
             return self.refuse_metal_ray_query(operation, _REFUSED[operation][1])
         if operation == "TraceRayInline":
             return self.generate_metal_trace_ray_inline(query_expr, arguments)
-        expected = 1 if operation == "CommitProceduralPrimitiveHit" else 0
+        takes_one = (
+            operation == "CommitProceduralPrimitiveHit" or operation in _INDEXED_READS
+        )
+        expected = 1 if takes_one else 0
         if len(arguments) != expected:
             return self.refuse_metal_ray_query(
                 operation, f"it takes {expected} arguments, not {len(arguments)}"
@@ -268,7 +285,11 @@ class MetalRayQueryMixin:
                 parameters, statement = _COMMANDS[operation]
                 code += f"inline void {helper}({query}{parameters}) {{\n    {statement};\n}}\n\n"
                 continue
-            result_type, expression = _READS[operation]
+            if operation in _INDEXED_READS:
+                result_type, parameter, expression = _INDEXED_READS[operation]
+                query += f", {parameter}"
+            else:
+                result_type, expression = _READS[operation]
             code += (
                 f"inline {self.map_type(result_type)} {helper}({query}) {{\n"
                 f"    return {expression};\n}}\n\n"
