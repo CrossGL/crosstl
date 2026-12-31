@@ -134,11 +134,15 @@ def _child_list(node):
     children = []
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
+    exclusions = _CHILD_FIELD_EXCLUSIONS
     for field, value in node.__dict__.items():
-        # Most attributes are unset, or are empty lists, and a node is always true.
-        if not value or field in _CHILD_FIELD_EXCLUSIONS:
+        if value is None or field in exclusions:
             continue
-        kind = kinds.get(type(value))
+        # A type or callee can be a node even if its Python value is false.
+        value_type = type(value)
+        if value_type is str or (value_type is list and not value):
+            continue
+        kind = kinds.get(value_type)
         if kind is None:
             kind = A.field_kind(value)
         if kind == A.FIELD_LEAF or kind == A.FIELD_SET:

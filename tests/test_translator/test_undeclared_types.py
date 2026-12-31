@@ -3,10 +3,15 @@
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
-from crosstl.translator.semantics import UndeclaredTypeError, apply_rule_carrying
+from crosstl.translator.semantics import (
+    UndeclaredTypeError,
+    apply_rule_carrying,
+    check_crossgl_program,
+)
 from crosstl.translator.semantics.builtin_type_names import BUILTIN_TYPE_NAMES
 from crosstl.translator.semantics.declared_types import (
     declared_type_names,
@@ -68,6 +73,61 @@ def _write(tmp_path, name, source):
 
 def test_undeclared_type_is_reported_by_name():
     uses = undeclared_type_uses(_program(UNDECLARED))
+    assert [name for name, _ in uses] == ["Missing"]
+
+
+@pytest.mark.parametrize("field", ["type", "block"])
+def test_a_false_valued_child_still_requires_a_declared_type(field):
+    class Type(A.NamedType):
+        def __bool__(self):
+            return False
+
+    class Block(A.BlockNode):
+        def __bool__(self):
+            return False
+
+    program = _program("shader S { int f() { Missing m; return 1; } }")
+    function = program.functions[0]
+    variable = function.body.statements[0]
+    if field == "type":
+        variable.var_type = variable.vtype = Type("Missing")
+    else:
+        function.body = Block(function.body.statements)
+
+    # Both aliases of the variable's type describe the same use.
+    assert undeclared_type_uses(program) == [("Missing", variable.var_type)]
+    with pytest.raises(UndeclaredTypeError, match="'Missing'"):
+        check_crossgl_program(program)
+
+
+def test_a_declared_type_need_not_have_a_python_truth_value():
+    class Type(A.NamedType):
+        def __bool__(self):
+            raise AssertionError("a type is not a Python condition")
+
+    program = _program(DECLARED)
+    variable = next(
+        n for n in program.walk() if isinstance(n, A.VariableNode) and n.name == "p"
+    )
+    variable.var_type = variable.vtype = Type("Pair")
+    assert undeclared_type_uses(program) == []
+
+
+def test_the_selected_entry_reaches_a_helper_through_a_false_valued_callee():
+    class Callee(A.IdentifierNode):
+        def __bool__(self):
+            return False
+
+    program = _program("""
+        shader S {
+            int used() { Missing m; return 1; }
+            int unused() { Other n; return 2; }
+            compute { void main() { int i = used(); } }
+        }
+    """)
+    call = next(n for n in program.walk() if isinstance(n, A.FunctionCallNode))
+    call.function = call.name = Callee("used")
+    uses = undeclared_type_uses(program, target="vulkan", entry_point="main")
     assert [name for name, _ in uses] == ["Missing"]
 
 
