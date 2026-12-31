@@ -505,17 +505,13 @@ C_FAMILY = {
         "outp[i] = (flags[1] ? 1.0 : 0.0) + (flags[2] ? 2.0 : 0.0) + (either ? 4.0 : 0.0) + float(iin[i]) * 8.0;"
     ),
     # Values from 2^31 up do not fit an int, so they convert correctly only as unsigned, and float to uint truncates.
-    "unsigned-float-conversion": Template(
-        "uint k = uint(iin[i] & 15);\nfloat big = float(k) * 268435456.0;\nuint u = uint(big);\n"
-        "uint v = u + 2147483648u;\nfloat back = float(v);\n"
-        "outp[i] = float(u >> 24u) + float(v >> 28u) * 512.0 + float(uint(float(k) * 2.75)) * 8192.0"
-        " + (back >= 2147483648.0 ? 524288.0 : 0.0);"
-    ),
+    "unsigned-float-conversion": integer_outputs.unsigned_float(),
     # An assignment is an expression whose value is the value stored, and chained assignments store right to left.
     "chained-assignment": Template(
         "float a;\nfloat b;\nfloat c;\na = b = c = float(iin[i]) * 2.0;\nint j;\nint k;\nj = k = iin[i] + 1;\n"
         "$vec2 v;\n$vec2 w;\nv = w = $vec2(1.0, float(j));\nc = (b = c + 1.0) * 2.0;\n"
-        "outp[i] = a + b * 32.0 + c * 1024.0 + float(k) * 65536.0 + (v.y == w.y ? 2097152.0 : 0.0);"
+        "bool stored = j == k && v.x == 1.0 && w.x == 1.0 && v.y == w.y && v.y == float(k);\n"
+        "outp[i] = a + b * 32.0 + c * 1024.0 + float(k) * 65536.0 + (stored ? 2097152.0 : 0.0);"
     ),
     # The default label comes first, and a case may be negative or share its statements with another.
     "switch-default-position": Template(
@@ -561,19 +557,25 @@ C_FAMILY = {
         "for (int k = 0; k < 3; k++) {\n    last = iin[i] + k;\n}\n$vec2 v;\nv.x = x;\nv.y = float(last);\n"
         "outp[i] = v.x + v.y * 16.0;"
     ),
-    # The extremes of int and uint, written in decimal and in hexadecimal.
+    # Shifts only expose the upper bits. Check each full literal against
+    # values assembled from smaller parts, retaining the signed-cast term.
     "integer-literal-limits": Template(
         "int hi = 2147483647;\nint lo = -2147483647 - 1;\nuint top = 4294967295u;\nuint mask = 0x80000000u;\n"
+        "bool intact = hi == ((65535 << 15) | 32767) && lo == -1073741824 - 1073741824"
+        " && top == ((65535u << 16u) | 65535u) && mask == (1u << 31u);\n"
         "int k = iin[i];\noutp[i] = float((hi - k) >> 24) + float(lo >> 28) * 256.0"
         " + float((top - uint(k)) >> 28u) * 4096.0 + float(mask >> 31u) * 65536.0"
-        " + float(int(0xFFFFFFF0u) + k) * 131072.0;"
+        " + float(int(0xFFFFFFF0u) + k) * 131072.0 + (intact ? 0.0 : 4194304.0);"
     ),
     # Unsigned vectors wrap, shift logically and divide without a sign.
+    # The high byte of d.y loses the remainder and can mask a bad b.y.
     "unsigned-vector-arithmetic": Template(
         "$uvec2 a = $uvec2(uint(iin[i]), 4294967295u);\n$uvec2 b = a * 3u + $uvec2(1u, 2u);\n"
         "$uvec2 c = (b >> $uvec2(1u, 28u)) | (a & $uvec2(8u, 8u));\n"
         "$uvec2 d = b / $uvec2(5u, 7u) + b % $uvec2(4u, 3u);\n"
-        "outp[i] = float(c.x) + float(c.y) * 64.0 + float(d.x) * 1024.0 + float(d.y >> 24u) * 65536.0;"
+        "bool intact = b.y == 0xffffffffu && d.y == 613566756u;\n"
+        "outp[i] = float(c.x) + float(c.y) * 64.0 + float(d.x) * 1024.0 + float(d.y >> 24u) * 65536.0"
+        " + (intact ? 0.0 : 4194304.0);"
     ),
     # Increments of an array element the input picks, of an index inside a subscript, and of vector components.
     "lvalue-increment": Template(
