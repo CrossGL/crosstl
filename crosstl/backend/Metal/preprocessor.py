@@ -525,7 +525,7 @@ class MetalPreprocessor(
 
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
-        code = write_statement_expressions(blank_comments(code))
+        code = write_statement_expressions(code)
         code = leading_result_types(code)
         code = literal_template_arguments(code)
         code = self._canonicalize_metal_library_matrix_typedefs(code)
