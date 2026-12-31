@@ -49,6 +49,8 @@ from .metal_buffer_component_stores import (
 )
 from .metal_buffer_resource_types import metal_generic_buffer_resource_types
 from .metal_grid_quads import collect_metal_grid_quad_widths
+from .metal_hlsl_functions import MetalHlslFunctionMixin
+from .metal_hlsl_resources import MetalHlslResourceMixin
 from .metal_imageblocks import (
     metal_attachment_imageblock_struct_names,
     metal_imageblock_layout_struct_names,
@@ -83,16 +85,36 @@ from .stage_utils import (
 class MetalProgramStateMixin:
     """State-preparation members of ``MetalCodeGen.render_rewritten_program``."""
 
+    def _index_metal_names_and_image_fences(self, ast):
+        # A custom collector can depend on the first collector's result.
+        if (
+            getattr(self.collect_metal_read_after_write_images, "__func__", None)
+            is not MetalHlslResourceMixin.collect_metal_read_after_write_images
+            or getattr(self.collect_metal_program_identifier_names, "__func__", None)
+            is not MetalHlslFunctionMixin.collect_metal_program_identifier_names
+            or getattr(self.iter_unique_ast_nodes, "__func__", None)
+            is not MetalHlslResourceMixin.iter_unique_ast_nodes
+        ):
+            self.metal_fenced_image_names = self.collect_metal_read_after_write_images(
+                ast
+            )
+            self.metal_program_identifier_names = (
+                self.collect_metal_program_identifier_names(ast)
+            )
+            return
+        names = set()
+        self.metal_fenced_image_names = self.collect_metal_read_after_write_images(
+            ast, identifiers=names
+        )
+        self.metal_program_identifier_names = names
+
     def reset_metal_program_resource_state(
         self,
         ast,
     ):
         """Reset the per-program resource, binding and stage-struct tables, and index the cbuffers."""
         self.metal_type_aliases = self.collect_metal_type_aliases(ast)
-        self.metal_fenced_image_names = self.collect_metal_read_after_write_images(ast)
-        self.metal_program_identifier_names = (
-            self.collect_metal_program_identifier_names(ast)
-        )
+        self._index_metal_names_and_image_fences(ast)
 
         self.texture_variables = []
         self.metal_device_coherent_textures = frozenset()

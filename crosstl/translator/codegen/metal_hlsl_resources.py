@@ -1065,29 +1065,43 @@ class MetalHlslResourceMixin:
             )
         return "".join(helpers)
 
-    def collect_metal_read_after_write_images(self, ast):
+    def collect_metal_read_after_write_images(self, ast, *, identifiers=None):
         """Names of storage images the program both loads and stores.
 
         A thread only observes its own earlier ``write`` to a read_write
         texture after a texture fence. ``True`` means every stored image needs
         one because a load goes through a name other than a global image.
+        At program setup, also record the identifiers seen on this walk.
         """
         loaded = set()
         stored = False
+        fence_all = False
         for node in self.iter_unique_ast_nodes(ast):
-            if not isinstance(node, FunctionCallNode):
+            if identifiers is not None:
+                name = getattr(node, "name", None)
+                if isinstance(name, str):
+                    identifiers.add(name)
+            if fence_all or not isinstance(node, FunctionCallNode):
                 continue
             name = self.function_call_name(node)
-            args = list(getattr(node, "args", []) or [])
             if name == "imageStore":
                 stored = True
-            if name != "imageLoad" or not args:
+            if name != "imageLoad":
+                continue
+            args = list(getattr(node, "args", []) or [])
+            if not args:
                 continue
             image = args[0]
             image_name = getattr(image, "name", None)
             if not isinstance(image, (IdentifierNode, VariableNode)) or not image_name:
-                return True
+                if identifiers is None:
+                    return True
+                # Later nodes can still name a generated temporary's spelling.
+                fence_all = True
+                continue
             loaded.add(image_name)
+        if fence_all:
+            return True
         if not stored:
             return set()
         global_images = {
