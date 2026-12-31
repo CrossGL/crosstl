@@ -50,16 +50,14 @@ class ProgramDeclarationMixin:
                 return True
         return False
 
-    def should_emit_stage_entry_attribute(self, func, stage_name, entry_name=None):
+    def should_emit_stage_entry_attribute(self, func, stage_name):
         """Whether the stage block's function keeps its HLSL name through ``@ stage_entry``.
 
         Every function the importer writes into a stage block is that stage's entry. CrossGL treats a stage
         function named ``main`` as the entry and needs ``@ stage_entry`` on any other, or it synthesizes an empty
         entry and the shader computes nothing.
         """
-        if entry_name is not None or getattr(func, "name", None) == "main":
-            return False
-        return bool(stage_name)
+        return bool(stage_name) and getattr(func, "name", None) != "main"
 
     def collect_flattened_stage_struct_names(self, ast):
         flattened = set()
@@ -537,6 +535,8 @@ class ProgramDeclarationMixin:
                 "image",
                 "iimage",
                 "uimage",
+                "i64image",
+                "u64image",
                 "feedbackTexture",
             )
         )

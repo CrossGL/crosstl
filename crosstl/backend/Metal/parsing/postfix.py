@@ -11,6 +11,7 @@ from ..MetalAst import (
     UnaryOpNode,
     VariableNode,
 )
+from ..signed_type_spellings import fold_integer_type_spellings
 from .parser_tables import (
     CAST_TYPE_QUALIFIER_NAMES,
     OPERATOR_OVERLOAD_TOKENS,
@@ -146,7 +147,7 @@ class MetalPostfixParsingMixin:
         if (
             self.current_token[0] == "IDENTIFIER"
             and self.current_token[1] == "template"
-            and self.peek(1)[0] in {"IDENTIFIER", "READ", "WRITE", "READ_WRITE"}
+            and self.peek(1)[0] == "IDENTIFIER"
         ):
             self.eat("IDENTIFIER")
 
@@ -404,4 +405,5 @@ class MetalPostfixParsingMixin:
                     grouped_depth -= 1
                 parts.append(token_value)
                 self.eat(token_type)
-        return parts
+        # Callers join the parts, so `unsigned int` has to be one word: `as_type<uint>`.
+        return fold_integer_type_spellings(parts)

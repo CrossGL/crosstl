@@ -23,10 +23,30 @@ from typing import Any, Sequence
 
 from .call_result_types import is_library_name
 
-__all__ = ["LibraryCallVisibility"]
+__all__ = ["LibraryCallVisibility", "found_from_global"]
 
 _IDENTIFIER = re.compile(r"(?:::\s*)?[A-Za-z_]\w*")
 _USING_NAME = re.compile(r"\busing\s+(?:::\s*)?(?:\w+\s*::\s*)+(\w+)\s*;")
+
+
+def found_from_global(preprocessor: Any, source: str, templates: Any) -> bool:
+    """Whether ``::name(x)`` may call one of ``templates``, one or a list of that name.
+
+    The global namespace has its own names and the ones that a ``using namespace`` in it brings in ([namespace.qual]).
+    """
+    found = {
+        str(template.namespace or "")
+        for template in (templates if isinstance(templates, list) else [templates])
+    }
+    if "" in found:
+        return True
+    visibility = preprocessor._metal_namespace_visibility(source)
+    return any(
+        not directive.declaration_namespace
+        and directive.scope_start == 0
+        and directive.target in found
+        for directive in visibility.using_namespace_directives
+    )
 
 
 class LibraryCallVisibility:

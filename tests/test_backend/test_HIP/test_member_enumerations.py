@@ -237,6 +237,8 @@ CASES |= {
         ),
         ("above UINT_MAX", declared("{ C = 0x100000000ULL }", "(int)(C >> 28);"), 16),
         ("below INT_MIN", declared("{ C = -4000000000 }", "(int)(C >> 28);"), -15),
+        ("long", declared("{ C = 1L << 33 }", "(int)(C >> 30);"), 8),
+        ("unsigned long", declared("{ C = ~0UL >> 24 }", "(int)(C >> 37);"), 7),
         ("INT_MIN", declared("{ C = 1 << 31, D }", "(C - D) * 10 + (C < 0);"), -9),
         ("implicit above INT_MAX", declared("{ A = -1, B = 0x7FFFFFFF, C }", BOTH), 8),
         (
@@ -533,8 +535,8 @@ def test_a_qualified_name_does_not_read_the_field_that_hides_it(tmp_path, extens
     path = tmp_path / f"program.{extension}"
     before = SPACE + reader("int M = 3; enum { C = 1 };", "oo::M")
     path.write_text(KERNEL % (before, BOTH), encoding="utf-8")
-    with pytest.raises(SyntaxError, match="'::'"):
-        crosstl.translate(str(path), backend="cuda")
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    assert run_on_host(tmp_path, code + CALLER, {"o": [0, 0]})["o"] == [7, 1]
 
 
 @pytest.mark.parametrize("target", ["metal", "directx", "opengl", "slang", "wgsl"])

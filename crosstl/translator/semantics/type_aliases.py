@@ -8,9 +8,9 @@ arguments, the element type of a vector such as ``vec2<real>``), turns a constru
 (``real(x)``, ``(real)x``, ``vec2<real>(x)``) into one through the aliased type, and drops the alias declarations. An
 alias of an alias resolves to the type at the end of the chain.
 
-The MSL generator declares a program-scope alias itself, so Metal output keeps the program's aliases, but for those of
-arrays and those that spell a built-in type, and only those of stages and blocks are resolved. Every other generator,
-and every pass that looks at the type of an operand, then reads no alias at all.
+The MSL generator can declare a program-scope alias itself, so Metal output keeps the aliases of pointers, functions
+and generic types. All others are resolved there too, because the passes choose conversions by the type of an operand:
+``typedef ushort T; T a;`` computes ``a - 5`` in ``int``. Every other generator then reads no alias at all.
 A block alias is visible from its declaration to the end of its block, and a variable, parameter or structure of the
 same name hides it, as in C. Two forms cannot be resolved faithfully and are refused with
 :class:`TypeAliasUnsupportedError`: an alias carrying a qualifier or attribute (``typedef const float cf;``), whose
@@ -27,7 +27,7 @@ from copy import deepcopy
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_type_names import vector_type_name
-from .hub_types import type_from_name, type_from_node
+from .hub_types import type_from_node
 from .sizeof_values import is_sizeof_call, operand_spelling
 
 __all__ = [
@@ -526,22 +526,32 @@ def _is_resource(type_node):
     return _RESOURCE.fullmatch(str(getattr(type_node, "name", "") or "")) is not None
 
 
-def _take_redundant_aliases(resolver, variables):
-    """Drop the aliases of arrays and resources and those that spell a built-in type; returns what each names.
+def _take_value_aliases(program, resolver, variables):
+    """Drop the aliases of numbers, vectors, matrices, structures, arrays and resources; returns what each names.
 
-    These languages write an array's extents behind the declared name, so no generator can put such an alias in the
-    place of a member's type. ``typedef unsigned int uint;`` names the type that ``uint`` is anyway. The generators
-    tell what to do with a texture or sampler from the name of its type.
+    A pass that looks up the type of an operand has to find the type itself. These languages also write an array's
+    extents behind the declared name, so no generator can put the alias of an array in the place of a member's type,
+    and the generators tell what to do with a texture or sampler from the name of its type. The generator itself checks
+    the fields that ``Alias { second: b, first: a }`` names.
     """
+    declared = {structure.name for structure in getattr(program, "structs", None) or []}
+    by_field = {
+        str(getattr(node.constructor_type, "name", node.constructor_type))
+        for node in program.walk()
+        if isinstance(node, A.ConstructorNode) and node.named_arguments
+    }
     env = {}
     for alias in list(variables):
         if not _is_alias(alias) or alias.qualifiers or alias.attributes:
             continue
-        named = type_from_name(alias.name)
+        named = alias.var_type
         if (
-            isinstance(alias.var_type, A.ArrayType)
-            or _is_resource(alias.var_type)
-            or (named is not None and named == type_from_node(alias.var_type))
+            isinstance(named, (A.ArrayType, A.MatrixType))
+            or _is_resource(named)
+            or type_from_node(named) is not None
+            or (isinstance(named, A.NamedType) and named.name in declared)
+            and not named.generic_args
+            and alias.name not in by_field
         ):
             env = resolver.declare(alias, env)
             variables.remove(alias)
@@ -576,7 +586,7 @@ def resolve_type_aliases(program, target, keep=True) -> int:
     env = {}
     if keep and target in NATIVE_PROGRAM_ALIAS_TARGETS:
         _resolve_alias_chains(resolver, variables or [])
-        env = _take_redundant_aliases(resolver, variables or [])
+        env = _take_value_aliases(program, resolver, variables or [])
     elif variables:
         env = resolver.declarations(variables, env)
     resolver.node(program, env)

@@ -73,6 +73,10 @@ SPIRV_MEMORY_QUALIFIERS = {
 # conversion.
 SPIRV_MESH_OUTPUT_BUILTINS = {
     "vertices": {
+        "gl_ClipDistance": "ClipDistance",
+        "sv_clipdistance": "ClipDistance",
+        "gl_CullDistance": "CullDistance",
+        "sv_culldistance": "CullDistance",
         "gl_Position": "Position",
         "sv_position": "Position",
         "gl_PointSize": "PointSize",

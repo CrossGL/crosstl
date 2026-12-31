@@ -103,6 +103,7 @@ class MetalSourceTypes:
         self.struct_fields = {} if struct_fields is None else struct_fields
         self._constants: dict[str, str] | None = None
         self._defined: dict[str, bool] = {}
+        self._structs: dict[str, Any] | None = None
 
     @functools.cached_property
     def code(self) -> str:
@@ -150,6 +151,15 @@ class MetalSourceTypes:
                 bases[name] = base
             seen.add(name)
         return bases
+
+    def structs(self, preprocessor: Any) -> Mapping[str, Any]:
+        """The definitions of the source's concrete structures by name."""
+        if self._structs is None:
+            self._structs = {
+                definition.name: definition
+                for definition in preprocessor._concrete_struct_snapshot(self.source)
+            }
+        return self._structs
 
     def defines(self, function: str) -> bool:
         """Whether the source defines a function or function template of this name."""
@@ -297,6 +307,7 @@ class _Typer:
             or self.pre._scalar_and_width(name) is not None
             or name.split("::")[-1] in self.source_types.struct_fields
             or _MATRIX_RE.fullmatch(name.split("::")[-1]) is not None
+            or name.split("::")[-1] in self.source_types.structs(self.pre)
         )
 
     def parse(self, text: str) -> _Parsed | None:
@@ -633,9 +644,10 @@ class _Typer:
             index += 1
             if suffix[0] in ".-" and suffix[1:2] not in {"-"}:
                 if index < len(remaining) and remaining[index][0] == "(":
+                    method = suffix.lstrip(".->")
                     current = _texture_method_type(
-                        self.pre, current, suffix.lstrip(".->")
-                    )
+                        self.pre, current, method
+                    ) or self._object_call_type(current, method, remaining[index])
                     index += 1
                 else:
                     current = self.environment.get(spelled) or self._member_type(
@@ -708,9 +720,52 @@ class _Typer:
 
     # Calls and constructions ----------------------------------------------------------------------------------------
 
+    def _object_call_type(
+        self, owner: str | None, method: str | None, group: str
+    ) -> str | None:
+        """The type of ``object.method(...)``, or of ``object(...)`` without a ``method``, for an object of ``owner``."""
+        if owner is None:
+            return None
+        structs = self.source_types.structs(self.pre)
+        name = _value_type(owner).removesuffix("*").strip()
+        struct = structs.get(name) or structs.get(name.split("::")[-1])
+        if struct is None:
+            return None
+        arguments = [
+            self.infer(argument)
+            for argument in self.pre._split_top_level_commas(group[1:-1])
+            if argument.strip()
+        ]
+        result = self.pre._member_call_result_type(struct, method, arguments, structs)
+        if result is None:
+            return self._lowered_member_type(
+                struct.name, method, [struct.name, *arguments]
+            )
+        return self.pre._canonicalize_struct_scoped_type(result, struct, structs)
+
+    def _lowered_member_type(
+        self, struct: str, method: str | None, arguments: list[str | None]
+    ) -> str | None:
+        """The type of a member call whose member is a function already: ``Scale__more(s).get(1)``."""
+        name = f"{struct}__{method or 'operator_call'}"
+        declared = self.return_types.get(name)
+        if declared or not isinstance(self.return_types, MetalReturnTypes):
+            return declared
+        results = {
+            result
+            for parameters, result in self.return_types.overloads.get(name, ())
+            if len(parameters) == len(arguments)
+        }
+        if len(results) == 1:
+            return results.pop()
+        return self.return_types.of_call(self.pre, name, arguments)
+
     def _call_type(self, callee: str, group: str) -> str | None:
         name, _, rest = callee.partition("<")
         name = name.strip()
+        if group[0] == "(" and name in self.environment:
+            # A name in scope hides the functions of its name, so this calls an object.
+            return self._object_call_type(self.environment[name], None, group)
         arguments = [
             argument.strip()
             for argument in self.pre._split_top_level_commas(group[1:-1])

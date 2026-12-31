@@ -24,6 +24,7 @@ from ..conditional_places import write_to_chosen_places
 from ..constant_buffers import pass_constant_buffers_as_values
 from ..cooperative_vectors import lower_cooperative_vectors
 from ..cube_images import lower_cube_images
+from ..debug_printf import write_debug_printf_values
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
@@ -33,11 +34,13 @@ from ..device_traps import refuse_device_traps
 from ..double_atomics import exchange_doubles
 from ..empty_constructors import fill_empty_constructors
 from ..endless_generic_structs import refuse_endless_generic_structs
+from ..entry_named_structs import rename_entry_named_structs
 from ..external_functions import resolve_external_functions
 from ..function_shadows import rename_function_shadows
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
 from ..host_pointer_structures import bind_host_pointers
+from ..image_atomic_formats import state_atomic_image_formats
 from ..inferred_locals import type_inferred_locals
 from ..lane_bit_casts import lower_lane_bit_casts
 from ..lane_matrices import lower_lane_matrices
@@ -60,8 +63,10 @@ from ..null_resources import lower_null_resource_tests
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import (
+    rename_array_overloads,
     rename_enum_overloads,
     rename_overloaded_functions,
+    rename_pointer_overloads,
     rename_reference_overloads,
 )
 from ..pointer_places import point_into_arrays
@@ -82,6 +87,7 @@ from ..resource_shadows import (
 )
 from ..resource_values import pass_resources_beside_values
 from ..resource_variables import name_resource_variables
+from ..resources_of_entries import tie_resources_to_entries
 from ..shared_atomic_types import (
     ATOMIC_TYPE_WORDS,
     write_atomic_types_as_scalars,
@@ -103,6 +109,8 @@ from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..table_arguments import pass_tables_by_value
 from ..template_assertions import resolve_template_assertions
+from ..tessellation_factors import write_tessellation_factor_functions
+from ..texel_storage_buffers import write_texel_buffers_as_storage
 from ..text_literals import write_character_literals, write_text_arguments
 from ..texture_buffers import read_texture_buffers
 from ..tuple_fields import refuse_tuple_fields
@@ -173,6 +181,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(("SwitchNode",)):
         declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
+    rename_entry_named_structs(program, report.target)
     rename_library_type_names(program, report.target)
     fill_generic_struct_defaults(program, report.target)
     refuse_endless_generic_structs(program)
@@ -180,9 +189,15 @@ def run(program, report, entry_point=None) -> None:
         lower_workgroup_collectives(program, report.target)
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
+    tie_resources_to_entries(program, report.target)
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
+    state_atomic_image_formats(program, report.target)
+    write_texel_buffers_as_storage(program, report.target)
+    write_tessellation_factor_functions(program, report.target)
     lower_struct_methods(program, report.target)
+    rename_pointer_overloads(program, report.target, report.source)
+    rename_array_overloads(program, report.target, report.source)
     pass_resources_beside_values(program, report.target)
     if report.may_use({"buffer_store"}):
         write_stored_values_as_assignments(program)
@@ -251,6 +266,10 @@ def run(program, report, entry_point=None) -> None:
     name_leading_type_arguments(program)
     lower_bit_reinterpretations(program, report.target)
     lower_lane_bit_casts(program, report.target)
+    if report.may_use({"printf", "opencl_printf"}) and write_debug_printf_values(
+        program, report.source, report.target
+    ):
+        report.add_names({"printf"})
     # These passes do not change what is reachable in the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
         with declared_types.shared_child_lists():

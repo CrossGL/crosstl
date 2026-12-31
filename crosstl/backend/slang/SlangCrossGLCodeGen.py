@@ -7,6 +7,11 @@ from crosstl.translator.entry_names import stage_entry_attribute
 from crosstl.translator.integer_literals import crossgl_legacy_octal
 from crosstl.translator.renames import renamed
 from crosstl.translator.stage_utils import requested_stage_name
+from crosstl.translator.wide_image_types import (
+    WIDE_IMAGE_FORMATS,
+    wide_element_kind,
+    wide_image_type,
+)
 
 from ..bit_field_members import BitFieldRun
 from ..import_refusals import SlangImportRefused
@@ -18,6 +23,7 @@ from ..storage_image_texels import (
     texel_attribute_arguments,
 )
 from .float_literals import check_float_literal_range
+from .integer_signs import SlangIntegerSigns
 from .slang_bit_field_initializers import refuse_bit_field_initializer_lists
 from .slang_buffer_layout_import import (
     COUNTED_BUFFER_METHODS,
@@ -146,6 +152,7 @@ class SlangToCrossGLConverter(
     SlangMatrixFillMixin,
     SlangStorageImageAccessMixin,
     SlangNarrowArithmeticMixin,
+    SlangIntegerSigns,
 ):
     """Serialize Slang backend AST nodes back into CrossGL source."""
 
@@ -770,6 +777,8 @@ class SlangToCrossGLConverter(
             "SV_InstanceID": "gl_InstanceID",
             # Draw parameters; slangc lowers them to SPIR-V's BuiltIn
             # BaseVertex, BaseInstance and DrawIndex.
+            "SV_VulkanVertexID": "gl_VertexIndex",
+            "SV_VulkanInstanceID": "gl_InstanceIndex",
             "SV_StartVertexLocation": "gl_BaseVertex",
             "SV_StartInstanceLocation": "gl_BaseInstance",
             "SV_DrawIndex": "gl_DrawID",
@@ -2344,6 +2353,7 @@ class SlangToCrossGLConverter(
         rhs = self.narrow_compound_right(
             node, self.generate_expression(node.right, is_main)
         )
+        rhs = self.inferred_sign_value(node, rhs)
         op = node.operator
         return f"{lhs} {op} {rhs}"
 
@@ -2444,7 +2454,7 @@ class SlangToCrossGLConverter(
     def infer_type_from_initializer(self, initializer):
         if isinstance(initializer, VectorConstructorNode):
             return initializer.type_name
-        return None
+        return self.integer_sign_type(initializer)
 
     def format_global_variable_qualifiers(self, node, has_initializer=False):
         if not has_initializer and any(
@@ -2733,6 +2743,9 @@ class SlangToCrossGLConverter(
     def generate_binary_expression(self, expr, is_main):
         raw_left = self.generate_expression(expr.left, is_main)
         raw_right = self.generate_expression(expr.right, is_main)
+        signs = self.integer_sign_operands(expr, raw_left, raw_right)
+        if signs is not None:
+            return f"{signs[0]} {expr.op} {signs[1]}"
         left, right = self.narrow_binary_operands(expr, raw_left, raw_right)
         if (
             left is raw_left
@@ -3314,6 +3327,9 @@ class SlangToCrossGLConverter(
             return None
         image_type = self.type_map.get(base_type)
         element = " ".join(str(storage_image_element_type(slang_type) or "").split())
+        wide = wide_image_type(image_type, element)
+        if wide is not None:
+            return wide
         match = re.fullmatch(
             r"(uint|dword|int)[1-4]?|vector\s*<\s*(uint|dword|int)\s*,\s*[1-4]\s*>",
             element,
@@ -3332,6 +3348,8 @@ class SlangToCrossGLConverter(
             "RWTexture1DArray",
             "RWTexture2D",
             "RWTexture2DArray",
+            "RWTexture2DMS",
+            "RWTexture2DMSArray",
             "RWTexture3D",
         }
     )
@@ -3349,10 +3367,12 @@ class SlangToCrossGLConverter(
         vtype = str(getattr(node, "vtype", "") or "")
         if vtype.split("<", 1)[0].strip() not in self.RUNTIME_FORMAT_STORAGE_TEXTURES:
             return []
+        named = False
         for attribute in getattr(node, "attributes", None) or []:
             name = str(attribute.get("name", "")).lower()
             if name not in IMAGE_FORMAT_ATTRIBUTES:
                 continue
+            named = True
             arguments = attribute.get("arguments", []) or []
             spelled = str(arguments[0]) if arguments else ""
             image_format = crossgl_image_format(spelled) if arguments else None
@@ -3366,7 +3386,10 @@ class SlangToCrossGLConverter(
             if image_format != "unknown":
                 return [f"@format({image_format})"]
             break
-        else:
+        wide = wide_element_kind(storage_image_element_type(vtype))
+        if wide is not None:
+            return [f"@format({WIDE_IMAGE_FORMATS[wide]})"]
+        if not named:
             inferred = slang_inferred_image_format(storage_image_element_type(vtype))
             if inferred is not None:
                 if crossgl_image_format(inferred) is None:

@@ -174,7 +174,7 @@ class ValueStepTypes(ScopedWalker):
         """Whether ``name``, which has the type ``declared`` in the current scope, is such a buffer."""
         return False
 
-    def visit(self, node):
+    def visit(self, node, slots=None):
         place = changed_place(node)
         if place is not None:
             if self.is_element(place) or self.stores_change(node):
@@ -186,8 +186,10 @@ class ValueStepTypes(ScopedWalker):
             self.visit_access(node)
         if isinstance(node, A.StatementNode) and not isinstance(node, A.AssignmentNode):
             return
+        if slots is None:
+            slots = child_slot_list(node)
         before = []
-        for slot in child_slot_list(node):
+        for slot in slots:
             child = get_child(node, *slot)
             if id(child) in self.holders:
                 self.holders[id(node)] = node
@@ -273,6 +275,17 @@ class ValueStepTypes(ScopedWalker):
         name = call_name(expression)
         if inferred is None and declared is None and name in self.scope.structs:
             return A.NamedType(name)
+        if (
+            inferred is None
+            and declared is None
+            and isinstance(expression, A.FunctionCallNode)
+        ):
+            returned = self.scope.functions.get(name)
+            if (
+                isinstance(returned, A.MatrixType)
+                or getattr(returned, "name", None) in self.scope.structs
+            ):
+                return returned
         if (
             inferred is None
             and declared is None

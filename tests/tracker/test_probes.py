@@ -1768,13 +1768,31 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
 def _operator_failure(name="unsigned-comparison"):
     if name == "unsigned-division":
         expected, rule = "0x41a00000", "unsigned quotient and remainder"
+    elif name == "unsigned-shift":
+        expected, rule = "0x41200000", "unsigned shifts"
+    elif name == "integer-to-float":
+        expected, rule = "0x4f7ffffd", "signed and unsigned integer conversions"
+    elif name == "signed-to-unsigned":
+        expected, rule = "0x43080000", "signed and unsigned integer casts"
+    elif name == "chained-assignment":
+        expected, rule = "0x4a1524a0", "chained assignments"
+    elif name == "integer-literal-limits":
+        expected, rule = "0xc9b0bc08", "integer literal boundaries"
+    elif name == "unsigned-vector-arithmetic":
+        expected, rule = "0x4a103f18", "unsigned vector arithmetic"
+    elif name == "bitwise-logic":
+        expected, rule = "0x40000000", "bitwise intermediates"
+    elif name == "unsigned-negation":
+        expected, rule = "0x43878000", "unsigned negations"
+    elif name == "unsigned-float-conversion":
+        expected, rule = "0x49178400", "float and unsigned conversions"
     elif name == "unsigned-wraparound":
         expected, rule = "0x4b512dfd", "wrapped sum, product and difference"
     else:
         expected, rule = "0x40c00000", "comparison mask"
     return _supported(
         name,
-        category="operator",
+        category="type" if name == "integer-literal-limits" else "operator",
         unrun=[
             "on vulkan-lavapipe, its native probe diverged from the expected output\n"
             f"the native {name} wrote 0x40800000 at word 3, "
@@ -1784,7 +1802,21 @@ def _operator_failure(name="unsigned-comparison"):
 
 
 @pytest.mark.parametrize(
-    "name", ["unsigned-comparison", "unsigned-division", "unsigned-wraparound"]
+    "name",
+    [
+        "unsigned-comparison",
+        "unsigned-division",
+        "unsigned-shift",
+        "integer-to-float",
+        "signed-to-unsigned",
+        "chained-assignment",
+        "integer-literal-limits",
+        "unsigned-vector-arithmetic",
+        "bitwise-logic",
+        "unsigned-negation",
+        "unsigned-float-conversion",
+        "unsigned-wraparound",
+    ],
 )
 def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
     host = "vulkan-lavapipe"
@@ -1799,11 +1831,12 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
         )
 
     failed = _operator_failure(name)
+    category = failed["category"]
     initial = scan(*[failed] * len(targets))
     (finding,) = initial.findings
     assert finding.key == f"pair-check/hlsl/runtime/{host}"
     assert items_of(finding.body) == {
-        f"runtime/{host}/hlsl/{target}/operator/{name}" for target in targets
+        f"runtime/{host}/hlsl/{target}/{category}/{name}" for target in targets
     }
     issue = _issue(finding)
     assert not _plan(initial, issue)
@@ -1811,11 +1844,11 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
     assert unseen.kind == "edit" and unseen.key == finding.key
     assert items_of(unseen.body) == items_of(issue.body)
     # The only remaining failing target retains the original report key.
-    passed = _supported(name, category="operator", runtime=host)
+    passed = _supported(name, category=category, runtime=host)
     partial = [passed] * (len(targets) - 1)
     (edited,) = _plan(scan(*partial, failed), issue)
     assert edited.kind == "edit" and edited.key == finding.key
-    assert items_of(edited.body) == {f"runtime/{host}/hlsl/wgsl/operator/{name}"}
+    assert items_of(edited.body) == {f"runtime/{host}/hlsl/wgsl/{category}/{name}"}
     assert not _plan(scan(*partial), issue)
     assert not _plan(scan(*partial, passed | {"runtime": ""}), issue)
     assert not _plan(scan(*partial, passed | {"runtime": "d3d12-warp"}), issue)
@@ -1824,7 +1857,21 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
 
 
 @pytest.mark.parametrize(
-    "name", ["unsigned-comparison", "unsigned-division", "unsigned-wraparound"]
+    "name",
+    [
+        "unsigned-comparison",
+        "unsigned-division",
+        "unsigned-shift",
+        "integer-to-float",
+        "signed-to-unsigned",
+        "chained-assignment",
+        "integer-literal-limits",
+        "unsigned-vector-arithmetic",
+        "bitwise-logic",
+        "unsigned-negation",
+        "unsigned-float-conversion",
+        "unsigned-wraparound",
+    ],
 )
 def test_operator_causes_and_compiler_errors_stay_separate(name):
     failed = _operator_failure(name)
@@ -1841,11 +1888,16 @@ def test_operator_causes_and_compiler_errors_stay_separate(name):
             ).findings
         }
 
+    other_category = "operator" if failed["category"] == "type" else "type"
+    assert keys(failed | {"category": other_category}) == {
+        "pair-check/gles/runtime/vulkan-lavapipe"
+    }
+    expected = reason.partition("expected 0x")[2][:8]
     for changed in (
         reason.replace("a" * 64, "b" * 64),
         reason.replace("word 3", "word 4"),
         reason.replace("40800000", "40800001"),
-        reason.replace("expected 0x4", "expected 0x5"),
+        reason.replace(expected, "3f800000"),
     ):
         assert keys(failed, failed | {"unrun": [changed]}) == {
             "pair-check/gles/runtime/vulkan-lavapipe",
@@ -1864,7 +1916,16 @@ def test_operator_causes_and_compiler_errors_stay_separate(name):
     }
     # The last written word is part of the reference. A write into the
     # output guard does not prove that the same operation failed.
-    length = 256 if name == "unsigned-wraparound" else 64
+    length = (
+        256
+        if name in (
+            "unsigned-wraparound",
+            "bitwise-logic",
+            "unsigned-negation",
+            "unsigned-float-conversion",
+        )
+        else 64
+    )
     last = failed | {"unrun": [reason.replace("word 3", f"word {length - 1}")]}
     guard = failed | {"unrun": [reason.replace("word 3", f"word {length}")]}
     assert keys(last, last) == {"pair-check/hlsl/runtime/vulkan-lavapipe"}

@@ -33,14 +33,28 @@ Left alone, so that the existing handling (or refusal) applies:
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Iterator
+
+from .tag_operands import tag_operands_as_values
+from .trait_alias_templates import (
+    expand_trait_alias_templates,
+    find_trait_alias_templates,
+)
 
 _TAG_RE = re.compile(
     r"(?<![\w:.])(?P<qualifier>(?:::\s*)?metal\s*::\s*)?"
     r"(?P<name>bool_constant|integral_constant|true_type|false_type)\b"
 )
+_TAG_NAMES = ("bool_constant", "integral_constant", "true_type", "false_type")
+_ALIAS_TARGET_RE = re.compile(
+    r"(?P<qualifier>(?:::\s*)?metal\s*::\s*)?"
+    r"(?P<name>integral_constant|bool_constant)\s*<[^<>;]*>"
+)
 _USING_METAL_RE = re.compile(r"\busing\s+namespace\s+metal\s*;")
 _BASE_CLAUSE_RE = re.compile(r"\b(?:struct|class)\b[^;{}()]*:[^;{}]*$")
+_LITERAL_TAG_RE = re.compile(
+    r"(?:(?:::\s*)?metal\s*::\s*)?integral_constant\s*<\s*\w+\s*,\s*(?:true|false|-?\d+)\s*>"
+)
 _INTEGRAL_TYPES = {
     "bool": "bool",
     "char": "char",
@@ -85,6 +99,9 @@ def _declares_name(masked: str, name: str) -> bool:
 
 def _integral_value(preprocessor: Any, text: str) -> int | None:
     stripped = text.strip()
+    if "_v" in stripped:
+        # `bool_constant<is_integral_v<int>>` of an instance names concrete types.
+        stripped = preprocessor._fold_concrete_type_trait_values(stripped).strip()
     if stripped in {"true", "false"}:
         return 1 if stripped == "true" else 0
     ok, value = preprocessor._evaluate_static_integral_expression(stripped)
@@ -126,16 +143,25 @@ def _struct_name(value_type: str, value: int) -> str:
     return f"metal_integral_constant_{value_type}_{spelled}"
 
 
-def _struct_definition(name: str, value_type: str, value: int) -> str:
+def _literal(value_type: str, value: int) -> str:
     if value_type == "bool":
-        rendered = "true" if value else "false"
-    elif value_type in {"uint", "ulong", "uchar", "ushort"}:
-        rendered = f"{value}u"
-    else:
-        rendered = str(value)
+        return "true" if value else "false"
+    if value_type in {"uint", "ulong", "uchar", "ushort"}:
+        return f"{value}u"
+    return str(value)
+
+
+def _rendered_value(value_type: str, value: int) -> str:
+    """An operand with the type and value of the constant."""
+
+    literal = _literal(value_type, value)
+    return literal if value_type in {"bool", "uint"} else f"{value_type}({literal})"
+
+
+def _struct_definition(name: str, value_type: str, value: int) -> str:
     return (
         f"struct {name} {{\n"
-        f"  static constexpr constant {value_type} value = {rendered};\n"
+        f"  static constexpr constant {value_type} value = {_literal(value_type, value)};\n"
         f"}};\n"
     )
 
@@ -148,23 +174,20 @@ def _insertion_point(code: str, masked: str) -> int:
     return includes[-1].end() if includes else 0
 
 
-def concretize_integral_constant_tags(preprocessor: Any, code: str) -> str:
-    """Replace concrete library integral-constant tags by synthesized structs."""
+def is_library_tag_type(type_text: str) -> bool:
+    """Whether ``type_text`` is an ``integral_constant`` of a literal, as :func:`library_tag_spellings` writes it."""
 
-    if not any(
-        name in code
-        for name in ("bool_constant", "integral_constant", "true_type", "false_type")
-    ):
-        return code
+    return _LITERAL_TAG_RE.fullmatch(type_text) is not None
+
+
+def _library_tags(preprocessor: Any, code: str) -> Iterator[tuple[int, int, str, list]]:
+    """The start, end, name and arguments of each library tag type in ``code`` outside base clauses."""
+
+    if not any(name in code for name in _TAG_NAMES):
+        return
     masked = preprocessor._mask_comments_and_literals(code)
     opens_metal = _USING_METAL_RE.search(masked) is not None
-    user_declared = {
-        name
-        for name in ("bool_constant", "integral_constant", "true_type", "false_type")
-        if _declares_name(masked, name)
-    }
-    replacements: list[tuple[int, int, str]] = []
-    definitions: dict[str, str] = {}
+    user_declared = {name for name in _TAG_NAMES if _declares_name(masked, name)}
     for match in _TAG_RE.finditer(masked):
         name = match.group("name")
         if match.group("qualifier") is None and (
@@ -187,15 +210,72 @@ def concretize_integral_constant_tags(preprocessor: Any, code: str) -> str:
                 continue
             arguments = preprocessor._split_top_level_commas(code[angle + 1 : close])
             end = close + 1
+        yield match.start(), end, name, arguments
+
+
+def library_tag_aliases(preprocessor: Any, code: str) -> dict[str, list]:
+    """The alias templates of ``code`` that name a library tag, ``using Int = metal::integral_constant<int, n>``."""
+
+    if "_constant" not in code:
+        return {}
+    masked = preprocessor._mask_comments_and_literals(code)
+    opens_metal = _USING_METAL_RE.search(masked) is not None
+
+    def names_the_library(target: str) -> bool:
+        match = _ALIAS_TARGET_RE.fullmatch(target)
+        return match is not None and (
+            match["qualifier"] is not None
+            or (opens_metal and not _declares_name(masked, match["name"]))
+        )
+
+    return {
+        name: declared
+        for name, declared in find_trait_alias_templates(preprocessor, code).items()
+        if all(names_the_library(alias.target) for alias in declared)
+    }
+
+
+def library_tag_spellings(preprocessor: Any, code: str) -> str:
+    """``code`` with each library tag type written as ``metal::integral_constant<type, value>``."""
+
+    replacements: list[tuple[int, int, str]] = []
+    for start, end, name, arguments in _library_tags(preprocessor, code):
+        identity = _tag_identity(preprocessor, name, arguments)
+        if identity is not None:
+            value_type, value = identity
+            if value_type == "bool":
+                value = "true" if value else "false"
+        elif name == "bool_constant" and len(arguments) == 1:
+            value_type, value = "bool", arguments[0].strip()
+        else:
+            continue
+        spelled = f"metal::integral_constant<{value_type}, {value}>"
+        replacements.append((start, end, spelled))
+    return preprocessor._apply_text_replacements(code, replacements)
+
+
+def concretize_integral_constant_tags(preprocessor: Any, code: str) -> str:
+    """Replace concrete library integral-constant tags by synthesized structs."""
+
+    code = expand_trait_alias_templates(
+        preprocessor, code, library_tag_aliases(preprocessor, code)
+    )
+    replacements: list[tuple[int, int, str]] = []
+    definitions: dict[str, str] = {}
+    values: dict[str, str] = {}
+    for start, end, name, arguments in _library_tags(preprocessor, code):
         identity = _tag_identity(preprocessor, name, arguments)
         if identity is None:
             continue
         struct_name = _struct_name(*identity)
         definitions.setdefault(struct_name, _struct_definition(struct_name, *identity))
-        replacements.append((match.start(), end, struct_name))
+        values[struct_name] = _rendered_value(*identity)
+        replacements.append((start, end, struct_name))
     if not replacements:
         return code
-    rewritten = preprocessor._apply_text_replacements(code, replacements)
+    rewritten = tag_operands_as_values(
+        preprocessor, preprocessor._apply_text_replacements(code, replacements), values
+    )
     point = _insertion_point(
         rewritten, preprocessor._mask_comments_and_literals(rewritten)
     )
@@ -232,6 +312,9 @@ def library_tag_value_type(preprocessor: Any, expression: str) -> str | None:
         if close != len(type_text.rstrip()) - 1:
             return None
         arguments = preprocessor._split_top_level_commas(type_text[angle + 1 : close])
-    if _tag_identity(preprocessor, name_match.group("name"), arguments) is None:
+    identity = _tag_identity(preprocessor, name_match.group("name"), arguments)
+    if identity is None:
         return None
+    if arguments and "_v" in arguments[-1]:
+        type_text = f"metal::integral_constant<{identity[0]}, {_literal(*identity)}>"
     return preprocessor._normalize_template_argument_text(type_text)

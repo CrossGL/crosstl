@@ -86,7 +86,7 @@ void nothing(inout Payload p) {{ p.distance = -1; }}
     assert "_Resources {" not in code
     hit, sky, nothing = (
         re.search(rf"void {name}\(.*?\n\}}\n", code, re.S)[0]
-        for name in ("closesthit_main", "miss_main", "miss_main_2")
+        for name in ("hit", "sky", "nothing")
     )
     # Each names the members that it reads.
     assert "crossgl_resources.colors" in hit and "resources.light" not in hit
@@ -335,7 +335,7 @@ void main() {
 
 def test_ray_flags_select_the_intersectors_settings(tmp_path):
     code = translate(tmp_path, RAYGEN.replace("FLAGS", "options"))
-    trace = re.search(r"void crossgl_trace_ray\(.*?\n\}\n", code, re.S)[0]
+    trace = re.search(r"uint crossgl_find_hit\(.*?\n\}\n", code, re.S)[0]
     settings = re.findall(r"tracer\.(\w+)\(", trace)
     assert settings == [
         "force_opacity",

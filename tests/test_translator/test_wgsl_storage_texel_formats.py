@@ -16,6 +16,7 @@ from crosstl.translator.codegen.wgsl_storage_texel_formats import (
     WGSL_STORAGE_TEXEL_FORMATS,
 )
 from crosstl.translator.validation import IMAGE_FORMAT_METADATA_NAMES
+from crosstl.translator.wide_image_types import WIDE_FORMAT_SCALARS
 
 
 def naga_checked(tmp_path, wgsl):
@@ -76,10 +77,14 @@ def test_storage_image_texel_format(tmp_path, declaration, value, expected):
 
 
 def test_every_crossgl_image_format_has_a_wgsl_texel_format():
-    assert set(WGSL_STORAGE_TEXEL_FORMATS) == set(IMAGE_FORMAT_METADATA_NAMES)
+    # naga has texels of unsigned 64-bit integers only.
+    assert set(WGSL_STORAGE_TEXEL_FORMATS) == IMAGE_FORMAT_METADATA_NAMES - {"r64i"}
 
 
-@pytest.mark.parametrize("image_format", sorted(IMAGE_FORMAT_METADATA_NAMES))
+# Images of 64-bit integers have atomic operations only: tests/test_translator/test_wide_images.py.
+@pytest.mark.parametrize(
+    "image_format", sorted(IMAGE_FORMAT_METADATA_NAMES - set(WIDE_FORMAT_SCALARS))
+)
 def test_named_formats_validate(tmp_path, image_format):
     wgsl_format = WGSL_STORAGE_TEXEL_FORMATS[image_format]
     if wgsl_format.endswith("uint"):

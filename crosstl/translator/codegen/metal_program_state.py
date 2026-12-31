@@ -4,6 +4,7 @@ from ..ast import (
     StructNode,
 )
 from ..semantics.rewrite import pure_user_function_names
+from ..semantics.unsigned_promotion import promote_in_generic_copies
 from .array_utils import (
     collect_literal_int_constants,
     collect_struct_member_types,
@@ -111,7 +112,6 @@ class MetalProgramStateMixin:
         self.metal_hlsl_register_bindings_by_id = {}
         self.metal_program_scope_value_globals = set()
         self.metal_program_scope_groupshared_globals = set()
-        self.metal_native_width_globals = set()
         self.metal_lowered_program_scope_groupshared_globals_by_function = {}
         self.metal_lowered_program_scope_groupshared_global_ids = set()
         self.metal_forwarded_thread_private_globals = {}
@@ -276,7 +276,6 @@ class MetalProgramStateMixin:
         self.current_metal_mesh_grid_properties_parameter = None
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.metal_ray_payload_parameter_types = set()
         self.function_metal_mesh_dispatch_contexts = {}
@@ -548,8 +547,6 @@ class MetalProgramStateMixin:
         self.required_metal_ray_desc_runtime = False
         self.required_metal_ray_query_helpers = set()
         self.local_variable_types = {}
-        self.current_metal_native_width_local_array_declaration_ids = set()
-        self.current_metal_native_width_names = set()
         self.current_metal_graphics_builtin_parameter_names = {}
 
     def collect_metal_buffer_block_layouts(
@@ -669,6 +666,9 @@ class MetalProgramStateMixin:
                 **metal_generic_buffer_resource_types(self, global_vars),
             },
             ast=ast,
+        )
+        promote_in_generic_copies(
+            ast, generic_function_specializations.values(), "metal"
         )
         self.function_return_types.update(
             {

@@ -14,6 +14,7 @@ from ..semantics.shader_records import (
     is_shader_record_buffer,
     shader_record_memory_layout,
 )
+from ..wide_image_types import STORAGE_IMAGE_PREFIXES
 from .array_utils import (
     evaluate_literal_int_expression,
     parse_array_type,
@@ -709,7 +710,7 @@ class OpenGLStructuredBufferMixin:
         return (
             mapped_type != "sampler"
             and self.is_opaque_resource_type(mapped_type)
-            and not mapped_type.startswith(("image", "iimage", "uimage"))
+            and not mapped_type.startswith(STORAGE_IMAGE_PREFIXES)
         )
 
     def is_storage_image_type(self, vtype):

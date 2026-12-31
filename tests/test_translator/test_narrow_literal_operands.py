@@ -54,8 +54,7 @@ def test_slang_scalar_operation_with_an_int_literal_is_an_int_operation(tmp_path
     # ``a = 100`` gives 200 and 101, not the 8-bit -56 and 101; a narrow operand pair still wraps at 8 bits.
     assert "outp[0] = float(a * 2);" in metal
     assert "outp[1] = float(a + 1);" in metal
-    # The Slang importer (#4971) writes the 8-bit product as an int product converted back to int8_t.
-    assert "char(int(a * int(char(int(3)))))" in metal
+    assert "float(char(a * char(3)))" in metal
 
 
 @pytest.mark.parametrize("backend", ["metal", "directx"])
@@ -88,7 +87,7 @@ def test_glsl_vector_operation_with_an_int_literal_widens_the_vector(tmp_path):
     assert "char2(v * 2)" not in metal
     assert "as_type<uint2>(int2(v)) * 2u" in metal
     # Two narrow operands keep the 8-bit operation of GLSL.
-    assert "int2(char2(v * s))" in metal
+    assert "char2 v = " in metal and "float((v * s).x)" in metal
 
 
 def test_float_literal_operand_of_a_narrow_integer_is_a_float_operation(tmp_path):
@@ -106,7 +105,7 @@ def test_float_literal_operand_of_a_narrow_integer_is_a_float_operation(tmp_path
 def test_hlsl_int_literal_operand_keeps_the_narrow_width(tmp_path):
     body = "    int16_t a = int16_t(iin[id.x]);\n    outp[0] = float(a * 2);\n"
     metal = translate(tmp_path, ".hlsl", HLSL_PRELUDE, body, "metal")
-    assert "short(int(uint(a) * uint(int(short(int(2))))))" in metal
+    assert "float(short(uint(a) * uint(short(2))))" in metal
 
 
 def test_slang_float_literal_beside_half_is_a_float_operation(tmp_path):

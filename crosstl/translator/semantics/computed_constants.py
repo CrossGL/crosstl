@@ -147,6 +147,8 @@ def _calls_a_function(node, constructors):
     name = str(call_name(node))
     return (
         name not in constructors
+        # The state of a sampler that the program fixes.
+        and name != "sampler"
         and name not in _BIT_CASTS
         and type_from_name(name) is None
         and _MATRIX.fullmatch(name) is None

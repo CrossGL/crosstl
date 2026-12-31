@@ -8,6 +8,9 @@ import re
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
+from crosstl.translator import parse
+from crosstl.translator.semantics.chosen_locals import gather_chosen_locals
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tools.coverage import validators
 
@@ -369,6 +372,27 @@ def test_cuda_kernels_swap_local_arrays(tmp_path, target):
     assert values[0] == [44.0]
 
 
+# One call passes the pointer itself. The other two pass indices into
+# different sets of local arrays. Keep the ordinary function and both forms.
+MIXED = """
+static int first(thread const int* p) { return p ? p[0] : -1; }
+static int encode(int x) { return 2 * x + 1; }
+kernel void k(device int* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    int a[2] = {1, 2}, b[3] = {3, 4, 5}, c[4] = {6, 7, 8, 9}, direct[2] = {10, 11};
+    thread int* left = (i & 1) ? a : b;
+    thread int* right = i >= 2 ? c : nullptr;
+    out[i + 1] = encode(100 * first(left) + 10 * first(right) + first(direct));
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_helper_has_a_plain_call_and_two_different_array_shapes(tmp_path, target):
+    before = [701, -20, -20, -20, -20, 171, -16]
+    (actual,) = kernel_values(tmp_path, MIXED, target, [("i", before)], 4)
+    assert list(actual) == [701, 601, 201, 741, 341, 171, -16]
+
+
 # The helper adds to the variable that its pointer reads.
 ALIASED = """
 static void add(thread const float* p, thread float& total) { total += p[0]; total += p[0]; }
@@ -387,3 +411,78 @@ def test_a_pointer_to_what_is_also_passed_by_reference_is_refused(tmp_path, targ
     path.write_text(ALIASED)
     with pytest.raises((ValueError, NotImplementedError)):
         crosstl.translate(str(path), backend=target)
+
+
+NAMES = """
+shader NullArgument {
+    int take(int* p) { return 7; }
+    int readValue(bool enabled) {
+        int value = 1;
+        int* current = &value;
+        int* saved = nullptr;
+        int n = take(ARGUMENT);
+        STATEMENT
+        return n;
+    }
+    compute {
+        layout(local_size_x=1) in;
+        buffer int* values;
+        void main() { values[0] = readValue(true); }
+    }
+}
+"""
+
+
+def _passing(argument="saved", statement=""):
+    return parse(NAMES.replace("ARGUMENT", argument).replace("STATEMENT", statement))
+
+
+def test_a_named_pointer_alone_does_not_copy_every_function():
+    program = _passing()
+    original = [f.body for f in program.functions]
+    gather_chosen_locals(program, "vulkan")
+    assert len(program.functions) == len(original)
+    assert all(f.body is body for f, body in zip(program.functions, original))
+
+
+@pytest.mark.parametrize("argument", ["nullptr", "0", "cast"])
+def test_a_null_argument_still_selects_a_specialization(argument):
+    program = _passing("0" if argument == "cast" else argument)
+    take, caller = program.functions
+    call = next(n for n in caller.body.walk() if isinstance(n, A.FunctionCallNode))
+    if argument == "cast":
+        call.arguments[0] = A.PointerReinterpretNode(
+            call.arguments[0], take.parameters[0].param_type
+        )
+    gather_chosen_locals(program, "vulkan")
+    specialized, caller = program.functions
+    call = next(n for n in caller.body.walk() if isinstance(n, A.FunctionCallNode))
+    assert not specialized.parameters and not call.arguments
+    assert call.function.name == specialized.name
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "if (current) n++;",
+        "n += current ? 1 : 0;",
+        "if (!current) n++;",
+        "if (current == nullptr) n++;",
+        "if (nullptr != current) n++;",
+        "if (current && enabled) n++;",
+        "if (enabled || current) n++;",
+    ],
+)
+def test_a_named_null_argument_keeps_other_pointer_tests(statement):
+    program = _passing(statement=statement)
+    caller = program.functions[1]
+
+    def reads_current():
+        return any(
+            isinstance(n, A.IdentifierNode) and n.name == "current"
+            for n in caller.body.walk()
+        )
+
+    assert reads_current()
+    gather_chosen_locals(program, "vulkan")
+    assert not reads_current()

@@ -4,7 +4,6 @@ from ...backend.common_ast import VariableNode as BackendVariableNode
 from ..ast import (
     ArrayAccessNode,
     BinaryOpNode,
-    FunctionCallNode,
     IdentifierNode,
     NamedType,
     PointerType,
@@ -34,10 +33,7 @@ from .metal_buffer_handle_values import (
     is_metal_buffer_handle_type,
     metal_buffer_handle_pointer_type,
 )
-from .metal_narrow_storage_views import (
-    native_width_local_declaration_ids,
-    pointed_names,
-)
+from .metal_narrow_vectors import NARROW_COMPONENTS
 from .stage_utils import (
     function_stage_name,
     normalize_stage_name,
@@ -226,7 +222,7 @@ class MetalLocalDeclarationMixin:
                 if (
                     layout_member is not None
                     and layout_member.read_conversion
-                    and layout_member.array_count is None
+                    and not layout_member.dimensions
                 ):
                     reference = f"{layout_member.read_conversion}({reference})"
                 references[member_name] = reference
@@ -578,76 +574,8 @@ class MetalLocalDeclarationMixin:
     def local_variable_type_node(self, stmt):
         return getattr(stmt, "var_type", None) or getattr(stmt, "vtype", None)
 
-    def metal_native_width_local_array_declaration_ids(self, func):
-        viewed = native_width_local_declaration_ids(self, func)
-        declarations = {}
-        for current in self.metal_render_walks.body_nodes_of_type(
-            func, (VariableNode, BackendVariableNode)
-        ):
-            name = getattr(current, "name", None)
-            declared_type = self.local_variable_declared_type(current)
-            base_type, array_suffix = split_array_type_suffix(
-                self.type_name_string(declared_type)
-            )
-            native_type = self.metal_native_narrow_bitcast_storage_type(base_type)
-            if name and array_suffix and native_type is not None:
-                declarations.setdefault(name, []).append((current, native_type))
-        if not declarations:
-            return viewed
-
-        required = viewed
-        for current in self.metal_render_walks.body_nodes_of_type(
-            func, FunctionCallNode
-        ):
-            function_name = self.function_call_name(current)
-            arguments = list(
-                getattr(current, "arguments", getattr(current, "args", [])) or []
-            )
-            parameters = self.metal_user_function_parameter_nodes_for_call(
-                function_name,
-                arguments,
-            )
-            if parameters is None:
-                continue
-            for index, argument in enumerate(arguments):
-                if index >= len(parameters):
-                    continue
-                candidates = [
-                    declaration
-                    for name in pointed_names(self, argument)
-                    for declaration in declarations.get(name, ())
-                ]
-                if not candidates:
-                    continue
-                parameter = parameters[index]
-                parameter_type = getattr(
-                    parameter,
-                    "param_type",
-                    getattr(parameter, "vtype", None),
-                )
-                if not isinstance(parameter_type, PointerType):
-                    continue
-                pointee_type = parameter_type.pointee_type
-                native_pointee = self.metal_native_narrow_bitcast_storage_type(
-                    pointee_type
-                )
-                if native_pointee is None:
-                    continue
-                required.update(
-                    id(declaration)
-                    for declaration, native_type in candidates
-                    if native_type == native_pointee
-                )
-        return required
-
     def metal_local_storage_declaration_type(self, node, declared_type):
-        """Map local storage while preserving proven native array element widths.
-
-        Arithmetic values intentionally use CrossGL's widened fixed-width integer
-        mapping.  Metal threadgroup storage retains its native physical ABI, and a
-        fixed local array passed to a ``thread T*`` helper must retain the helper's
-        ``char``/``uchar``/``short``/``ushort`` pointee width.
-        """
+        """The MSL type that a local is declared with."""
         packed_pointee = self.metal_packed_pointer_locals.get(id(node))
         if packed_pointee is not None:
             return f"{packed_pointee}*"
@@ -672,24 +600,7 @@ class MetalLocalDeclarationMixin:
             # Expanding source `auto` must not look up a same-named value.
             tag = "union" if aggregate_type in self.metal_union_layouts else "struct"
             mapped_type = f"{tag} {aggregate_type}{array_suffix}"
-        if (
-            self.local_variable_address_space(node) != "threadgroup"
-            and id(node)
-            not in self.current_metal_native_width_local_array_declaration_ids
-        ):
-            return mapped_type
-
-        self.current_metal_native_width_names.add(getattr(node, "name", None))
-        return self.metal_native_storage_declaration_type(declared_type, mapped_type)
-
-    def metal_native_storage_declaration_type(self, declared_type, mapped_type):
-        """Keep the native element width and dimensions of an addressable object."""
-        source_type = self.type_name_string(declared_type)
-        base_type, array_suffix = split_array_type_suffix(source_type)
-        native_type = self.metal_native_narrow_bitcast_storage_type(base_type)
-        if native_type is None:
-            return mapped_type
-        return f"{native_type}{array_suffix}"
+        return mapped_type
 
     def array_indirect_element_type_node(self, raw_type):
         if not self.is_array_type_node(raw_type):
@@ -760,10 +671,6 @@ class MetalLocalDeclarationMixin:
                 "float*",
             )
         pointee_type = self.map_type(self.convert_type_node_to_string(pointee))
-        if self.local_variable_address_space(node) != "thread":
-            pointee_type = (
-                self.metal_native_narrow_bitcast_storage_type(pointee) or pointee_type
-            )
         return f"{pointee_type}*"
 
     def local_variable_inherits_readonly_initializer(self, node):
@@ -1172,7 +1079,7 @@ class MetalLocalDeclarationMixin:
 
         type_name = self.local_variable_declared_type(node)
         mapped_type = self.map_type(type_name)
-        if mapped_type not in {"int", "uint"}:
+        if mapped_type not in {"int", "uint"} | NARROW_COMPONENTS:
             return False
         return (
             self.literal_int_value(

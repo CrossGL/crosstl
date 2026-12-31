@@ -41,7 +41,7 @@ RANGE_CHANGING_UNARY = frozenset({"-", "~"})
 # Operators whose result keeps the type of a narrow vector operand.
 _TYPED_BINARY = RANGE_CHANGING_BINARY | {"&", "|", "^", ">>"}
 _SHIFTS = frozenset({"<<", ">>"})
-_TYPED_UNARY = RANGE_CHANGING_UNARY | {"+"}
+_TYPED_UNARY = RANGE_CHANGING_UNARY | {"+", "++", "--"}
 
 
 @dataclass(frozen=True)

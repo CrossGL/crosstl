@@ -1078,10 +1078,13 @@ EXTERNAL_FIXTURES = [
         "roundtrip": True,
         "contains": [
             "const int bytes_per_pack = 4;",
-            "int16 get_bytes_per_pack_32()",
-            "return 32 / 8;",
         ],
-        "not_contains": ["get_bytes_per_pack<32>", "get_bytes_per_pack_u3c32_u3e"],
+        # The call is computed, so nothing needs a function for 32.
+        "not_contains": [
+            "get_bytes_per_pack<32>",
+            "get_bytes_per_pack_32",
+            "get_bytes_per_pack_u3c32_u3e",
+        ],
         "source": (
             """
             // Reduced from MLX fp_qmv_fast_impl:

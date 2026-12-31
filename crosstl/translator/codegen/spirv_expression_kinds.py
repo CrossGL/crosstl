@@ -6,6 +6,7 @@ from ..ast import (
     AssignmentNode,
     FunctionCallNode,
     IdentifierNode,
+    UnaryOpNode,
 )
 from .spirv_float_literals import (
     float_literal_value,
@@ -72,6 +73,8 @@ class SpirvExpressionKindMixin:
             )
         elif expr in self.named_constants:
             return self.named_constants[expr]
+        elif expr in self.computed_constants:
+            return self.computed_constant_value(expr)
         else:
             var_id = self.resolve_global_variable(expr)
             if var_id is not None:
@@ -169,6 +172,16 @@ class SpirvExpressionKindMixin:
             return self.register_constant(value, literal_type_id)
         return self.process_expression(expr.value)
 
+    def computed_constant_value(self, name):
+        """The value of a module-scope constant that SPIR-V has no constant instruction for, computed here."""
+        # Its initializer names module-scope constants, which locals of the function may hide.
+        saved, self.local_variables = self.local_variables, {}
+        try:
+            value, type_id = self.computed_constants[name]
+            return self.convert_value_to_type(self.process_expression(value), type_id)
+        finally:
+            self.local_variables = saved
+
     def spirv_variable_expression(
         self,
         expr,
@@ -179,6 +192,8 @@ class SpirvExpressionKindMixin:
             return self.get_variable_value(var_id)
         elif expr.name in self.named_constants:
             return self.named_constants[expr.name]
+        elif expr.name in self.computed_constants:
+            return self.computed_constant_value(expr.name)
         else:
             var_id = self.resolve_global_variable(expr.name)
             if var_id is not None:
@@ -362,14 +377,31 @@ class SpirvExpressionKindMixin:
                 raise self.unsupported_pointer_dereference_error(expr)
             return self.load_from_variable(pointer, value_type)
 
-        operand = self.process_expression(expr.operand)
+        argument = expr.operand
+        paired = (
+            expr.op == "!"
+            and not getattr(expr, "is_postfix", False)
+            and isinstance(argument, UnaryOpNode)
+            and argument.op == "!"
+            and not argument.is_postfix
+        )
+        if paired:
+            argument = argument.operand
+        operand = self.process_expression(argument)
         if operand is None:
             self.refuse_lowering(
                 f"Operand of {expr.op!r} has no value: "
-                f"{self.diagnostic_expression(expr.operand)}"
+                f"{self.diagnostic_expression(argument)}"
             )
             float_type = self.register_primitive_type("float")
             return self.register_constant(0.0, float_type)
+
+        if paired:
+            # Reuse the value of !!b only after lowering the operand once.
+            # For other types the inner ! still has to convert to a Boolean.
+            if self.scalar_or_vector_component_type(operand.type) == "bool":
+                return operand
+            operand = self.unary_operation("!", operand.type, operand)
 
         return signed_float_literal_value(
             expr.op, operand, self.unary_operation(expr.op, operand.type, operand)

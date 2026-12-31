@@ -274,12 +274,11 @@ def test_fallback_markers_and_entry_points():
         )
         == 1
     )
-    assert (
-        checks.count_entries(
-            '[shader("vertex")]\nfloat4 VSMain() : SV_Position', "hlsl"
-        )
-        == 2
-    )
+    vertex = '[shader("vertex")]\nfloat4 VSMain() : SV_Position'
+    assert checks.hlsl_entries(vertex, ("vertex",)) == [("VSMain", "vertex")]
+    assert checks.count_entries(vertex, "hlsl") == 1
+    fragment = '[shader("pixel")] float4 PSMain() : SV_Target { return 0; }'
+    assert checks.count_entries(vertex + " { return 0; }\n" + fragment, "hlsl") == 2
     assert checks.count_entries('OpEntryPoint Fragment %1 "main"', "spirv") == 1
 
 

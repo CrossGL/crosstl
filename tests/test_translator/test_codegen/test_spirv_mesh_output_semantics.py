@@ -80,6 +80,8 @@ def _validate(tmp_path, assembly):
         ("vertices", "SV_Position", "Position"),
         ("vertices", "sv_position", "Position"),
         ("vertices", "gl_PointSize", "PointSize"),
+        ("vertices", "SV_ClipDistance", "ClipDistance"),
+        ("vertices", "gl_CullDistance", "CullDistance"),
         ("primitives", "SV_ShadingRate", "PrimitiveShadingRateKHR"),
         ("primitives", "gl_PrimitiveShadingRateEXT", "PrimitiveShadingRateKHR"),
         ("primitives", "SV_RenderTargetArrayIndex", "Layer"),
@@ -98,8 +100,6 @@ def test_mesh_output_builtin_table(role, semantic, builtin):
 @pytest.mark.parametrize(
     ("role", "semantic", "reason"),
     [
-        ("vertices", "SV_ClipDistance", "no SPIR-V mesh output BuiltIn"),
-        ("vertices", "gl_CullDistance", "no SPIR-V mesh output BuiltIn"),
         ("vertices", "SV_PrimitiveID", "per-primitive system value"),
         ("primitives", "SV_Position", "per-vertex system value"),
         ("primitives", "SV_Target0", "no SPIR-V mesh output BuiltIn"),
@@ -133,11 +133,6 @@ def test_primitive_shading_rate_is_the_primitive_shading_rate_builtin(tmp_path):
 @pytest.mark.parametrize(
     ("vertex_member", "vertex_store", "message"),
     [
-        (
-            "float clip : SV_ClipDistance0;",
-            "verts[0].clip = 1.0;",
-            "mesh vertices output semantic 'gl_ClipDistance' names a system value",
-        ),
         (
             "uint pid : SV_PrimitiveID;",
             "verts[0].pid = 1;",

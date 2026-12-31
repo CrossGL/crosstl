@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 
+from . import integer_outputs
 from .base import ABSENT, Template
 from .family import C_FAMILY, LIMIT
 
@@ -90,15 +91,17 @@ OPENCL = {
 }
 
 WGSL = {
-    "unsigned-float-conversion": Template(
+    "unsigned-float-conversion": integer_outputs.unsigned_float(
+        "wgsl",
         "let k = u32(iin[i] & 15);\nlet big = f32(k) * 268435456.0;\nlet u = u32(big);\nlet v = u + 2147483648u;\n"
         "let back = f32(v);\noutp[i] = f32(u >> 24u) + f32(v >> 28u) * 512.0 + f32(u32(f32(k) * 2.75)) * 8192.0"
-        " + select(0.0, 524288.0, back >= 2147483648.0);"
+        " + select(0.0, 524288.0, back >= 2147483648.0);",
     ),
     "chained-assignment": Template(
         "var c = f32(iin[i]) * 2.0;\nvar b = c;\nlet a = b;\nlet k = iin[i] + 1;\nlet j = k;\n"
         "let w = vec2<f32>(1.0, f32(j));\nlet v = w;\nb = c + 1.0;\nc = b * 2.0;\n"
-        f"outp[i] = {_CHAINED_SUM} + f32(k) * 65536.0 + select(0.0, 2097152.0, v.y == w.y);"
+        "let stored = j == k && v.x == 1.0 && w.x == 1.0 && v.y == w.y && v.y == f32(k);\n"
+        f"outp[i] = {_CHAINED_SUM} + f32(k) * 65536.0 + select(0.0, 2097152.0, stored);"
     ),
     "switch-default-position": Template(
         "let k = iin[i] - 3;\nvar acc: f32 = 0.0;\nswitch (k) {\n    default: {\n        acc = 1.0;\n    }\n"
@@ -124,16 +127,18 @@ WGSL = {
 }
 
 RUST = {
-    "unsigned-float-conversion": Template(
+    "unsigned-float-conversion": integer_outputs.unsigned_float(
+        "rust",
         "let k = (iin[i] & 15) as u32;\nlet big = k as f32 * 268435456.0;\nlet u = big as u32;\n"
         "let v = u.wrapping_add(2147483648);\nlet back = v as f32;\n"
         "let w = if back >= 2147483648.0 { 524288.0 } else { 0.0 };\n"
-        "outp[i] = (u >> 24) as f32 + (v >> 28) as f32 * 512.0 + ((k as f32 * 2.75) as u32) as f32 * 8192.0 + w;"
+        "outp[i] = (u >> 24) as f32 + (v >> 28) as f32 * 512.0 + ((k as f32 * 2.75) as u32) as f32 * 8192.0 + w;",
     ),
     "chained-assignment": Template(
         "let mut c = iin[i] as f32 * 2.0;\nlet mut b = c;\nlet a = b;\nlet k = iin[i] + 1;\nlet j = k;\n"
         "let w = $vec2::new(1.0, j as f32);\nlet v = w;\nb = c + 1.0;\nc = b * 2.0;\n"
-        "let e = if v.y == w.y { 2097152.0 } else { 0.0 };\n"
+        "let stored = j == k && v.x == 1.0 && w.x == 1.0 && v.y == w.y && v.y == k as f32;\n"
+        "let e = if stored { 2097152.0 } else { 0.0 };\n"
         f"outp[i] = {_CHAINED_SUM} + k as f32 * 65536.0 + e;"
     ),
     "switch-default-position": Template(
@@ -160,15 +165,17 @@ RUST = {
 }
 
 MOJO = {
-    "unsigned-float-conversion": Template(
+    "unsigned-float-conversion": integer_outputs.unsigned_float(
+        "mojo",
         "var k = UInt32(iin[i] & 15)\nvar big = Float32(k) * 268435456.0\nvar u = UInt32(big)\n"
         "var v = u + 2147483648\nvar back = Float32(v)\nvar w: Float32 = 524288.0 if back >= 2147483648.0 else 0.0\n"
-        "outp[i] = Float32(u >> 24) + Float32(v >> 28) * 512.0 + Float32(UInt32(Float32(k) * 2.75)) * 8192.0 + w"
+        "outp[i] = Float32(u >> 24) + Float32(v >> 28) * 512.0 + Float32(UInt32(Float32(k) * 2.75)) * 8192.0 + w",
     ),
     "chained-assignment": Template(
         "var c = Float32(iin[i]) * 2.0\nvar b = c\nvar a = b\nvar k = iin[i] + 1\nvar j = k\n"
         "var w = $vec2(1.0, Float32(j))\nvar v = w\nb = c + 1.0\nc = b * 2.0\n"
-        "var e: Float32 = 2097152.0 if v[1] == w[1] else 0.0\n"
+        "var stored = j == k and v[0] == 1.0 and w[0] == 1.0 and v[1] == w[1] and v[1] == Float32(k)\n"
+        "var e: Float32 = 2097152.0 if stored else 0.0\n"
         f"outp[i] = {_CHAINED_SUM} + Float32(k) * 65536.0 + e"
     ),
     "switch-default-position": ABSENT,

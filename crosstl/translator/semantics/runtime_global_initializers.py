@@ -27,7 +27,13 @@ from .device_private_globals import (
 )
 from .hub_types import TypeScope, _stages, iter_functions
 from .non_finite_constants import is_non_finite_call
-from .stage_private_variables import _module_names, _prepend, _qualifiers, _walk
+from .stage_private_variables import (
+    _constant_block_names,
+    _module_names,
+    _prepend,
+    _qualifiers,
+    _walk,
+)
 from .static_locals import _constant_names, _is_constant
 
 __all__ = ["assign_builtin_global_values", "lower_runtime_global_initializers"]
@@ -52,19 +58,6 @@ def _runs(value, names, functions, constants, target):
                 # A built-in call is an instruction, which only a function can hold.
                 return True
     return False
-
-
-def _constant_block_names(program):
-    """The names of ``program``'s constant buffers and their members, which hold a value only while a shader runs."""
-    blocks = list(getattr(program, "cbuffers", None) or [])
-    for stage in _stages(program):
-        blocks.extend(getattr(stage, "local_cbuffers", None) or [])
-    return {
-        name
-        for block in blocks
-        for node in (block, *(getattr(block, "members", None) or []))
-        if (name := getattr(node, "name", None))
-    }
 
 
 _TYPE_NAMES = {

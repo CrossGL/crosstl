@@ -10,7 +10,7 @@ its boolean arguments in use, so the comparisons that make them are subtracted t
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 
 from . import (
@@ -120,6 +120,8 @@ class Probe:
     entry: str
     suffix: str
     reads: tuple[str, ...] = ()
+    # The GLSL input of an unmodified SPIR-V construct, used to bound dispatch.
+    glsl_source: str = field(default="", kw_only=True, compare=False, repr=False)
 
 
 def spell(kind: Type, language: str) -> str:

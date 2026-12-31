@@ -4,8 +4,8 @@ The SPIR-V importer writes an instruction CrossGL has no operation for as a call
 (``spirvImageSparseSample``, ``spirvImageTexelPointer``). No emitter defines those names, so every target used to
 print the call verbatim. Atomics through ``OpImageTexelPointer`` now become CrossGL's ``imageAtomic*`` calls, storage
 images import with CrossGL's image types (``uimage2D``, not HLSL's ``RWTexture2D<uint>``, which the Metal and WGSL
-emitters do not read), and any reserved call that is left is refused with a typed diagnostic. WGSL, which has no
-texture atomics, refuses ``imageAtomic*`` instead of printing it.
+emitters do not read), and any reserved call that is left is refused with a typed diagnostic. Naga's WGSL extension supports several
+atomic updates as statements. The old texel value cannot be read from one of those statements.
 """
 
 import shutil
@@ -253,7 +253,7 @@ shader S {
     compute {
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
         void main() {
-            imageAtomicAdd(counts, int2(0, 0), 1u);
+            uint before = imageAtomicAdd(counts, int2(0, 0), 1u);
         }
     }
 }
@@ -412,6 +412,15 @@ def test_storage_image_reads_and_writes_from_spirv_compile_for_each_target(
     code = _translate(tmp_path, STORAGE_IMAGES, backend)
     assert spelling in code
     _compile(tmp_path, code, backend)
+
+
+def test_wgsl_keeps_a_discarded_image_add_atomic(tmp_path):
+    update = CROSSGL_IMAGE_ATOMIC.replace("uint before = ", "")
+    code = _translate(tmp_path, update, "wgsl", suffix=".cgl")
+    assert "texture_storage_2d<r32uint, atomic>" in code
+    assert "textureAtomicAdd(counts, vec2<i32>(0, 0), u32(1u));" in code
+    assert "textureStore(" not in code
+    _compile(tmp_path, code, "wgsl")
 
 
 def test_wgsl_refuses_image_atomics(tmp_path):

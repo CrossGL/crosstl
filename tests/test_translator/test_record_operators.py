@@ -101,6 +101,12 @@ PROGRAMS = {
         "State state{input[0]}; State& alias=identity(state); alias.value+=input[1]; output[0]=state.value;",
         [8],
     ),
+    "chosen reference": (
+        "struct V { int x; V& pick(V& o, int i) { if (i) return *this; return o; } };",
+        "",
+        "V a{1}; V b{2}; a.pick(b, input[0]).x = 4; a.pick(b, input[0] - 3).x = 6; output[0] = a.x * 10 + b.x;",
+        [46],
+    ),
     "chained statement": (
         "struct V { int x; V& add(int a) { x += a; return *this; } V& twice() { x *= 2; return *this; } };",
         "",
@@ -239,7 +245,7 @@ __global__ void k(float* a) { V v(a[0], 2); a[1] = v.x * v.n; }"""
     "records, body, reason",
     [
         (
-            "struct V { int x; V& pick(V& o, int i) { if (i) return *this; return o; } };",
+            "struct V { int x; V& pick(V& o, int i) { while (i > 9) { if (i == 10) return o; --i; } return *this; } };",
             "V a{1}; V b{2}; a.pick(b, input[0]).x = 4; output[0] = a.x;",
             "writes through the reference",
         ),

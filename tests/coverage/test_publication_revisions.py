@@ -214,16 +214,31 @@ def test_a_missing_branch_can_be_created_but_a_late_force_push_is_rejected(branc
 
 def test_a_queued_issue_job_follows_only_its_own_publication(branch):
     revision = branch.seed()
-    fake = 'python() { echo "called=$*" >> "$GITHUB_OUTPUT"; }'
+    fake = 'python() { echo "called=$*" >> "$GITHUB_OUTPUT"; echo "$*"; }'
     result, output = branch.run(UPDATE, job="issues", prelude=fake, REVISION="")
     assert result.returncode and output == {}
     result, output = branch.run(UPDATE, job="issues", prelude=fake, REVISION=CURRENT)
     assert result.returncode == 0 and output == {}
-    result, output = branch.run(UPDATE, job="issues", prelude=fake, REVISION=revision)
+    result, _ = branch.run(UPDATE, job="issues", prelude=fake, REVISION=revision)
     assert result.returncode == 0
-    assert output["called"].startswith(
-        "-m tools.coverage issues published/coverage.json "
-    )
+    calls = [
+        "-m tools.coverage issues published/coverage.json --repository o/r",
+        "-m tools.tracker --repository o/r coverage-fixes published/coverage.json "
+        f"--publication {revision} --apply",
+    ]
+    assert branch.output.read_text().splitlines() == [
+        f"called={call}" for call in calls
+    ]
+    assert (branch.root / "changes.txt").read_text().splitlines() == calls
+
+
+def test_a_failed_coverage_update_stops_reconciliation(branch):
+    fake = 'python() { echo "called=$*" >> "$GITHUB_OUTPUT"; return 1; }'
+    result, _ = branch.run(UPDATE, job="issues", prelude=fake, REVISION=branch.seed())
+    assert result.returncode != 0
+    assert branch.output.read_text().splitlines() == [
+        "called=-m tools.coverage issues published/coverage.json --repository o/r"
+    ]
 
 
 def test_an_unreadable_previous_matrix_keeps_the_published_site_intact(

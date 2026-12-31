@@ -320,7 +320,7 @@ def execute_vulkan(job):
 
 
 def execute_vulkan_draw(job):
-    """Draw a descriptor-free vertex, geometry or fragment fixture with a fresh readback."""
+    """Draw a descriptor-free graphics fixture with a fresh readback."""
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     colors = job["colors"]
     depth = job.get("depth", False)
@@ -387,6 +387,25 @@ def execute_vulkan_draw(job):
             )
         routes = TOPOLOGIES
     evaluation = job.get("evaluation")
+    mesh = job.get("mesh")
+    mesh_routes = {
+        "mesh": ("--draw-mesh-triangle", 1),
+        "mesh-layer": ("--draw-mesh-layers", 2),
+        "mesh-viewport-index": ("--draw-mesh-viewports", 1),
+        "mesh-workgroup-id": ("--draw-mesh-groups", 1),
+    }
+    if mesh is not None:
+        if (
+            not isinstance(mesh, str)
+            or not mesh
+            or not isinstance(route, str)
+            or job.get("vertex") is not None
+            or evaluation is not None
+            or geometry is not None
+            or capture is not None
+        ):
+            raise ValueError("A mesh draw replaces the other pre-raster stages")
+        routes = mesh_routes
     if evaluation is not None:
         if (
             not isinstance(evaluation, list)
@@ -399,7 +418,7 @@ def execute_vulkan_draw(job):
             raise ValueError(
                 "A patch draw needs a control fixture, an evaluation shader and a geometry reader"
             )
-        routes = ("triangles",)
+        routes = ("triangles", "quads", "isolines")
     if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
@@ -412,8 +431,10 @@ def execute_vulkan_draw(job):
         mode = captures[route]
     elif geometry is not None:
         mode = "--geometry-" + route
+    elif mesh is not None:
+        mode, layers = mesh_routes[route]
     elif evaluation is not None:
-        mode = "--evaluate-triangles"
+        mode = "--evaluate-" + route
     elif route:
         mode, layers = fragment_routes[route]
     elif reader is not None:
@@ -431,7 +452,7 @@ def execute_vulkan_draw(job):
     args = [
         executable,
         mode,
-        job["vertex"],
+        mesh if mesh is not None else job["vertex"],
         job["binary"],
         job["entry"],
         output,

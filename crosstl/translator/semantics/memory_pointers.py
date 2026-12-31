@@ -94,6 +94,7 @@ from .memory_places import (
 )
 from .memory_pointer_arrays import index_pointer_arrays, is_pointer_array
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
+from .memory_pointer_views import _UnnamedBuffers, local_words
 from .memory_view_constants import constant_words
 from .memory_view_unions import drop_unused_unions
 from .memory_views import (
@@ -117,6 +118,7 @@ from .pointer_addresses import (
     leave_addresses,
     refuse_addresses,
 )
+from .pointer_comparisons import compares_pointers
 from .reference_targets import aim_references
 from .rewrite import child_slot_list, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
@@ -252,9 +254,15 @@ def _stages(program):
     return list(stages.values()) if isinstance(stages, dict) else list(stages)
 
 
-def _is_entry(program, function):
-    return function_stage_name(function) in STAGE_QUALIFIER_NAMES or any(
-        getattr(stage, "entry_point", None) is function for stage in _stages(program)
+def _entry_ids(program):
+    """Index a single pass. A rewrite can replace the next pass's entry points."""
+    return {id(getattr(stage, "entry_point", None)) for stage in _stages(program)}
+
+
+def _is_entry(function, entries):
+    return (
+        id(function) in entries
+        or function_stage_name(function) in STAGE_QUALIFIER_NAMES
     )
 
 
@@ -292,12 +300,13 @@ class PointerLowering:
         # ``read`` keeps what earlier attempts found in the functions, which a new attempt does not change.
         read = {} if read is None else read
         self.functions = []
+        entries = _entry_ids(program)
         for function in program_function_nodes(program):
             if not isinstance(getattr(function, "body", None), A.BlockNode):
                 continue
             key = id(function), structured, native
             if key not in read:
-                entry = _is_entry(program, function)
+                entry = _is_entry(function, entries)
                 read[key] = FunctionMemory(function, entry, structured, native)
             self.functions.append(read[key])
         self.by_name = {}
@@ -708,7 +717,7 @@ class PointerLowering:
                     for i, other in given.items()
                     if other is not None and callee.kinds[i] == "pointer"
                 ]
-                if roots.count(place.root) > 1:
+                if place.viewed or roots.count(place.root) > 1:
                     bound = self._bind_shared(instance, callee, name, place, holders)
                     bindings[name], types[name], places[index] = bound
                     continue
@@ -860,7 +869,10 @@ class PointerLowering:
         return binding, declared, place
 
     def _bind_shared(self, instance, callee, name, place, holders):
-        """Bind one of several pointers into one local variable: the first passes the variable, each its indices."""
+        """Bind a pointer that views a local variable as another type, or one of several into it.
+
+        The first passes the variable, each its indices.
+        """
         value_type = self._typed(instance, place.root, ())
         if (
             value_type is None
@@ -869,6 +881,8 @@ class PointerLowering:
             and not self.has_constant_size(value_type)
         ):
             raise _Unlowerable(name)
+        if place.viewed and word_kind(value_type) is None:
+            value_type = local_words(self, name, value_type)
         holder = holders.setdefault(place.root, name)
         binding = Binding("shared", holder, place.shape, self.types.key(value_type))
         binding = binding._replace(fixed=instance.is_fixed(place))
@@ -1400,10 +1414,11 @@ def _pointed_names(node):
 
 
 def _mentions_pointers(program, structured_parameters):
+    entries = _entry_ids(program)
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        if not _is_entry(program, function) and any(
+        if not _is_entry(function, entries) and any(
             memory_parameter_kind(parameter, structured_parameters)
             for parameter in function.parameters or []
         ):
@@ -1591,9 +1606,10 @@ def _write(lowering):
 def declare_entry_resources(program, function, resources):
     """Take the parameters ``resources`` from the entry point ``function``; returns the variables they become."""
     declarations = []
+    compute = resources and _is_compute_entry(program, function)
     for parameter in resources:
         declaration = _global_resource(parameter)
-        if _is_compute_entry(program, function):
+        if compute:
             declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
         else:
             declaration.add_annotation(GRAPHICS_ARGUMENT_ANNOTATION, True)
@@ -1871,14 +1887,16 @@ def _declare_words(lowering):
             owner.local_functions = [function, *(owner.local_functions or [])]
 
 
-def _moved_buffers(program, function, helpers=None):
+def _moved_buffers(program, function, helpers=None, entries=None):
     """``[(buffer, element type)]`` of the buffers that the entry point ``function`` moves, as in ``src += offset;``.
 
     They are its parameters, or the program's buffers that the parameters of a CUDA or OpenCL C kernel became.
 
     ``helpers`` are the ones that take pointers by reference (:func:`_by_reference`), which move what they are given.
     """
-    if not _is_entry(program, function) or not getattr(function, "body", None):
+    if entries is None:
+        entries = _entry_ids(program)
+    if not _is_entry(function, entries) or not getattr(function, "body", None):
         return []
     moved = set()
     own = {parameter.name for parameter in function.parameters or []}
@@ -1974,12 +1992,13 @@ def _index_addressed_loads(program):
 def _point_moved_buffers(program):
     """Give every buffer parameter that an entry point moves a pointer local, which is moved instead."""
     helpers = _by_reference(program)
+    entries = _entry_ids(program)
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
         moved = [
             (buffer.name, A.PointerType(element, address_space="device"))
-            for buffer, element in _moved_buffers(program, function, helpers)
+            for buffer, element in _moved_buffers(program, function, helpers, entries)
         ]
         if not moved:
             continue
@@ -2042,6 +2061,7 @@ def _misread(program, target, source):
     """
     views = ViewWords(program, layout_rules(source))
     spaces = _BUFFER_SPACES | (_WORKGROUP_SPACES if target == "directx" else set())
+    entries = _entry_ids(program)
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
@@ -2052,7 +2072,9 @@ def _misread(program, target, source):
                 shape = views.shape(node.target_type.pointee_type)
                 lanes = lanes_of(shape) or 1
                 if lanes > 1 and views.stride(shape) != 4 * lanes:
-                    own = _entry_element(program, function, node.expression)
+                    if not _is_entry(function, entries):
+                        return node
+                    own = _entry_element(function, node.expression)
                     if own is None or not views.repeats(shape, views.shape(own)):
                         return node
             except _ViewError:
@@ -2067,8 +2089,9 @@ def _walks_padded_vectors(program, source):
     pointer to them, so the first form of the program would be left after most of the passes ran on it.
     """
     views = ViewWords(program, layout_rules(source))
+    entries = _entry_ids(program)
     for function in program_function_nodes(program):
-        if not _is_entry(program, function) or function.body is None:
+        if not _is_entry(function, entries) or function.body is None:
             continue
         for node in function_body_nodes(function):
             if (
@@ -2077,7 +2100,7 @@ def _walks_padded_vectors(program, source):
                 or getattr(pointee_type(node, "var_type"), "size", None) != 3
             ):
                 continue
-            own = _entry_element(program, function, node.initial_value)
+            own = _entry_element(function, node.initial_value)
             if not isinstance(own, A.VectorType) or own.size != 3:
                 continue
             try:
@@ -2088,7 +2111,7 @@ def _walks_padded_vectors(program, source):
     return False
 
 
-def _entry_element(program, function, pointer, known=()):
+def _entry_element(function, pointer, known=()):
     """The element type of the buffer parameters of an entry point that ``pointer`` points into, or ``None``.
 
     A local pointer, or one in a local array, has the type of what the function assigns to it. ``known`` are the local
@@ -2100,7 +2123,7 @@ def _entry_element(program, function, pointer, known=()):
         pointer = pointer.operand
     while isinstance(pointer, A.ArrayAccessNode):
         pointer = pointer.array_expr
-    if not isinstance(pointer, A.IdentifierNode) or not _is_entry(program, function):
+    if not isinstance(pointer, A.IdentifierNode):
         return None
     name = pointer.name
     nodes = list(function_body_nodes(function))
@@ -2117,7 +2140,7 @@ def _entry_element(program, function, pointer, known=()):
         and _pointer_root(node.target) == name
     ]
     found = [
-        _entry_element(program, function, value, (*known, name))
+        _entry_element(function, value, (*known, name))
         for value in values
         if _pointer_root(value) not in (*known, name)
     ]
@@ -2285,7 +2308,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
                 needs = [needed]
             if not attempts.meet(lowering, needs):
                 return None
-        except _Unlowerable:
+        except (_Unlowerable, _UnnamedBuffers):
             if not attempts.pass_buffers:
                 return None
             attempts.pass_buffers = False
@@ -2380,8 +2403,10 @@ def lower_memory_pointers(program, target, source="") -> None:
         asked = program.annotations[WORD_VIEWS] = True
     if not asked and not any(_is_view(node) for node in program.walk()):
         helpers = _by_reference(program)
+        entries = _entry_ids(program)
         moved = any(
-            _moved_buffers(program, f, helpers) for f in program_function_nodes(program)
+            _moved_buffers(program, f, helpers, entries)
+            for f in program_function_nodes(program)
         )
         pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
@@ -2393,6 +2418,8 @@ def lower_memory_pointers(program, target, source="") -> None:
                 opened
                 or moved
                 or any(_reads_a_sum(node) for node in program.walk())
+                or target in _SPIRV_TARGETS
+                and compares_pointers(program)
                 or any(
                     is_pointer_array(getattr(node, "var_type", None))
                     for node in program.walk()

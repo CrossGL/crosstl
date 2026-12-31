@@ -20,8 +20,12 @@ from ..ast import (
 )
 from ..refusals import VulkanRefusal
 from ..semantics.switched_off_constants import switched_off_reason
+from ..wide_image_types import WIDE_IMAGE_FORMATS, wide_image_kind
 from .array_utils import evaluate_literal_int_expression
-from .spirv_constant_folding import spirv_evaluated_scalar_initializer
+from .spirv_constant_folding import (
+    spirv_computable_initializer,
+    spirv_evaluated_scalar_initializer,
+)
 from .spirv_image_texels import SHADER_IMAGE_FORMATS
 from .spirv_placed_blocks import matrix_from_column_array
 from .spirv_refusals import SpirvRefusals
@@ -107,6 +111,10 @@ class SpirvTypeConstantMixin:
         self.stage_global_variables = {}
         self.local_variables = {}
         self.named_constants = {}
+        self.computed_constants = {}
+        self.computed_initializers = []
+        # The constant that each immutable array or structure variable of the module starts with.
+        self.module_constant_values = {}
         self.named_constant_debug_ids = set()
         self.resource_alias_variables = set()
         self.variable_value_types = {}
@@ -262,6 +270,9 @@ class SpirvTypeConstantMixin:
         self.cbuffer_members = {}
         self.entry_cbuffer_members = {}
         self.push_constant_block_name = None
+        self.push_constants_of_stages = False
+        # The structures that arrays among the global variables hold (uniform_struct_block_type).
+        self.array_element_struct_names = frozenset()
 
         self.inputs = []
         self.outputs = []
@@ -494,7 +505,10 @@ class SpirvTypeConstantMixin:
             self.require_capability("InputAttachment")
         if dim == "Buffer":
             self.require_capability("ImageBuffer" if sampled == 2 else "SampledBuffer")
-        if image_format not in SHADER_IMAGE_FORMATS:
+        if image_format in ("R64i", "R64ui"):
+            self.require_capability("Int64ImageEXT")
+            self.require_extension("SPV_EXT_shader_image_int64")
+        elif image_format not in SHADER_IMAGE_FORMATS:
             # SPIR-V 3.11: every other Image Format operand needs this capability.
             self.require_capability("StorageImageExtendedFormats")
 
@@ -521,6 +535,14 @@ class SpirvTypeConstantMixin:
 
         info = dict(info)
         source_format = None
+        wide_format = WIDE_IMAGE_FORMATS.get(wide_image_kind(type_name))
+        if wide_format is not None:
+            if str(image_format or wide_format).lower() != wide_format:
+                raise VulkanRefusal(
+                    f"an image of type {type_name} has the format {wide_format}, "
+                    f"not {image_format}"
+                )
+            image_format = wide_format
         if info["kind"] == "storage_image" and image_format:
             spirv_format = self.spirv_image_format_name(image_format)
             if spirv_format:
@@ -1308,6 +1330,27 @@ class SpirvTypeConstantMixin:
         self.vector_constants[key] = spirv_id
         return spirv_id
 
+    def _zero_integer_array(
+        self, result_type: SpirvId, component_ids: Tuple[int, ...]
+    ) -> bool:
+        # Stay within the array length the SPIR-V reader expands for OpConstantNull.
+        if not 1 <= len(component_ids) <= 4096:
+            return False
+        first = component_ids[0]
+        # Only ordinary scalar constants have entries here. A specialization
+        # constant with a zero default must keep its original operands.
+        if self.constant_values_by_id.get(first) != 0:
+            return False
+        element = self.value_types[first]
+        if element.type.base_type not in ("int", "uint", "i64", "u64"):
+            return False
+        array = self.array_types.get((element.id, len(component_ids)))
+        return (
+            array is not None
+            and array.id == result_type.id
+            and component_ids.count(first) == len(component_ids)
+        )
+
     def register_composite_constant(
         self, composite_type: SpirvId, components: List[SpirvId]
     ) -> SpirvId:
@@ -1316,17 +1359,25 @@ class SpirvTypeConstantMixin:
         components = self.coerce_composite_components(
             composite_type, components, constant=True
         )
-        key = (composite_type.id, tuple(component.id for component in components))
+        component_ids = tuple(component.id for component in components)
+        key = (composite_type.id, component_ids)
         if key in self.composite_constants:
             return self.composite_constants[key]
 
         id_value = self.get_id()
-        is_specialized = any(
-            self.is_specialization_constant_value(component) for component in components
-        )
-        opcode = "OpSpecConstantComposite" if is_specialized else "OpConstantComposite"
-        component_list = " ".join(f"%{component.id}" for component in components)
-        self.emit(f"%{id_value} = {opcode} %{composite_type.id} {component_list}")
+        if self._zero_integer_array(composite_type, component_ids):
+            is_specialized = False
+            self.emit(f"%{id_value} = OpConstantNull %{composite_type.id}")
+        else:
+            is_specialized = any(
+                self.is_specialization_constant_value(component)
+                for component in components
+            )
+            opcode = (
+                "OpSpecConstantComposite" if is_specialized else "OpConstantComposite"
+            )
+            component_list = " ".join(f"%{component}" for component in component_ids)
+            self.emit(f"%{id_value} = {opcode} %{composite_type.id} {component_list}")
 
         spirv_id = SpirvId(id_value, composite_type.type)
         self.value_types[id_value] = composite_type
@@ -1438,6 +1489,14 @@ class SpirvTypeConstantMixin:
             return float(value)
         return int(value)
 
+    def drop_computations(self, start):
+        """Remove the instructions written since ``start`` that belong into a function; types and constants stay."""
+        self.code_lines[start:] = [
+            line
+            for line in self.code_lines[start:]
+            if re.search(r"= Op(?:Spec)?(?:Constant|Type|Undef)", line)
+        ]
+
     def process_named_constant_declaration(self, node) -> Optional[SpirvId]:
         """Register a CrossGL named constant for expression lookup."""
         name = getattr(node, "name", getattr(node, "variable_name", None))
@@ -1481,8 +1540,18 @@ class SpirvTypeConstantMixin:
             self.literal_scalar_constants[name] = scalar_value
             return constant_id
 
+        written = len(self.code_lines)
         constant_id = self.process_constant_expression(value, type_id)
         if constant_id is None:
+            if value is not None and spirv_computable_initializer(self, value):
+                # SPIR-V has no such constant instruction, such as a product of floating-point specialization
+                # constants (SPIR-V 1.6, OpSpecConstantOp), so each function that reads the constant computes it.
+                self.computed_constants[name] = value, type_id
+                computed = self.computed_constant_value(name)
+                self.drop_computations(written)
+                if computed.type.base_type == type_id.type.base_type:
+                    return None
+                del self.computed_constants[name]
             if value is not None:
                 self.refuse_lowering(
                     f"SPIR-V module-scope constant {name} has an initializer "
