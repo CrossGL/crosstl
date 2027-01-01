@@ -17,6 +17,7 @@ from .array_utils import (
     format_c_style_array_declaration,
 )
 from .for_in_utils import generate_typed_array_for_in
+from .glsl_specialized_structs import specialized_struct_copy
 from .glsl_stage_output_values import builtin_output_value
 from .glsl_word_views import generate_glsl_word_view_assignment
 from .match_utils import (
@@ -414,6 +415,10 @@ class OpenGLCompoundStatementMixin:
         left_node = getattr(node, "target", getattr(node, "left", None))
         right_node = getattr(node, "value", getattr(node, "right", None))
         op = self.map_operator(getattr(node, "operator", getattr(node, "op", "=")))
+        if statement_context and op == "=" and isinstance(left_node, IdentifierNode):
+            copied = specialized_struct_copy(self, left_node.name, right_node)
+            if copied is not None:
+                return copied
         emulated_matrix_assignment = (
             self.generate_glsl_emulated_matrix_compound_assignment(
                 left_node, right_node, op

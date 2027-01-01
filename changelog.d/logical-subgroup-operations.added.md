@@ -1,1 +1,0 @@
-- Subgroup operations on `bool` values (`subgroupAnd`, `subgroupOr`, `subgroupXor` in GLSL, and their forms in SPIR-V, OpenCL C and Rust) translate to Slang.

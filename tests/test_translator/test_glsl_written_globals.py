@@ -198,3 +198,135 @@ def test_qualified_globals_are_not_candidates():
         """)
 
     assert "tile" not in written_names(program)
+
+
+@pytest.mark.parametrize(
+    "store",
+    [
+        "gain += 1.0;",
+        "gain++;",
+        "--gain;",
+        "replaceGain(gain);",
+        "float fraction = modf(1.75, gain);",
+    ],
+)
+@pytest.mark.parametrize("visible", [True, False])
+def test_only_stores_in_the_globals_scope_make_it_private(store, visible):
+    hidden = "float gain = 2.0;"
+    program = parse(f"""shader Writes {{
+        float gain;
+        void replaceGain(out float value) {{ value = 1.0; }}
+        @compute void chosen() {{
+            float copy = gain;
+            if (copy > 0.0) {{
+                {store + hidden if visible else hidden + store}
+            }}
+        }}
+    }}""")
+    assert ("gain" in written_names(program)) == visible
+
+
+def test_a_store_in_a_shadowing_initializer_uses_the_outer_name():
+    program = parse("""shader Writes {
+        int gain;
+        @compute void chosen() { int gain = ++gain; }
+    }""")
+    assert "gain" in written_names(program)
+
+
+def test_unrelated_local_stores_do_not_require_another_scope_check(monkeypatch):
+    from crosstl.translator.codegen import glsl_written_globals
+
+    def unexpected(*_args):
+        pytest.fail("no write could bind both a local and a global")
+
+    monkeypatch.setattr(glsl_written_globals, "_VisibleWrites", unexpected)
+    program = parse("""shader Writes {
+        int gain;
+        int helper(int gain) { ++gain; return gain; }
+        @compute void chosen() { int copy = 5; ++copy; gain = helper(copy); }
+    }""")
+    assert written_names(program) == {"gain"}
+
+
+_WRITTEN_SHADOW = """shader Private {
+    RWStructuredBuffer<int> results @set(0) @binding(0);
+    int gain;
+    int helper(int value) {
+        gain = value;
+        int copy = 0;
+        if (value > 0) { int gain = value + 1; copy = gain; }
+        return copy + gain;
+    }
+    @compute void afterBlock() {
+        if (results[1] > 0) { int gain = 3; results[2] = gain; }
+        gain = results[1];
+        results[2] += gain * 10;
+    }
+    @compute void initializer() {
+        gain = results[1];
+        int gain = gain + 2;
+        results[2] = gain;
+    }
+    @compute void forInit() {
+        gain = results[1];
+        for (int gain = gain; gain < 8; ++gain) { results[2] += gain; }
+        results[2] += gain;
+    }
+    @compute void called() { results[2] = helper(results[1]); }
+}"""
+
+
+@pytest.mark.parametrize(
+    "entry,expected",
+    [("afterBlock", 53), ("initializer", 7), ("forInit", 23), ("called", 11)],
+)
+def test_selected_entry_writes_the_visible_gain(tmp_path, entry, expected):
+    from tests.kernel_value_helpers import kernel_values
+
+    (output,) = kernel_values(
+        tmp_path,
+        _WRITTEN_SHADOW,
+        "opengl",
+        [("i", [-81, 5, 0, 91])],
+        1,
+        suffix=".cgl",
+        entry_point=entry,
+    )
+    assert output == [-81, 5, expected, 91]
+
+
+def test_shared_identifier_can_read_a_global_and_write_a_local():
+    from crosstl.translator.ast import AssignmentNode
+
+    program = parse("""shader Shared {
+        int gain;
+        @compute void chosen() { int copy = gain; int gain = 4; }
+    }""")
+    statements = program.functions[0].body.statements
+    outer_read, local = statements
+    statements.append(AssignmentNode(outer_read.initial_value, local.initial_value))
+    assert written_names(program) == set()
+    assert outer_read.initial_value.name == "gain"
+
+
+@pytest.mark.parametrize("backend", ["opengl", "gles"])
+def test_global_written_after_a_loop_binding_compiles(tmp_path, backend):
+    code = translate(
+        tmp_path,
+        """shader Store {
+        RWStructuredBuffer<float> values @set(0) @binding(0);
+        float gain;
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            void main() {
+                for (int gain = 0; gain < 3; ++gain) { values[gain] += 1.0; }
+                gain = values[2];
+                values[3] = gain * 2.0;
+            }
+        }
+    }""",
+        backend,
+    )
+    assert "uniform float gain" not in code
+    assert_compiles(code)

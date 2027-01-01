@@ -1,1 +1,0 @@
-- Writes through a local reference in CUDA and HIP now reach the object that the function got: `void add(State& s) { int& n = s.count; n += 1; }`. The function took a copy of `s`, and the write was lost without a warning. The same goes for member functions, `for (int& x : s.items)`, lambdas that capture by reference, and `int& n(s.count);`.

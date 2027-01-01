@@ -1,1 +1,0 @@
-Members of a GLSL buffer block with `offset` or `align` keep their place in every target: padding members or byte offsets stand for the qualifiers. HLSL output reads and writes 8-bit members, and Slang output every member type of `scalar` blocks.

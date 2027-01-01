@@ -1,1 +1,0 @@
-WGSL and OpenGL ES output read multisampled storage images (`readonly image2DMS`, `RWTexture2DMS`) as multisampled textures when the program does not write to them. The host binds such an image for sampling.

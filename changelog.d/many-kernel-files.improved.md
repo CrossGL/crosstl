@@ -1,1 +1,0 @@
-- A Metal file with hundreds of kernels translates in a time that grows with their number, not with its square. 800 small kernels to OpenGL take 69 seconds instead of 184, and WGSL output finishes at all. Each kernel's OpenGL file declares only the structures it uses.

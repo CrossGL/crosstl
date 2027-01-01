@@ -1,1 +1,0 @@
-SPIR-V output computes constants from enumerators: `enum { K = 7 }; constexpr int L = K - 8;` and arrays of such values were 0. A module-scope value that is no constant expression is refused instead of left out.

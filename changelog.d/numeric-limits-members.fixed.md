@@ -1,1 +1,0 @@
-- Metal functions written for several types can use the constants of `numeric_limits<T>`, such as `digits`, in every target, also as template arguments and in `static_assert`. HLSL, OpenGL, SPIR-V, WGSL and Slang output refused them, and with them PyTorch's `UnaryKernel.metal`.

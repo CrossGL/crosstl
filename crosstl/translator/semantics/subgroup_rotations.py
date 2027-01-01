@@ -32,6 +32,7 @@ from .lane_reads import (
     parse_helper_function,
     type_spelling,
     wave_operand_type,
+    wave_operation_names,
 )
 from .rewrite import call, child_slots, get_child, set_child
 from .scoped_walk import ScopedWalker
@@ -190,17 +191,14 @@ class _WaveRotationLowering(ScopedWalker):
         functions[:0] = self.functions
 
 
-def lower_wave_rotations(program, target) -> int:
+def lower_wave_rotations(program, target, *, operations=None) -> int:
     """Lower ``program``'s subgroup rotations for ``target``; return the number of calls lowered."""
     if not isinstance(program, A.ShaderNode):
         return 0
     native = native_wave_rotations(target)
-    if not any(
-        isinstance(node, A.WaveOpNode)
-        and node.operation in WAVE_ROTATE_OPERATIONS
-        and node.operation not in native
-        for node in program.walk()
-    ):
+    if operations is None:
+        operations = wave_operation_names(program)
+    if not any(op in WAVE_ROTATE_OPERATIONS and op not in native for op in operations):
         return 0
     lowering = _WaveRotationLowering(program, str(target or ""))
     lowering.run_program()

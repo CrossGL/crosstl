@@ -1,1 +1,0 @@
-HLSL and Slang files that hold several ray tracing shaders, as DXR libraries do, translate to one SPIR-V module, and `translate_entries` writes each shader as a GLSL file. HLSL output keeps the names of a library's shaders, by which a state object finds them, and WGSL output gives each hit and miss shader its own payload.

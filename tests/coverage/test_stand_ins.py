@@ -185,6 +185,22 @@ def test_matrix_product_stand_ins_keep_the_original_multiply(target):
 
 
 @pytest.mark.parametrize("target", ("hlsl", "slang", "wgsl", "rust"))
+def test_array_stand_ins_keep_the_original_indexed_write(target):
+    name = "vector-array"
+    partner = construct_feature(target, name)
+    for language in ("cuda", "hip", "metal", "mojo", "opencl"):
+        feature = construct_feature(language, name)
+        source = pairs.stand_in(feature, language, target, partner)
+        assert source == probes.build(feature, target).source
+        assert source.count("outp[i] = ") == 1 and "1024.0 + pts[j].y;" in source
+    for dialect in (target, "crossgl"):
+        checked = probes.build(partner, dialect).source
+        assert checked.index("1024.0 + pts[j].y;") < checked.index(
+            "outp[i] = 16777216.0;"
+        )
+
+
+@pytest.mark.parametrize("target", ("hlsl", "slang", "wgsl", "rust"))
 def test_unary_stand_ins_keep_the_original_sum(target):
     name = "vector-unary-operators"
     partner = construct_feature(target, name)

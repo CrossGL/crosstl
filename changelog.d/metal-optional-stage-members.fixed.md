@@ -1,2 +1,0 @@
-- Metal stage outputs that a function constant turns on (`float depth [[depth(any), function_constant(HAS_DEPTH)]]`) keep the condition in Metal output, and get a value that changes nothing in the other targets when the constant is false.
-- Metal arguments that share an index under function constants of their own (`[[texture(1), function_constant(IS_COLOR)]]` beside `[[texture(1), function_constant(IS_DEPTH)]]`) translate to every target. Vulkan and WebGPU give the second one a free binding.

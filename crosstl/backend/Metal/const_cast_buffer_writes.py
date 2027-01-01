@@ -36,6 +36,7 @@ from .MetalAst import (
     UnaryOpNode,
     VariableNode,
 )
+from .source_nodes import source_nodes
 
 __all__ = ["mark_const_cast_written_buffers"]
 
@@ -44,30 +45,7 @@ _POINTER_ARITHMETIC = frozenset({"+", "-"})
 
 
 def _nodes(root):
-    """Every AST node below ``root`` in a deterministic depth-first order."""
-    seen = set()
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if id(node) in seen:
-            continue
-        seen.add(id(node))
-        if isinstance(node, (list, tuple)):
-            stack.extend(reversed(node))
-            continue
-        if isinstance(node, dict):
-            stack.extend(reversed(list(node.values())))
-            continue
-        if not hasattr(node, "__dict__") or isinstance(node, type):
-            continue
-        yield node
-        children = []
-        for field, value in vars(node).items():
-            if field in ("parent", "source_location"):
-                continue
-            if isinstance(value, (list, tuple, dict)) or hasattr(value, "__dict__"):
-                children.append(value)
-        stack.extend(reversed(children))
+    return source_nodes(root, forward_fields=True)
 
 
 def _words(text):

@@ -1,1 +1,0 @@
-WGSL output evaluates `v + bump(s.x)` in the source's order when `bump` changes something the operands before it read. It read the changed value. Such calls also translate in `?:`, `&&`, `||` and the update of a `for` loop, which were refused.

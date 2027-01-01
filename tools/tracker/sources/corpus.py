@@ -151,6 +151,40 @@ def _diagnostic(record: dict) -> str:
     return text.message(errors[0] if errors else _said(record)) or record["outcome"]
 
 
+# check_glsl and check_essl may pass a temporary copy of the artifact to glslang.
+_GLSL_COPY = re.compile(
+    r" -S [a-z]+ (/[^\r\n]*/crosstl-(?:glslang|webgl)-[a-z0-9_]{8}/([^/\r\n]+\.glsl))$"
+)
+
+
+def _display(record: dict, *, shared_title: bool = False) -> tuple[str, str]:
+    """The headline and excerpt for one program. Keep the original evidence for grouping and recovery."""
+    errors = record.get("errors") or []
+    excerpt = "\n".join(errors) or record.get("message") or record["outcome"]
+    said = _diagnostic(record)
+    if record["outcome"] != "invalid":
+        return said, excerpt
+    if record["target"] == "hlsl" and said == "validation errors":
+        # DXC starts unrelated rejections with the same banner. Keep each
+        # program's numbers beside its name when several share one issue.
+        if shared_title:
+            return "DXC validation errors", excerpt
+        for error in errors or re.findall(r"(?m)^error:[ \t]*([^\r\n]+)", excerpt):
+            detail = text.message(error)
+            if detail and detail != said:
+                return detail, excerpt
+    commands = record.get("commands")
+    if record["target"] in {"glsl", _WEBGL} and isinstance(commands, list):
+        for command in commands:
+            if not isinstance(command, str) or not (copy := _GLSL_COPY.search(command)):
+                continue
+            source, name = copy.groups()
+            if said.startswith(source + ":"):
+                said = text.message(said.removeprefix(source))
+            excerpt = excerpt.replace(source, name)
+    return said, excerpt
+
+
 def _projects(manifest: dict) -> dict[str, dict]:
     """The project each slice is taken from, with its unit list."""
     return {
@@ -297,7 +331,9 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
     targets = sorted({r["target"] for r in records}, key=text.name)
     webgl = first["target"] == _WEBGL
     refused = first["outcome"] == "refused"
-    said = _diagnostic(first)
+    said, excerpt = _display(
+        first, shared_title=len(programs) > 1 and len(targets) == 1
+    )
     subject = f"Real {text.names(text.name(name) for name in ordered)} programs"
     if webgl and refused:
         code = cause[1].rsplit(".", 1)[-1].replace("-", " ")
@@ -327,7 +363,7 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
         line = _program(group[0], projects)
         if len(targets) > 1:
             line += " to " + text.names(text.name(r["target"]) for r in group)
-        detail = _diagnostic(group[0])
+        detail, _ = _display(group[0])
         if webgl or detail != said:
             line += f": {text.code(text.short(detail, 160))}"
         listed.append(line)
@@ -348,13 +384,7 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
             ],
             [
                 intro,
-                [
-                    text.fence(
-                        "\n".join(first.get("errors") or [])
-                        or first.get("message")
-                        or first["outcome"]
-                    )
-                ],
+                [text.fence(excerpt)],
                 ["### Programs", "", *text.bullets(listed)],
                 ["### Reproduce", "", *_command(first, first_targets)],
                 [

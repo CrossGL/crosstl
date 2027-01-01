@@ -1,1 +1,0 @@
-`old = buffer[i].count++`, `x = (buffer[i].n = 7)` and other changes of a buffer inside an expression are translated for buffers that a target stores as words or bytes, also in conditions of loops. When a function in the same expression reads or changes the value, HLSL, Slang, Metal and WGSL output keeps the source's order; WGSL does so for every global variable.

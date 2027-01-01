@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 
 from ..semantics.opengl_nonuniform_elements import ARRAY_LENGTH, NATIVE_INDEX
+from .glsl_vulkan_extensions import vulkan_only_extension
 
 __all__ = ["guard_nonuniform_extension", "write_nonuniform_branches"]
 
@@ -29,11 +30,6 @@ _LINE = re.compile(
     re.M,
 )
 _CONDITIONAL = re.compile(r"^[ \t]*#[ \t]*(if|ifdef|ifndef|endif)\b", re.M)
-_VULKAN_ONLY = re.compile(
-    r"^[ \t]*#[ \t]*extension[ \t]+GL_EXT_(?:ray_query|ray_tracing|mesh_shader|buffer_reference2?)[ \t]*:"
-    r"[ \t]*(?:require|enable)\b",
-    re.M,
-)
 _USE = re.compile(r"\bnonuniformEXT\s*\(")
 
 
@@ -50,7 +46,7 @@ def write_nonuniform_branches(code: str) -> str:
 
     if NATIVE_INDEX not in code:
         return code
-    vulkan_only = _VULKAN_ONLY.search(code)
+    vulkan_only = vulkan_only_extension(code)
 
     def branches(match):
         if vulkan_only:
@@ -72,7 +68,7 @@ def _is_conditional(code, index):
 
 def guard_nonuniform_extension(code: str) -> str:
     match = _LINE.search(code)
-    if match is None or _VULKAN_ONLY.search(code):
+    if match is None or vulkan_only_extension(code):
         return code
     if _is_conditional(code, match.start()):
         # A runtime array of the Vulkan branch asked for it; the index of the OpenGL branch may be qualified as well.

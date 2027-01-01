@@ -1054,6 +1054,11 @@ def build(
             body,
             declarations=declarations,
             traced=builder.traced,
+            forwards_payload=(
+                feature.language == language == "hlsl"
+                and feature.name == "CallShader"
+                and feature.stage == "closest-hit"
+            ),
         )
         return Probe(language, source, dialect.entry, dialect.suffix)
     if feature.language == "mojo" and feature.name in {

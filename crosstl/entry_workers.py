@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import sys
 from enum import Enum
 
@@ -23,6 +24,11 @@ def _initialize(target, recursion_limit):
     global _target
     _target = target
     sys.setrecursionlimit(recursion_limit)
+    if sys.implementation.name == "cpython":
+        # This process serves just one program. Its imported tree stays alive
+        # for every entry, so keep it out of cyclic collections while still
+        # collecting the temporary graphs built by each render.
+        gc.freeze()
 
 
 def _render(name):

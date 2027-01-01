@@ -1,1 +1,0 @@
-Compute shaders whose thread group forms quads keep their derivatives and implicit samples. `t.Sample(s, uv)` in a Shader Model 6.6 kernel read mip level 0 in every target, and `ddx` was refused in HLSL. Metal, WGSL and Rust output exchanges the values of a quad, because these languages have derivatives only in fragment functions.

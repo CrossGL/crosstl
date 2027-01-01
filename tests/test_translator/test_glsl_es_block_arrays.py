@@ -140,6 +140,71 @@ def test_what_needs_the_index_itself_is_refused(tmp_path, declaration, body, rea
         translate(tmp_path, source, "shader.comp", "gles")
 
 
+STORAGE_ARRAY = """#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+layout(binding = 0) readonly buffer Table { uint data[]; } tables[];
+layout(location = 0) flat in uint which;
+layout(location = 0) out vec4 color;
+void main() { color = vec4(tables[nonuniformEXT(which)].data[0]); }
+"""
+
+
+@pytest.mark.parametrize("target", ["webgl", "essl", "gles"])
+def test_unsized_storage_array_needs_a_different_binding(tmp_path, target):
+    with pytest.raises(BlockArrayIndexError) as exc:
+        translate(tmp_path, STORAGE_ARRAY, backend=target)
+    reason = exc.value.reason
+    assert "'tables'" in reason and "storage" in reason and "Vulkan" in reason
+    assert "ray queries" not in reason
+    if target == "gles":
+        assert "explicit size" in reason and "WebGL" not in reason
+        sized = STORAGE_ARRAY.replace("tables[]", "tables[3]")
+        code = translate(tmp_path, sized, backend=target)
+        assert "tables[2].data[" in code
+        accepted(code, "glsl")
+    else:
+        assert "WebGL 2" in reason and "one read-only buffer" in reason
+        packed = STORAGE_ARRAY.replace("tables[]", "tables").replace(
+            "tables[nonuniformEXT(which)].data[0]", "tables.data[which * 3u]"
+        )
+        code = translate(tmp_path, packed, backend=target)
+        assert "usampler2D tables" in code and "texelFetch(" in code
+        accepted(code, "webgl")
+
+
+def test_webgl_ray_query_still_needs_a_different_target_when_the_index_is_constant(
+    tmp_path,
+):
+    source = """#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_nonuniform_qualifier : require
+layout(binding = 0) readonly buffer Table { uint data[]; } tables[];
+layout(binding = 1) uniform accelerationStructureEXT scene;
+layout(location = 0) out vec4 color;
+void main() {
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, scene, 0u, 255u, vec3(0), 0.0, vec3(0, 0, 1), 1.0);
+    while (rayQueryProceedEXT(query)) {}
+    color = vec4(0);
+    if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+        uint index = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true);
+        color = vec4(tables[0].data[index]);
+    }
+}
+"""
+    with pytest.raises(BlockArrayIndexError) as exc:
+        translate(tmp_path, source)
+    assert "'tables'" in exc.value.reason
+    assert "ray queries" in exc.value.reason and "Vulkan" in exc.value.reason
+    assert exc.value.target == "webgl"
+    assert exc.value.code == "project.translate.opengl-es-block-array-index-unsupported"
+    # A target with runtime descriptor arrays keeps the query and the block.
+    glsl = translate(tmp_path, source, backend="opengl")
+    assert "rayQueryInitializeEXT" in glsl
+    assert "tables[]" in glsl
+    accepted(glsl, "glsl")
+
+
 def test_a_statement_that_uses_the_value_of_a_write_is_repeated(tmp_path):
     generated = translate(
         tmp_path,

@@ -25,6 +25,7 @@ from .stage_varyings import attribute_text
 
 __all__ = [
     "names_called_with_other_arity",
+    "positional_argument_counts",
     "rename_colliding_functions",
     "rename_functions",
     "user_function_names",
@@ -89,12 +90,12 @@ def _declared_names(program):
     return names
 
 
-def _fresh(name, taken):
-    candidate = f"{name}_fn"
+def _fresh(name, taken, suffix):
+    candidate = f"{name}{suffix}"
     index = 1
     while candidate in taken:
         index += 1
-        candidate = f"{name}_fn{index}"
+        candidate = f"{name}{suffix}{index}"
     taken.add(candidate)
     return candidate
 
@@ -186,6 +187,18 @@ def _call_arity(node):
     return len(arguments)
 
 
+def positional_argument_counts(parameters):
+    """Positional argument counts accepted when trailing defaults may be omitted."""
+    count = len(parameters or [])
+    required = count
+    while (
+        required
+        and getattr(parameters[required - 1], "default_value", None) is not None
+    ):
+        required -= 1
+    return range(required, count + 1)
+
+
 def _function_arities(functions, names):
     arities = {}
     for function, entry in functions:
@@ -193,12 +206,12 @@ def _function_arities(functions, names):
             parameters = getattr(
                 function, "parameters", getattr(function, "params", [])
             )
-            count = len(parameters or [])
-            arities.setdefault(function.name, set()).add(count)
+            accepted = arities.setdefault(function.name, set())
+            accepted.update(positional_argument_counts(parameters))
             generic = getattr(function, "generic_params", None) or []
             if generic:
                 # A call may name the type arguments ahead of the values: ``bump(vec2, w, w)``.
-                arities[function.name].add(count + len(generic))
+                accepted.add(len(parameters or []) + len(generic))
     return arities
 
 
@@ -224,10 +237,12 @@ def names_called_with_other_arity(program) -> set:
     return found
 
 
-def rename_functions(program, names, *, by_arity=False, keep_calls=frozenset()) -> dict:
+def rename_functions(
+    program, names, *, by_arity=False, keep_calls=frozenset(), suffix="_fn"
+) -> dict:
     """Rename the user functions in ``names``, each overload and every call to it, in place; returns old -> new.
 
-    A new name appends ``_fn`` (then a number) to the old one and collides with no declared name. With
+    A new name appends ``suffix`` (then a number) to the old one and collides with no declared name. With
     ``by_arity``, a call is redirected only when one of the renamed overloads takes its number of arguments and,
     where the argument types are known, their vector shapes, so a call that only a target built-in of the same name
     accepts keeps the name (see :func:`~.builtin_overload_shapes.calls_only_builtins_accept`). A call whose node
@@ -258,7 +273,7 @@ def rename_functions(program, names, *, by_arity=False, keep_calls=frozenset()) 
                 ):
                     continue
                 calls.append((node, old_name, type_arguments))
-    renamed = {name: _fresh(name, taken) for name in names}
+    renamed = {name: _fresh(name, taken, suffix) for name in names}
 
     for function, entry in functions:
         if not entry and function.name in renamed:

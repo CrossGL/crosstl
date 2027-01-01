@@ -532,6 +532,13 @@ def _preprocess_code_with_defines(code, defines, file_path=None, include_paths=N
 def _preprocess_plain_directives(code, defines, file_path=None, include_paths=None):
     macros = _normalized_preprocessor_defines(defines)
     normalized_include_paths = _normalize_include_paths(include_paths)
+    current_file = None
+    if file_path is not None:
+        current_file = Path(file_path).expanduser().resolve()
+    if not macros and "#" not in code:
+        # Keep the same line boundaries and final newline as the directive pass.
+        return "\n".join(code.splitlines())
+
     process_preprocessor_blocks = defines is not None
 
     def preprocess_source(source_code, current_file=None, include_stack=()):
@@ -677,9 +684,6 @@ def _preprocess_plain_directives(code, defines, file_path=None, include_paths=No
             raise CrossGLSyntaxError("Unterminated preprocessor conditional")
         return "\n".join(output)
 
-    current_file = None
-    if file_path is not None:
-        current_file = Path(file_path).expanduser().resolve()
     include_stack = (current_file,) if current_file is not None else ()
     return preprocess_source(
         code, current_file=current_file, include_stack=include_stack

@@ -192,3 +192,55 @@ def test_hand_written_concrete_tag_parameter(tmp_path):
         output = _translate(tmp_path, code, backend)
         assert "metal_integral_constant_bool_true" in output
         assert not re.search(r"\btrue_\b", output)
+
+
+def test_tag_operands_stay_between_the_declaration_and_the_end_of_the_body():
+    output = _concretize("""
+        constant int stride = 70;
+        int before() { return 1 + stride; }
+        int load(int x) {
+            int first = x * stride;
+            metal::integral_constant<int, 3> stride;
+            return first + x * stride + stride();
+        }
+        int other(metal::integral_constant<int, 5> stride) { return stride * 2; }
+        int after(int stride) { return stride + 1; }
+        """)
+    assert "return 1 + stride;" in output
+    assert "int first = x * stride;" in output
+    assert "return first + x * int(3) + int(3);" in output
+    assert "return int(5) * 2;" in output
+    assert "return stride + 1;" in output
+
+
+def test_multiple_tag_parameters_share_the_local_name_check(monkeypatch):
+    processor = MetalPreprocessor()
+    local_names = processor._local_variable_names
+    checked = []
+
+    def record(body):
+        checked.append(body)
+        return local_names(body)
+
+    monkeypatch.setattr(processor, "_local_variable_names", record)
+    output = concretize_integral_constant_tags(
+        processor,
+        """
+        struct Params { int step; };
+        namespace ns { constant int step = 14; }
+        int arg(metal::integral_constant<int, 4>);
+        int other(int x) { return x * 2; }
+        int load(int x, Params values, thread Params* ptr, int step2,
+                 metal::integral_constant<int, 4> step,
+                 metal::integral_constant<int, 7> width) {
+            int first = x * step + width;
+            { int width = 10; first += width; }
+            return first + values.step + ptr->step + ns::step + step2 + arg(step);
+        }
+        """,
+    )
+    assert "int first = x * int(4) + width;" in output
+    assert "first += width;" in output
+    assert "values.step + ptr->step + ns::step + step2 + arg(step)" in output
+    assert len(checked) == 1
+    assert "int first" in checked[0]

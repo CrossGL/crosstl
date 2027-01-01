@@ -136,15 +136,27 @@ def _retain(finding: Finding, missing: frozenset[str]) -> Finding | None:
         return finding
     current = items_of(finding.body)
     pending = missing - current
+    if pending and finding.key in ("probe/rust/validator", "pair-check/spirv-val"):
+        # A repeated outage can now supply the profile the earlier marker lacked.
+        # Retain distinct profiles, without listing the same missing checker twice.
+        pending -= {
+            "validator/spirv-val/" + item.split("/", 2)[2]
+            for item in current
+            if item.startswith("validator/spirv-val:")
+        }
     if not pending:
         return finding
     marker = items_marker(current)
     combined = items_marker(current | pending)
+    names = dict(finding.pending_names)
     lines = [
         combined,
         "These earlier failures still need a result from another run.",
         "",
-        *text.bullets((text.code(text.short(item)) for item in sorted(pending)), 10),
+        *text.bullets(
+            (text.code(text.short(names.get(item, item))) for item in sorted(pending)),
+            10,
+        ),
         "",
     ]
     note = "\n".join(lines)
@@ -176,6 +188,13 @@ def _retain(finding: Finding, missing: frozenset[str]) -> Finding | None:
 
 def _issue_items(issue: Issue) -> frozenset[str]:
     items = items_of(issue.body)
+    if (
+        issue.key.startswith(("probe/", "pair-check/"))
+        and " is not installed" in issue.body
+    ):
+        from .sources.probes import previous_validator_items
+
+        return previous_validator_items(issue.key, issue.body, items)
     if issue.key.startswith("corpus/"):
         from .sources.corpus import previous_items
 

@@ -1,1 +1,0 @@
-- A Metal `intersection_function_table` with tags is no longer refused as an undeclared type.

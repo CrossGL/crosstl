@@ -1,1 +1,0 @@
-Threads that write different components of a `uchar4` in a union, or different parts of a union in threadgroup memory, no longer lose each other's writes in the targets that store unions as words. Several components can be written at once (`u.bytes.xy = v`).

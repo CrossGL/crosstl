@@ -33,13 +33,13 @@ from ..local_decltypes import (
     complete_declared_type,
     local_decltype_uses,
     substitute_local_decltypes,
-    substitute_local_decltypes_in,
 )
 from ..member_declarator_lists import split_bit_fields, split_member_declarator_list
 from ..name_patterns import any_name
 from ..pattern_cache import pattern
 from ..reopened_namespaces import ReopenedNamespaceIndex
 from ..signed_type_spellings import fold_integer_type_spellings
+from ..template_constants import unresolved_constant_references
 from ..text_scanners import split_top_level_assignment, trailing_name_start
 from .support import (
     _UNPARSED,
@@ -603,32 +603,72 @@ class MetalLocalDeclarationMixin:
                 declared[name] = target
         return substitute_local_decltypes(spelling, declared)
 
-    def _resolve_template_argument_types_at(
+    def _resolve_template_arguments_at(
         self,
         arguments: Sequence[str],
         type_aliases: Dict[str, List[_MetalTypeAliasBinding]],
         position: int,
-        declared_types: Dict[str, str],
+        bindings: Dict[str, List[_MetalIntegralConstantBinding]],
     ) -> List[str]:
-        """Resolve local type aliases and ``decltype(<local>)`` in template arguments.
+        """Resolve aliases and local types before looking up the constants in the result.
 
-        An alias such as ``using tile_t = decltype(tile);`` brings the ``decltype`` in only once it is resolved, and a
-        declared type may itself name an alias, so each argument alternates the two until neither changes it.
+        An alias can introduce a new decltype, and the declared type can name another alias. Use the
+        spellings in each step, including those introduced by the previous replacement.
         """
         resolved: List[str] = []
         for argument in arguments:
             current = argument
             for _ in range(8):
+                substituted = current
+                if "decltype" in current:
+                    names = {name for _, _, name in local_decltype_uses(current)}
+                    visible = self._local_integral_constant_bindings_at(
+                        bindings, position, names=names
+                    )
+                    substituted = substitute_local_decltypes(
+                        current, self._visible_local_declared_types(visible)
+                    )
                 substituted = self._resolve_type_aliases_at(
-                    substitute_local_decltypes_in((current,), declared_types)[0],
-                    type_aliases,
-                    position,
+                    substituted, type_aliases, position
                 )
                 if substituted == current:
                     break
                 current = substituted
             resolved.append(current)
-        return resolved
+
+        names = (
+            set(unresolved_constant_references(resolved, bindings))
+            if bindings
+            else set()
+        )
+        constants = (
+            self._local_integral_constants_at(bindings, position, names=names)
+            if names
+            else {}
+        )
+        if constants:
+            resolved = [
+                self._substitute_template_argument_static_constants(argument, constants)
+                for argument in resolved
+            ]
+        return self._select_conditional_template_arguments(resolved)
+
+    def _unresolved_template_constants_at(
+        self,
+        arguments: Sequence[str],
+        bindings: Dict[str, List[_MetalIntegralConstantBinding]],
+        position: int,
+    ) -> List[str]:
+        """Check the final spelling after substitution and constexpr evaluation."""
+        if not bindings:
+            return []
+        names = set(unresolved_constant_references(arguments, bindings))
+        if not names:
+            return []
+        visible = self._local_integral_constant_bindings_at(
+            bindings, position, names=names
+        )
+        return sorted(name for name, binding in visible.items() if binding.unresolved)
 
     def _select_conditional_template_arguments(
         self, arguments: Sequence[str]
@@ -984,28 +1024,26 @@ class MetalLocalDeclarationMixin:
                 continue
             # Access specifiers (public:/private:/protected:) are labels, not
             # members; consume up to and including the colon.
-            label = re.match(r"(public|private|protected)\s*:", body[i:])
+            label = pattern(r"(?:public|private|protected)\s*:").match(body, i)
             if label:
-                i += label.end()
+                i = label.end()
                 continue
 
             # A `template <...>` member function: capture its definition so a
             # CALLED instance can be instantiated from its call-site argument
             # types. A bare prototype (no body) has nothing to lower and is
             # skipped; only definitions with a body are recorded.
-            if re.match(r"template\s*<", body[i:]):
-                angle_start = body.find("<", i)
+            template = pattern(r"template\s*<").match(body, i)
+            if template:
+                angle_start = template.end() - 1
                 angle_end = self._find_matching_template_param_angle(body, angle_start)
                 if angle_end is None:
                     layout_supported = False
                     break
                 method_body_start = self._find_next_top_level_char(
-                    body, angle_end + 1, "{"
+                    body, angle_end + 1, "{", stop_at=";"
                 )
-                semicolon = self._find_next_top_level_char(body, angle_end + 1, ";")
-                if method_body_start is not None and (
-                    semicolon is None or method_body_start < semicolon
-                ):
+                if method_body_start is not None:
                     method_body_start = constructor_body_start(
                         self, body, angle_end + 1, method_body_start
                     )
@@ -1059,33 +1097,24 @@ class MetalLocalDeclarationMixin:
                         i = n
                     else:
                         i = method_body_end
-                elif semicolon is not None:
-                    prototype_name = self._struct_member_prototype_name(
-                        body[i:semicolon]
-                    )
-                    if prototype_name is not None:
-                        member_prototype_names.add(prototype_name)
-                    i = semicolon + 1
-                else:
+                    continue
+                semicolon = self._find_next_top_level_char(body, angle_end + 1, ";")
+                if semicolon is None:
                     layout_supported = False
                     break
+                prototype_name = self._struct_member_prototype_name(body[i:semicolon])
+                if prototype_name is not None:
+                    member_prototype_names.add(prototype_name)
+                i = semicolon + 1
                 continue
 
             # Find the next statement boundary: either a `{` (method body or
             # in-struct initializer braces) or a `;` (data member / declaration).
+            # Searching past this member scans every later field once per declaration.
             brace = self._find_next_top_level_char(
-                body,
-                i,
-                "{",
-                track_angles=False,
+                body, i, "{", track_angles=False, stop_at=";"
             )
-            semicolon = self._find_next_top_level_char(
-                body,
-                i,
-                ";",
-                track_angles=False,
-            )
-            if brace is not None and (semicolon is None or brace < semicolon):
+            if brace is not None:
                 brace = constructor_body_start(self, body, i, brace)
                 method = self._parse_struct_method(struct_name, body, i, brace)
                 brace_end = self._find_matching_brace(body, brace)
@@ -1181,6 +1210,7 @@ class MetalLocalDeclarationMixin:
                     )
                 i = decl_semicolon + 1
                 continue
+            semicolon = self._find_next_top_level_char(body, i, ";", track_angles=False)
             if semicolon is None:
                 layout_supported = False
                 break

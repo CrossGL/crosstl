@@ -360,3 +360,43 @@ def test_source_helper_returns_execute_natively(tmp_path, stride, base, nested):
     ]["details"]
     assert len(details["inputObservations"]) == 3
     assert all(item["unchanged"] for item in details["inputObservations"].values())
+
+
+def test_an_unknown_argument_ends_only_the_current_proof(monkeypatch):
+    generator = _generator("int offset(int x, int y) { return x + y; }")
+    generator.local_variable_source_types.update(lane="int", step="int")
+    call = _call("offset", "lane", "step")
+    observed = []
+    source_type = generator.glsl_source_expression_type
+
+    def record(expression):
+        if isinstance(expression, IdentifierNode):
+            observed.append(expression.name)
+        return source_type(expression)
+
+    monkeypatch.setattr(generator, "glsl_source_expression_type", record)
+    assert scalar_return_interval(generator, call, {"step": (2, 2)}, {}) is None
+    assert "lane" in observed and "step" not in observed
+    assert generator._glsl_return_bounds_active is False
+
+    facts = {"lane": (1, 3), "step": (2, 2)}
+    assert scalar_return_interval(generator, call, facts, {}) == (3, 5)
+    assert "step" in observed
+
+
+@pytest.mark.parametrize(
+    "parameter,expected",
+    [
+        ("const int*", (5, 7)),
+        ("StructuredBuffer<int>", (5, 7)),
+        ("int*", None),  # An unqualified pointer is also writable.
+        ("int", None),
+    ],
+)
+def test_an_untyped_hidden_buffer_can_only_satisfy_a_readonly_handle(
+    parameter, expected
+):
+    generator = _generator(f"int offset({parameter} hidden, int x) {{ return x + 4; }}")
+    generator.local_variable_source_types["lane"] = "int"
+    call = _call("offset", "buffer_arg", "lane")
+    assert scalar_return_interval(generator, call, {"lane": (1, 3)}, {}) == expected

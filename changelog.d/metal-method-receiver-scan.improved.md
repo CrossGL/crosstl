@@ -1,1 +1,0 @@
-- Scan the types and scopes of Metal method receivers faster in large generated shaders, including MLX's fused matrix kernels.

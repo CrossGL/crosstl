@@ -86,6 +86,12 @@ def test_scoped_stage_pruning_and_rewrites_do_not_change_the_source():
 
 
 def test_qualified_entry_walks_each_declaration_once(monkeypatch):
+    from crosstl.translator.codegen import opengl_program_options
+
+    def no_shadowed_reads(*_args):
+        pytest.fail("no referenced name shadows a declaration")
+
+    monkeypatch.setattr(opengl_program_options, "FreeReads", no_shadowed_reads)
     program = parse("""shader Split {
         int scale = 2;
         int factor = scale;
@@ -116,6 +122,7 @@ def test_qualified_entry_walks_each_declaration_once(monkeypatch):
     assert [entry.name for entry in reached] == ["first"]
     for node in [*program.functions[:2], *program.global_variables[:2]]:
         assert sum(root is node for root in visited) == 1
+    assert all(f.body not in visited for f in program.functions)
 
 
 def test_structure_search_stops_once_every_structure_is_reached(monkeypatch):
@@ -182,3 +189,77 @@ def test_each_stage_keeps_its_own_arrays_and_nested_structure_dependencies():
         assert [node.name for node in scoped.global_variables] == [source]
         (stage,) = scoped.stages.values()
         assert [node.name for node in stage.local_variables] == [name + "Out"]
+
+
+_SHADOWS = """shader Shadow {
+    RWStructuredBuffer<int> results @set(0) @binding(0);
+    RWStructuredBuffer<int> gain @set(0) @binding(1);
+    int helper(int value) {
+        int copy = 0;
+        if (value > 0) { int gain = value + 1; copy = gain; }
+        return copy + gain[1];
+    }
+    int argument(int gain) { return gain + 6; }
+    @compute void nested() {
+        int copy = gain[1];
+        if (copy > 0) { int gain = copy + 2; copy += gain; }
+        results[2] = 10 * copy + gain[1];
+    }
+    @compute void later() {
+        int copy = gain[1];
+        int gain = copy + 2;
+        results[2] = 10 * copy + gain;
+    }
+    @compute void initializer() { int gain = gain[1] + 2; results[2] = gain; }
+    @compute void looped() {
+        for (int gain = 0; gain < 3; ++gain) { results[2] += gain; }
+        results[2] += gain[1];
+    }
+    @compute void called() { results[2] = helper(results[1]); }
+    @compute void localOnly() { int gain = results[1]; results[2] = gain + 6; }
+    @compute void argumentOnly() { results[2] = argument(results[1]); }
+    @compute void bindingOnly() { for gain in 0..3 { results[2] += gain; } }
+}"""
+
+
+def test_entry_selection_separates_bindings_in_each_function():
+    program = parse(_SHADOWS)
+    generator = GLSLCodeGen()
+    for name in (
+        "nested",
+        "localOnly",
+        "later",
+        "initializer",
+        "looped",
+        "argumentOnly",
+        "bindingOnly",
+        "called",
+        "localOnly",
+    ):
+        scoped = generator.entry_scoped_ast(program, name)
+        expected = ["results"]
+        if name not in {"localOnly", "argumentOnly", "bindingOnly"}:
+            expected.append("gain")
+        assert [v.name for v in scoped.global_variables] == expected
+
+
+@pytest.mark.parametrize(
+    "entry, expected",
+    [
+        ("nested", 125),
+        ("later", 57),
+        ("initializer", 7),
+        ("looped", 8),
+        ("called", 11),
+    ],
+)
+def test_selected_entry_reads_the_visible_gain(tmp_path, entry, expected):
+    from tests.kernel_value_helpers import run_code
+
+    code = GLSLCodeGen().generate_entry(parse(_SHADOWS), entry)
+    gain = [227, 5, -91]
+    output, unchanged = run_code(
+        tmp_path, "glsl", code, [("i", [-81, 5, 0, 91]), ("i", gain)], 1
+    )
+    assert output == [-81, 5, expected, 91]
+    assert unchanged == gain

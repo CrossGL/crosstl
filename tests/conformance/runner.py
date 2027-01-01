@@ -42,6 +42,13 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def input_digest(buffers):
+    """Preserve the order and boundaries of the buffers supplied to a launch."""
+    if len(buffers) == 1:
+        return digest(buffers[0].tobytes())
+    return digest(json.dumps([digest(data.tobytes()) for data in buffers]).encode())
+
+
 def compile_only_runtime():
     return f"compile-only@{platform.system().lower()}"
 
@@ -84,7 +91,7 @@ class Cell:
     expected_storage: bytes | None = None
 
 
-def translate(case, target, route, root):
+def translate(case, target, route, root, *, environment="vulkan1.1"):
     directory = root / case.id / target / route
     directory.mkdir(parents=True, exist_ok=False)
     artifact = directory / ("shader" + TARGETS[target])
@@ -98,6 +105,8 @@ def translate(case, target, route, root):
         target=target,
         artifact=str(artifact),
     )
+    if target == "spirv":
+        job["environment"] = environment
     options = dict(case.source_options)
     if case.lang in HOST_SIZED_LANGUAGES:
         # The harness dispatches the source with case.group threads per threadgroup and says so.
@@ -137,15 +146,7 @@ def prepare(
         readings=case.readings,
         rule=case.rule,
         sourceSHA256=digest(case.src.read_bytes()),
-        inputSHA256=(
-            digest(case.input_buffers[0].tobytes())
-            if len(case.input_buffers) == 1
-            else digest(
-                json.dumps(
-                    [digest(data.tobytes()) for data in case.input_buffers]
-                ).encode()
-            )
-        ),
+        inputSHA256=input_digest(case.input_buffers),
         environment=environment,
         host=platform.system(),
         translation=translation,
@@ -476,7 +477,9 @@ def run_suite(
             route = "reference" if reference else "translated"
             if reference and target != case.lang:
                 continue
-            artifact, translation = translate(case, target, route, root)
+            artifact, translation = translate(
+                case, target, route, root, environment=environment
+            )
             for config in configs:
                 cells.append(
                     prepare(

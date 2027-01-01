@@ -1,1 +1,0 @@
-A call that writes an element of a GLSL storage block through an `inout` parameter is translated inside expressions and conditions in HLSL, Slang, Metal and WGSL, for example `x = grow(b.count) + 1`. Slang output of such a call with one component of a vector is valid.

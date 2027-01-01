@@ -1,1 +1,0 @@
-Preserve patch-constant results and barriers for each HLSL hull entry point, including entries that use the same patch function. Separate hulls keep their own SPIR-V winding and spacing. Domain shaders with incompatible input locations now produce a diagnostic.

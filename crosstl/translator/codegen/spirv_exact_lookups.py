@@ -148,6 +148,30 @@ SPIRV_SCALAR_SPELLINGS = frozenset(
 )
 
 
+# The exact component spellings that the generator produces. No user names
+# enter the table. Other widths and source spellings still use the parsers.
+SPIRV_VECTOR_PREFIXES = {
+    "double": "dvec",
+    "int": "ivec",
+    "uint": "uvec",
+    "bool": "bvec",
+    "float": "vec",
+}
+SPIRV_VALUE_COMPONENTS = {
+    **dict.fromkeys(SPIRV_SCALAR_SPELLINGS),
+    **{
+        f"{prefix}{size}": (component, size)
+        for component, prefix in SPIRV_VECTOR_PREFIXES.items()
+        for size in (2, 3, 4)
+    },
+    **{
+        f"v{size}{component}": (component, size)
+        for component in (*SPIRV_VECTOR_PREFIXES, "i64", "u64", "bfloat16")
+        for size in (2, 3, 4)
+    },
+}
+
+
 def spirv_scalar_key(type_name, bfloat16_type_name):
     """The scalar spelling ``type_name`` is classified by: its SPIR-V scalar if it is an alias of one, else itself.
 

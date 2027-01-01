@@ -253,6 +253,90 @@ def _crossgl_fragment(name: str, statement: str) -> str:
     )
 
 
+def early_discard(feature, *, crossgl=False) -> str:
+    """A second, independently translated fragment. Early depth must survive discard."""
+    if feature.name != "early-fragment-tests":
+        raise ValueError(feature.name)
+    if crossgl:
+        return _crossgl_fragment(
+            feature.name,
+            "if (input.uv.x < 0.5) discard;\n            output.color = vec4(input.uv, 0.0, 1.0);",
+        )
+    language = feature.language
+    if language == "gles":
+        return gles_pipeline(feature.name, language)
+    if language == "rust":
+        return _RUST_HEADER + """#[spirv(fragment(early_fragment_tests))]
+pub fn main(uv: Vec2, color: &mut Vec4) {
+    if uv.x < 0.5 {
+        spirv_std::arch::kill();
+    }
+    *color = Vec4::new(uv.x, uv.y, 0.0, 1.0);
+}
+"""
+    if language in ("glsl", "spirv"):
+        return _glsl_fragment(
+            "#version 460\n",
+            "layout(location = 0) in",
+            "layout(early_fragment_tests) in;\n",
+            "if (uv.x < 0.5) discard;\n    color = vec4(uv, 0.0, 1.0);",
+        )
+    if language in ("slang", "hlsl"):
+        stage = '[shader("fragment")]\n' if language == "slang" else ""
+        return stage + """[earlydepthstencil]
+float4 main(float2 uv : TEXCOORD0) : SV_Target {
+    if (uv.x < 0.5) discard;
+    return float4(uv, 0.0, 1.0);
+}
+"""
+    raise ValueError(language)
+
+
+def helper_lanes(feature, *, crossgl=False) -> str:
+    """Let the visible fragment read its non-writing neighbors in the same quad."""
+    if feature.name != "helper-invocation":
+        raise ValueError(feature.name)
+    if not crossgl and feature.language in ("hlsl", "slang"):
+        stage = '[shader("fragment")]\n' if feature.language == "slang" else ""
+        return stage + """float4 main(float2 uv : TEXCOORD0) : SV_Target {
+    float lane = IsHelperLane() ? 1.0 : 0.0;
+    float slope = abs(ddx(lane)) + 2.0 * abs(ddy(lane));
+    return float4(uv, lane, 1.0 + (1.0 - uv.y * uv.y) * slope);
+}
+"""
+    if not crossgl and feature.language == "rust":
+        return """#![no_std]
+use spirv_std::arch::*;
+use spirv_std::glam::*;
+use spirv_std::num_traits::Float;
+use spirv_std::spirv;
+#[spirv(fragment)]
+pub fn main(uv: Vec2, #[spirv(helper_invocation)] helper: bool, color: &mut Vec4) {
+    let lane: f32 = if helper { 1.0 } else { 0.0 };
+    let slope: f32 = lane.dfdx().abs() + 2.0 * lane.dfdy().abs();
+    *color = Vec4::new(uv.x, uv.y, lane, 1.0 + (1.0 - uv.y * uv.y) * slope);
+}
+"""
+    uv = "input.uv" if crossgl else "uv"
+    flag = "input.helper" if crossgl else "gl_HelperInvocation"
+    color = "output.color" if crossgl else "color"
+    lines = (
+        f"float lane = {flag} ? 1.0 : 0.0;",
+        "float slope = abs(dFdx(lane)) + 2.0 * abs(dFdy(lane));",
+        f"{color} = vec4({uv}, lane, 1.0 + (1.0 - {uv}.y * {uv}.y) * slope);",
+    )
+    if crossgl:
+        return _crossgl_fragment(feature.name, "\n            ".join(lines))
+    if feature.language in ("glsl", "spirv", "gles"):
+        from . import gles
+
+        native = _glsl_fragment(
+            "#version 460\n", "layout(location = 0) in", "", "\n    ".join(lines)
+        )
+        return gles.program(native) if feature.language == "gles" else native
+    raise ValueError(feature.language)
+
+
 def gles_pipeline(name: str, language: str) -> str:
     """Read invisible helper lanes or make early depth writes survive a discard."""
     from . import gles

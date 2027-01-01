@@ -1,2 +1,0 @@
-- Metal: templates given `unsigned int`, `signed char` or another type of two words translate where they convert to it, as in `T(1)` and `T{}`. They stopped with a syntax error.
-- An empty list `T{}` of an 8-, 16- or 64-bit integer, `half` or `bfloat` is zero in every target. GLSL and SPIR-V output refused it, and Metal output held `ushort({})`. `ushort3{a, b, c}` works in WGSL output.

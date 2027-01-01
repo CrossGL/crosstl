@@ -27,6 +27,7 @@ from ..templates import ABSENT, Template
 from ..templates.edges import negated_components
 from ..templates.vectors import (
     SWIZZLE_STORES,
+    array_components,
     product_components,
     resized_components,
     scalar_components,
@@ -246,6 +247,8 @@ def build(feature: Feature, dialect, *, fragment_color=""):
             body.extend(_lines(SWIZZLE_STORES[language], spelled))
         elif feature.name == "vector-conditional":
             body.extend(selected_components(language))
+        elif feature.name == "vector-array":
+            body.extend(array_components(language))
         elif feature.name == "vector-unary-operators":
             body.extend(unary_components(language))
         elif feature.name == "vector-scalar-arithmetic":

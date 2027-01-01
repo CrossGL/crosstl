@@ -1,1 +1,0 @@
-- Metal input: a structure that inherits data members (`struct Lamp : Light { float range; };`) is refused with `declare a member instead`. Metal has no derived classes, and the members of the base were left out without a message, so buffers of such structures were read at the wrong bytes.

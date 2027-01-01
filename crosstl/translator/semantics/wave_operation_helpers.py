@@ -43,11 +43,16 @@ from .lane_reads import (
     parse_helper_function,
     type_spelling,
     wave_operand_type,
+    wave_operation_names,
 )
+from .logical_wave_operations import write_logical_wave_operations
+from .partitioned_waves import lower_partitioned_wave_operations
 from .rewrite import call, child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker
+from .subgroup_rotations import lower_wave_rotations
+from .wide_lane_moves import move_wide_lanes_as_words
 
-__all__ = ["lower_missing_wave_operations"]
+__all__ = ["lower_missing_wave_operations", "lower_wave_helpers"]
 
 # Slang has every operation but the arithmetic on ballots.
 _TARGETS = frozenset({"wgsl", "slang"})
@@ -522,3 +527,20 @@ def lower_missing_wave_operations(program, target) -> int:
         *(getattr(program, "functions", None) or []),
     ]
     return len(lowering.functions)
+
+
+def lower_wave_helpers(program, target) -> None:
+    """Share the search for partitions, rotations and wide lane reads until a helper changes the tree."""
+    if not isinstance(program, A.ShaderNode):
+        return
+    operations = set(wave_operation_names(program))
+    # A new helper may read another lane's 64-bit value. Search the new
+    # program in the remaining passes as soon as any helper was added.
+    if lower_partitioned_wave_operations(program, target, operations=operations):
+        operations = None
+    if lower_wave_rotations(program, target, operations=operations):
+        operations = None
+    # Slang's logical conversion keeps the operation name and changes
+    # only the operand and result types.
+    write_logical_wave_operations(program, target)
+    move_wide_lanes_as_words(program, target, operations=operations)

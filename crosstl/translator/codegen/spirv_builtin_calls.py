@@ -10,7 +10,8 @@ from typing import (
 from .spirv_exact_lookups import (
     SPIRV_DERIVATIVE_OPCODES,
     SPIRV_INTEGER_BIT_BUILTINS,
-    SPIRV_SCALAR_SPELLINGS,
+    SPIRV_VALUE_COMPONENTS,
+    SPIRV_VECTOR_PREFIXES,
     spirv_scalar_key,
 )
 from .spirv_fragment_interlock import end_entry_interlock
@@ -1291,7 +1292,7 @@ class SpirvBuiltinCallMixin:
 
     def normalize_generic_vector_type(self, type_str: str) -> str:
         text = str(type_str)
-        if text in SPIRV_SCALAR_SPELLINGS:
+        if text in SPIRV_VALUE_COMPONENTS:
             return text
         compact = re.sub(r"\s+", "", text)
         generic_prefix = re.match(r"(?:::)?(?:metal::)?vec<", compact)
@@ -1377,18 +1378,11 @@ class SpirvBuiltinCallMixin:
             return f"v{size}{element_type}"
         if element_type == self.BFLOAT16_TYPE_NAME:
             return f"v{size}{self.BFLOAT16_TYPE_NAME}"
-        prefixes = {
-            "float": "vec",
-            "double": "dvec",
-            "int": "ivec",
-            "uint": "uvec",
-            "bool": "bvec",
-        }
-        return f"{prefixes.get(element_type, 'vec')}{size}"
+        return f"{SPIRV_VECTOR_PREFIXES.get(element_type, 'vec')}{size}"
 
     def normalize_hlsl_matrix_type(self, type_str: str) -> str:
         text = str(type_str)
-        if text in SPIRV_SCALAR_SPELLINGS:
+        if text in SPIRV_VALUE_COMPONENTS:
             return text
         compact = re.sub(r"\s+", "", text)
         match = re.fullmatch(
@@ -1410,30 +1404,16 @@ class SpirvBuiltinCallMixin:
         self, type_str: str
     ) -> Optional[Tuple[str, int]]:
         type_str = self.normalize_generic_vector_type(type_str)
-        if type_str in SPIRV_SCALAR_SPELLINGS:
-            return None
-        internal_match = re.fullmatch(
-            r"v([234])(float|double|int|uint|bool|i64|u64|bfloat16)", type_str
-        )
-        if internal_match:
-            size, component_type = internal_match.groups()
-            return component_type, int(size)
-
-        vector_prefixes = (
-            ("dvec", "double"),
-            ("ivec", "int"),
-            ("uvec", "uint"),
-            ("bvec", "bool"),
-            ("vec", "float"),
-        )
-        for prefix, component_type in vector_prefixes:
+        if type_str in SPIRV_VALUE_COMPONENTS:
+            return SPIRV_VALUE_COMPONENTS[type_str]
+        for component_type, prefix in SPIRV_VECTOR_PREFIXES.items():
             if type_str.startswith(prefix) and type_str[len(prefix) :].isdigit():
                 return component_type, int(type_str[len(prefix) :])
         return None
 
     def normalize_resource_type_name(self, type_str: str) -> str:
         text = str(type_str)
-        if text in SPIRV_SCALAR_SPELLINGS:
+        if text in SPIRV_VALUE_COMPONENTS:
             return text
         compact = re.sub(r"\s+", "", text)
         direct_aliases = {

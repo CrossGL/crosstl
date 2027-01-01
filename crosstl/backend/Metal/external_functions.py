@@ -12,6 +12,8 @@ namespace and a function of the file's own (``static``, ``inline``) are therefor
 
 from __future__ import annotations
 
+from .source_nodes import source_nodes
+
 __all__ = [
     "MetalExternalFunctionError",
     "declare_external_functions",
@@ -38,27 +40,7 @@ def _short(name):
 
 
 def iterate_nodes(root):
-    seen = set()
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if id(node) in seen:
-            continue
-        seen.add(id(node))
-        if isinstance(node, (list, tuple)):
-            stack.extend(reversed(node))
-            continue
-        if isinstance(node, dict):
-            stack.extend(reversed(list(node.values())))
-            continue
-        if not hasattr(node, "__dict__") or isinstance(node, type):
-            continue
-        yield node
-        for field, value in vars(node).items():
-            if field in ("parent", "source_location"):
-                continue
-            if isinstance(value, (list, tuple, dict)) or hasattr(value, "__dict__"):
-                stack.append(value)
+    return source_nodes(root)
 
 
 def _is_linkable(function):

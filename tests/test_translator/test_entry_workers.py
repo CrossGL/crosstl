@@ -1,7 +1,9 @@
 """Opt-in GLSL entry generation keeps source order, diagnostics and stage aliases."""
 
+import gc
 import os
 import pickle
+import sys
 
 import pytest
 
@@ -247,3 +249,33 @@ def test_failed_word_import_restores_the_original_entry_diagnostic(
             max_workers=2,
         )
     assert str(parallel.value) == str(serial.value)
+
+
+def _collection_state():
+    from crosstl import entry_workers
+
+    temporary = []
+    temporary.append(temporary)
+    target = entry_workers._target
+    tracked = gc.get_objects()
+    return any(item is target for item in tracked), any(
+        item is temporary for item in tracked
+    )
+
+
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="CPython collector")
+def test_worker_collections_only_scan_new_entry_objects():
+    from concurrent.futures import ProcessPoolExecutor
+
+    from crosstl import entry_workers
+
+    # A cyclic object stays tracked whether the process inherits or unpickles it.
+    target = []
+    target.append(target)
+    with ProcessPoolExecutor(
+        max_workers=1,
+        initializer=entry_workers._initialize,
+        initargs=(target, sys.getrecursionlimit()),
+    ) as pool:
+        assert pool.submit(_collection_state).result() == (False, True)
+    assert any(item is target for item in gc.get_objects())

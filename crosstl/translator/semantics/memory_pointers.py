@@ -190,6 +190,8 @@ class _NeedsLocal(Exception):
 
 
 # What an attempt can find that the next one has to do differently.
+# Keep the request, but detach its traceback when collecting it. Otherwise
+# the failed writer and its partially rewritten functions stay alive with it.
 _NEEDS = (_NeedsView, _OneOfSeveral, _NeedsLocal, _WordsNeeded, _NeedsGlobal)
 
 
@@ -371,7 +373,7 @@ class PointerLowering:
             try:
                 self.settle(instance)
             except _NEEDS as needed:
-                needs.append(needed)
+                needs.append(needed.with_traceback(None))
             except (_Unlowerable, _PointerFormError, _ViewError) as refusal:
                 refused = refused or refusal
         if needs:
@@ -434,7 +436,7 @@ class PointerLowering:
             try:
                 InstanceWriter(probe, instance, probe.views.names).function()
             except _NeedsGlobal as needed:
-                needs.append(needed)
+                needs.append(needed.with_traceback(None))
             except (_Unlowerable, _PointerFormError, _ViewError, *_NEEDS):
                 return
             else:
@@ -465,9 +467,8 @@ class PointerLowering:
                 if not place.path or place.path[-1][0] != INDEX:
                     raise _Unlowerable(name)
                 self.moved.add(place.path[-1][1][0][1])
-        for node in info.nodes:
-            if isinstance(node, A.FunctionCallNode):
-                self._bind_call(instance, node)
+        for call in info.calls:
+            self._bind_call(instance, call)
 
     def _parameter_place(self, instance, name, binding):
         value_type = instance.types[name]
@@ -531,10 +532,7 @@ class PointerLowering:
                 self._note_indices(instance.places[name], places[id(value)])
         for name in info.pointers:
             if name not in instance.places:
-                if any(
-                    isinstance(node, A.IdentifierNode) and node.name == name
-                    for node in info.nodes
-                ):
+                if name in info.identifiers:
                     raise _Unlowerable(name)
                 instance.dropped.add(name)
 
@@ -811,11 +809,7 @@ class PointerLowering:
             self._region[key] = (
                 name in info.stepped
                 or name in info.definitions
-                or any(
-                    self._changed_by(node, name)
-                    for node in info.nodes
-                    if isinstance(node, A.FunctionCallNode)
-                )
+                or any(self._changed_by(call, name) for call in info.calls)
             )
         return self._region[key]
 
@@ -946,26 +940,28 @@ class PointerLowering:
 
     def has_constant_size(self, value_type):
         """Whether every function can spell the size of the array type ``value_type``."""
+        return self._constant_bound(value_type.size)
 
-        def constant(size):
-            if isinstance(size, A.BinaryOpNode):
-                return constant(size.left) and constant(size.right)
-            if isinstance(size, A.TernaryOpNode):
-                return all(
-                    constant(part)
-                    for part in (size.condition, size.true_expr, size.false_expr)
-                )
-            if isinstance(size, A.IdentifierNode):
-                return (
-                    size.name in self.module_names
-                    or size.name in self.program.annotations.get(EXTENT_MACROS, ())
-                )
-            converted, _ = integer_conversion(size)
-            if converted is not None:
-                return constant(converted)
-            return literal_int(size) is not None
-
-        return constant(value_type.size)
+    def _constant_bound(self, size):
+        # A recursive local function here retains the entire lowering attempt
+        # through its own closure until the next cyclic collection.
+        if isinstance(size, A.BinaryOpNode):
+            return self._constant_bound(size.left) and self._constant_bound(size.right)
+        if isinstance(size, A.TernaryOpNode):
+            return (
+                self._constant_bound(size.condition)
+                and self._constant_bound(size.true_expr)
+                and self._constant_bound(size.false_expr)
+            )
+        if isinstance(size, A.IdentifierNode):
+            return (
+                size.name in self.module_names
+                or size.name in self.program.annotations.get(EXTENT_MACROS, ())
+            )
+        converted, _ = integer_conversion(size)
+        if converted is not None:
+            return self._constant_bound(converted)
+        return literal_int(size) is not None
 
     def _typed(self, instance, root, path):
         binding = instance.bindings.get(root)
@@ -989,9 +985,7 @@ class PointerLowering:
             return self._region[key]
         self._region[key] = False  # A recursive call adds no other use.
         self._region[key] = any(
-            self._moves_at(info, node)
-            for node in info.nodes
-            if isinstance(node, A.IdentifierNode) and node.name == name
+            self._moves_at(info, node) for node in info.identifiers.get(name, ())
         )
         return self._region[key]
 
@@ -1529,11 +1523,10 @@ def _given_members(lowering):
     """The ids of the parameters to which every call passes a member of a structure."""
     given = {}
     for info in lowering.functions:
-        for call in info.nodes:
-            if isinstance(call, A.FunctionCallNode):
-                for callee in lowering.by_name.get(call_name(call), []):
-                    for parameter, argument in zip(callee.parameters, call.arguments):
-                        given.setdefault(id(parameter), []).append(argument)
+        for call in info.calls:
+            for callee in lowering.by_name.get(call_name(call), []):
+                for parameter, argument in zip(callee.parameters, call.arguments):
+                    given.setdefault(id(parameter), []).append(argument)
     return {
         parameter
         for parameter, arguments in given.items()
@@ -1569,9 +1562,7 @@ def _lost_reference(program, target):
             ):
                 return parameter
     for info in lowering.functions:
-        for call in info.nodes:
-            if not isinstance(call, A.FunctionCallNode):
-                continue
+        for call in info.calls:
             for callee in lowering.by_name.get(call_name(call), []):
                 given = {}
                 for parameter, argument in zip(callee.parameters, call.arguments):
@@ -1623,7 +1614,7 @@ def _write(lowering):
                 writer = InstanceWriter(lowering, instance, taken)
                 written[function].append(writer.function())
             except _NEEDS as needed:
-                needs.append(needed)
+                needs.append(needed.with_traceback(None))
     if needs:
         raise _Needs(needs)
 
@@ -2346,7 +2337,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
             except _Needs as needed:
                 needs = needed.needs
             except _NEEDS as needed:
-                needs = [needed]
+                needs = [needed.with_traceback(None)]
             if not attempts.meet(lowering, needs):
                 return None
         except (_Unlowerable, _UnnamedBuffers):

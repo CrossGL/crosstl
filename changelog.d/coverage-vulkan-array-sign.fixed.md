@@ -1,1 +1,0 @@
-HLSL, Slang and WGSL array probes now preserve the input sign when a product is zero. This lets the native programs verify their OpenCL C translations on devices that fold the product to positive zero.

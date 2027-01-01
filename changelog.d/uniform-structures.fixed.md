@@ -1,3 +1,0 @@
-- A structure that a kernel has both as a `constant` reference and in a buffer is valid GLSL: the uniform block has a name of its own, and a conditional that chooses the block builds the structure from its members.
-- Lists of structures that are read from `constant` references, such as `F t[2] = { f, f }`, keep one structure for each element in HLSL, GLSL and WGSL output, which took each for a first member.
-- Slang output copies a `constant` structure that is only read as a whole, where the translation ended in a `RecursionError`.

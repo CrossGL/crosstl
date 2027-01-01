@@ -1,1 +1,0 @@
-The values of a structure literal are evaluated in the order in which they are written: `Pair { b: step(&mut v), a: v }` reads `v` after the step. Every target but Rust read it before, and HLSL refused some of these literals.

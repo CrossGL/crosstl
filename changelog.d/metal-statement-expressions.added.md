@@ -1,1 +1,0 @@
-- Statement expressions in Metal macros (`({ uint x = a; x + 1; })`, a Clang extension) translate to every target.

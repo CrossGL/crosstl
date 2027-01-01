@@ -1,2 +1,0 @@
-- Metal: `constexpr` functions are evaluated where a constant is needed: array sizes (`float t[blocks<8, 3>()]`), template arguments, loop bounds, `case` labels, `if constexpr` and static members. HLSL and GLSL output stopped on such array sizes, and WGSL and Slang output did not compile.
-- Functions that call themselves on constants, such as `log2i(16)`, become their value in every target, also from other languages. They were refused as recursion.

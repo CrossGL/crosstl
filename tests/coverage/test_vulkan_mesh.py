@@ -290,7 +290,7 @@ def test_cull_control_translates_fresh_source_without_changing_the_original(
 
     def build():
         if direction == PAIR:
-            return runner._mesh_sources(result, "original", "unchanged")
+            return runner._graphics_sources(result, "original", "unchanged")
         accepted = validators.Verdict(True)
         return runner._with_sources(result, "original", "unchanged", accepted, accepted)
 
@@ -374,6 +374,53 @@ def test_payload_is_read_only_and_cannot_control_dispatch_or_indices(
     assert original in text
     with pytest.raises(vulkan_vertices.IndirectOutput):
         vulkan_mesh.entry(text.replace(original, mutation), "mesh-task-payload", 0)
+
+
+def test_rust_line_reference_copies_both_endpoints_together():
+    feature = construct_feature("rust", "mesh-output-lines")
+    source = probes.build(feature, "rust").source
+    assert "let endpoints: UVec2 = UVec2::new(0, 1);" in source
+    assert "OpStore {output} %line" in source
+    assert "&mut indices[0]" in source
+    points = construct_feature("rust", "mesh-output-points")
+    assert "asm!" not in probes.build(points, "rust").source
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="requires a Vulkan mesh draw",
+)
+def test_rust_mesh_line_is_visible_before_scoring_the_translation():
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("rust") or not validators.available("spirv"):
+        pytest.skip("requires rust-gpu and SPIR-V tools")
+    feature = construct_feature("rust", "mesh-output-lines")
+    row = runner.run_input(feature, "rust")
+    assert row.outcome == "supported" and row.sources
+    source, translated = row.sources
+
+    def shifted(text):
+        suffix = ", 0.0, 0.0, 1.0)"
+        assert text.count(suffix) == 2
+        return text.replace(suffix, ", 0.5, 0.0, 1.0)")
+
+    draws = [
+        row,
+        replace(row, sources=(source, shifted(translated))),
+        replace(row, sources=(shifted(source), translated)),
+    ]
+    checked, devices = execution.run(draws, runtime.id, workers=1)
+    assert devices == [runtime.id]
+    good, wrong, failed = checked
+    assert good.outcome == "supported" and good.runtime == runtime.id
+    assert (
+        wrong.outcome == "wrong"
+        and execution.failure(wrong.detail) == execution.DIVERGED
+    )
+    assert not failed.runtime and "native probe diverged" in failed.unrun
 
 
 def test_rust_mesh_payload_preserves_the_task_input_in_the_source():

@@ -290,6 +290,61 @@ def test_four_step_passes_bind_the_split_and_dispatch(monkeypatch, tmp_path):
         )
 
 
+@pytest.mark.parametrize("portable", [False, True])
+def test_four_step_stages_operands_in_bounded_chunks(monkeypatch, tmp_path, portable):
+    if portable:
+        monkeypatch.setattr(fft_dispatch, "sys", SimpleNamespace(byteorder="big"))
+    entry = "four_step_mem_256_float2_float2_1_false_n64_inv_0"
+    # Five 8192-point transforms cross a chunk boundary. Include signed zero,
+    # subnormals, a NaN payload and unequal high and low parts.
+    source = [0x8000000000000001, 0x3F4000017FC01234] * (5 * 4096)
+    sizes = []
+    for name in ("packet", "unpack"):
+
+        def measure(dtype, target, words, convert=getattr(fft_dispatch, name)):
+            sizes.append(len(words))
+            return convert(dtype, target, words)
+
+        monkeypatch.setattr(fft_dispatch, name, measure)
+    values, event, _, request = run(
+        monkeypatch, tmp_path, entry, 640, source, split=(128, 64)
+    )
+    assert values == source
+    assert event["inputHash"] == event["outputHash"]
+    assert event["outputValues"] is None
+    assert request["inputs"]["inBinding"]["values"][-64:] == [0x3FC00000] * 64
+    assert request["inputs"]["outBinding"]["values"] == [0x6A15BEEF, 0x3EAB3555] * (
+        len(source) + 32
+    )
+    assert max(sizes) <= 65536
+
+
+@pytest.mark.parametrize(
+    "offset,value,message",
+    [
+        (65536, -1, "outside its storage"),
+        (-1, 1 << 32, "outside its storage"),
+        (-2, 0, "changed its output guard"),
+    ],
+)
+def test_four_step_checks_parts_beyond_the_first_chunk(
+    monkeypatch, tmp_path, offset, value, message
+):
+    entry = "four_step_mem_256_float2_float2_1_false_n64_inv_0"
+    source = [_complex_word(1.0, -2.0)] * (5 * 8192)
+    packet = element_storage.packet
+
+    def damaged_readback(dtype, target, words):
+        result = packet(dtype, target, words)
+        result["values"][offset] = value
+        return result
+
+    monkeypatch.setattr(element_storage, "packet", damaged_readback)
+    with pytest.raises(RuntimeError, match=message):
+        run(monkeypatch, tmp_path, entry, 640, source, split=(128, 64))
+    assert not (tmp_path / "dispatch.jsonl").exists()
+
+
 def test_hash_names_freeze_fft_cpp_constants_and_threadgroups():
     entry = "fft_mem_256_float2_float2_n100_inv_0"
     assert fft_layout.entry_name(100, False, "float2", "float2") == entry
@@ -1112,3 +1167,58 @@ def test_twiddle_table_tables_are_checked(monkeypatch, tmp_path):
             "twiddle",
             transform_length=1031,
         )
+
+
+def _table_buffers(memory):
+    return {
+        key: SimpleNamespace(data=ctypes.addressof(data), count=len(data))
+        for key, data in memory.items()
+    }
+
+
+@pytest.mark.parametrize("count", [15, 17])
+def test_rader_spectrum_requires_the_exact_number_of_words(count):
+    entry = "rader_fft_mem_256_float2_float2_n17_inv_1"
+    memory = rader_tables(17)
+    spectrum = memory["raders_b_q"]
+    assert len(spectrum) == 16
+    memory["raders_b_q"] = (ctypes.c_uint64 * count)(*spectrum[:count])
+    with pytest.raises(ValueError, match="kernel spectrum"):
+        fft_dispatch.check_tables(entry, _table_buffers(memory))
+
+
+@pytest.mark.parametrize(
+    "entry, name, index, message",
+    [
+        (
+            "rader_fft_mem_256_float2_float2_n17_inv_1",
+            "raders_b_q",
+            3,
+            "kernel spectrum",
+        ),
+        ("bluestein_fft_mem_256_float2_float2_n128_inv_0", "w_k", 1, "w_k differs"),
+        ("bluestein_fft_mem_256_float2_float2_n128_inv_0", "w_q", 5, "w_q differs"),
+        (
+            "bluestein_fft_mem_4096_float2_float2_n4096_inv_0_precomputed",
+            "w_q",
+            4105,
+            "w_q differs",
+        ),
+    ],
+)
+@pytest.mark.parametrize("part", [0, 1])
+def test_fft_rejects_nan_in_either_table_component(entry, name, index, message, part):
+    info = fft_layout.signature(entry)
+    if info["kind"] == "rader":
+        memory = rader_tables(info["raderN"])
+    else:
+        length = 1031 if info["precomputed"] else 47
+        memory = bluestein_tables(length, info["n"], precomputed=info["precomputed"])
+        memory["length"] = (ctypes.c_int32 * 1)(length)
+    supplied = _table_buffers(memory)
+    fft_dispatch.check_tables(entry, supplied)
+    components = list(struct.unpack("<ff", struct.pack("<Q", memory[name][index])))
+    components[part] = float("nan")
+    memory[name][index] = _complex_word(*components)
+    with pytest.raises(ValueError, match=message):
+        fft_dispatch.check_tables(entry, supplied)

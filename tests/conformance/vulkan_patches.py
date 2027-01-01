@@ -3,7 +3,8 @@
 One control invocation writes all patch levels. In the triangle fixture they round up to one segment
 under equal spacing, but their original fractions remain visible to the evaluation shader. A geometry
 reader records all three positions of a triangle or point set, or two ordered primitive signatures
-for a quad or isoline patch. Each input patch has a dedicated row with untouched guard pixels.
+for a quad or isoline patch. Fractional spacing needs two rows per patch for all six or
+seven triangles. Any untouched pixels serve as guards.
 """
 
 VERTEX = """#version 450
@@ -16,8 +17,43 @@ void main() {
 """
 
 
-def control(*, hull_modes=False, domain="triangles", single_first=False):
+# Three distinct outer levels clamp to one (odd) or two (even). The
+# inner level rounds up to three (odd) or stays at two (even). Cull the
+# last two patches with a zero outer level so both fit the 4x4 image.
+# Disjoint lanes and power-of-two scales preserve every coordinate.
+_FRACTIONAL_CONTROL = """#version 450
+layout(vertices = 3) out;
+layout(location = 0) in vec4 supplied[];
+layout(location = 0) out vec4 position[];
+void main() {
+    const vec4 points[3] = vec4[3](vec4(0.5, 0, 0, 2), vec4(0, 0.25, 0, 0), vec4(0, 0, 0.125, 0));
+    float scale = supplied[0].x;
+    position[gl_InvocationID] = scale * points[gl_InvocationID];
+    if (gl_InvocationID == 0) {
+        gl_TessLevelOuter[0] = scale <= 4.0 ? 0.25 : 0.0;
+        gl_TessLevelOuter[1] = 0.5;
+        gl_TessLevelOuter[2] = 1.0;
+        gl_TessLevelOuter[3] = 0.125;
+        gl_TessLevelInner[0] = 2.0;
+        gl_TessLevelInner[1] = 0.875;
+    }
+}
+"""
+
+
+def control(
+    *,
+    hull_modes=False,
+    domain="triangles",
+    single_first=False,
+    patch_input=False,
+    fractional=False,
+):
     """HLSL and Slang specify partitioning and triangle winding on the hull stage."""
+    if fractional:
+        if domain != "triangles" or hull_modes or single_first or patch_input:
+            raise ValueError("Fractional spacing requires a plain triangle patch")
+        return _FRACTIONAL_CONTROL
     # Supply SpacingEqual (1) and VertexOrderCcw (5) on the fixture only.
     layouts = (
         """#extension GL_EXT_spirv_intrinsics : require
@@ -29,6 +65,8 @@ spirv_execution_mode(5);
     )
     if single_first and domain != "isolines":
         raise ValueError("Only isolines can vary line count")
+    if patch_input and domain != "triangles":
+        raise ValueError("Patch input requires three triangle control points")
     if domain != "triangles":
         # Two lines on every patch cannot expose a shader that exchanges
         # their Y coordinates because the reader slots them by their values.
@@ -53,14 +91,28 @@ void main() {{
     }}
 }}
 """
+    # Keep both terms positive at the zero corner. Each patch has a
+    # different shared vector that cannot be any of its control points.
+    # DXC assigns the shared input the first location. Match its actual
+    # domain interface without changing either submitted evaluation shader.
+    position = 1 if patch_input and hull_modes else 0
+    declaration = (
+        f"layout(location = {1 - position}) patch out vec4 extra;\n"
+        if patch_input
+        else ""
+    )
+    bias = " + vec4(0, 0, 32, 0)" if patch_input else ""
+    extra = (
+        "extra = supplied[1] + vec4(19, 37, 71, 107);\n        " if patch_input else ""
+    )
     return f"""#version 450
 {layouts}layout(vertices = 3) out;
 layout(location = 0) in vec4 supplied[];
-layout(location = 0) out vec4 position[];
-void main() {{
-    position[gl_InvocationID] = supplied[gl_InvocationID];
+layout(location = {position}) out vec4 position[];
+{declaration}void main() {{
+    position[gl_InvocationID] = supplied[gl_InvocationID]{bias};
     if (gl_InvocationID == 0) {{
-        gl_TessLevelOuter[0] = 0.25;
+        {extra}gl_TessLevelOuter[0] = 0.25;
         gl_TessLevelOuter[1] = 0.5;
         gl_TessLevelOuter[2] = 1.0;
         gl_TessLevelOuter[3] = 0.125;
@@ -71,7 +123,7 @@ void main() {{
 """
 
 
-def reader(block_members, *, domain="triangles", points=False):
+def reader(block_members, *, domain="triangles", points=False, fractional=False):
     """Match the complete output block of the validated shader (VUID 08746)."""
     declaration = {
         0: "in gl_PerVertex { vec4 gl_Position; } gl_in[];",
@@ -80,6 +132,10 @@ def reader(block_members, *, domain="triangles", points=False):
         ),
         4: "",
     }[block_members]
+    if fractional:
+        if points or domain != "triangles":
+            raise ValueError("Fractional spacing requires a triangle patch")
+        return _fractional_reader(declaration)
     if points:
         if domain != "triangles":
             raise ValueError("The point fixture requires a triangular patch")
@@ -118,6 +174,92 @@ void main() {{
     }}
 }}
 """
+
+
+def _fractional_reader(declaration):
+    """Encode all four lanes of each observed position before clipping.
+
+    lavapipe represents barycentrics on a 16-bit fractional grid. For even
+    spacing the inner point is at the centroid. Odd spacing at level two
+    places the inner triangle halfway from the boundary to the level-three
+    inset of 2/9. Reject unfamiliar precision instead of rounding readback.
+    """
+    return f"""#version 450
+layout(triangles) in;
+layout(points, max_vertices = 1) out;
+{declaration}
+out gl_PerVertex {{ vec4 gl_Position; }};
+layout(location = 0) flat out vec4 captured;
+int corner(vec4 value) {{
+    const float third = 21845.0 / 65536.0;
+    const float inset = 7282.0 / 65536.0;
+    const float outer = 1.0 - 2.0 * inset;
+    const vec3 coords[10] = vec3[10](
+        vec3(1, 0, 0), vec3(0, 1, 0), vec3(0, 0, 1),
+        vec3(0.5, 0.5, 0), vec3(0, 0.5, 0.5), vec3(0.5, 0, 0.5),
+        vec3(third, third, 1.0 - 2.0 * third),
+        vec3(outer, inset, inset), vec3(inset, outer, inset), vec3(inset, inset, outer));
+    float scale = float(3 * gl_PrimitiveIDIn + 1);
+    for (int i = 0; i < 10; ++i) {{
+        vec4 expected = scale * coords[i].xyzx * vec4(0.5, 0.25, 0.125, 2.0);
+        if (floatBitsToUint(value) == floatBitsToUint(expected)) return i;
+    }}
+    return -1;
+}}
+int slot(ivec3 ids) {{
+    int a = min(ids.x, min(ids.y, ids.z));
+    int c = max(ids.x, max(ids.y, ids.z));
+    int b = ids.x + ids.y + ids.z - a - c;
+    if (a < 0) return 7;
+    // Even fan: vertex, midpoint and center. Each midpoint occurs twice.
+    if (c == 6) return a + 3 == b ? a : b;
+    // Odd: one distinct outer or inner vertex, or the inner triangle.
+    if (c < 7) return 7;
+    if (a >= 7) return 6;
+    return b >= 7 ? a : c - 4;
+}}
+void main() {{
+    ivec3 ids = ivec3(corner(gl_in[0].gl_Position), corner(gl_in[1].gl_Position),
+                      corner(gl_in[2].gl_Position));
+    int index = slot(ids);
+    int row = 2 * gl_PrimitiveIDIn + index / 4;
+    captured = vec4(ids, gl_PrimitiveIDIn);
+    gl_Position = vec4(0.5*float(index % 4)-0.75, 0.5*float(row)-0.75, 0.5, 1.0);
+    EmitVertex();
+    EndPrimitive();
+}}
+"""
+
+
+def fractional_expected(*, even):
+    """Check both complete patches and every guard pixel."""
+    x, y, z, xy, yz, zx, center, ix, iy, iz = range(10)
+    # In slot order, preserving lavapipe's first vertex and winding.
+    triangles = (
+        [
+            (x, center, xy),
+            (y, center, yz),
+            (z, center, zx),
+            (xy, center, y),
+            (yz, center, z),
+            (zx, center, x),
+        ]
+        if even
+        else [
+            (ix, iy, x),
+            (iy, iz, y),
+            (iz, ix, z),
+            (ix, x, z),
+            (iy, y, x),
+            (iz, z, y),
+            (iy, ix, iz),
+        ]
+    )
+    pixels = []
+    for patch in range(2):
+        pixels.extend((*triangle, patch) for triangle in triangles)
+        pixels.extend([(-11, -12, -13, -14)] * (8 - len(triangles)))
+    return [word for pixel in pixels for word in pixel]
 
 
 def _domain_reader(domain, declaration):
@@ -170,6 +312,7 @@ def _point(i):
 def expected(
     *,
     levels=False,
+    patch_input=False,
     clockwise=False,
     domain="triangles",
     points=False,
@@ -178,6 +321,10 @@ def expected(
     """Predict lavapipe's ordered corners, patch IDs and guards."""
     if single_first and domain != "isolines":
         raise ValueError("Only isolines can vary line count")
+    if patch_input and (domain != "triangles" or levels or clockwise or points):
+        raise ValueError(
+            "Patch input requires counterclockwise, equal-spaced triangles"
+        )
     if points and (domain != "triangles" or levels or clockwise):
         raise ValueError("The point fixture requires the standard triangle patch")
     if domain != "triangles":
@@ -195,6 +342,11 @@ def expected(
     pixels = []
     for start in range(1, 13, 3):
         a, b, c = (_point(i) for i in range(start, start + 3))
+        if patch_input:
+            # X selects the first corner, Y the per-patch value and Z neither.
+            a = (a[0], a[1], a[2] + 32, a[3])
+            b = tuple(value + offset for value, offset in zip(b, (19, 37, 71, 107)))
+            c = (0, 0, 0, 0)
         if levels:
             base = tuple(x * 0.25 + y * 0.75 for x, y in zip(a, b))
             a, b, c = base, base, tuple(x + y for x, y in zip(base, c))

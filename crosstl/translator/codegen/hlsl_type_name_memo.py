@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import re
 
+from ..semantics.builtin_type_names import BUILTIN_TYPE_NAMES
+from .written_type_names import HLSL_TYPE_NAMES
+
 __all__ = ("memoized_bare_hlsl_type",)
 
 _BARE_TYPE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -63,6 +66,15 @@ def memoized_bare_hlsl_type(generator, name: str) -> str:
         return entry[1]
     if entry is None and _BARE_TYPE_NAME.fullmatch(name) is None:
         memo[name] = _NOT_BARE
+        return _uncached(generator, name)
+
+    # written_type_name records unmapped built-ins for the current rendering.
+    # An earlier program may have declared this spelling as its own struct.
+    if (
+        name in BUILTIN_TYPE_NAMES
+        and name not in HLSL_TYPE_NAMES
+        and name not in generator.type_mapping
+    ):
         return _uncached(generator, name)
 
     # Observe whether this mapping raises the native 16-bit requirement, even

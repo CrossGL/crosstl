@@ -1,1 +1,0 @@
-Compile DirectX kernels that read software subgroup inputs without a collective. A workgroup size such as `@numthreads(48, 1, 1)` could be mistaken for an invalid input semantic, blocking MLX strided custom kernels.

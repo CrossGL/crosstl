@@ -1,1 +1,0 @@
-Check subgroup participation through loops and helper calls in native Vulkan cooperative matrix profiles. Project translation retains the selected profile and identifies the controlling expression when participation cannot be verified.

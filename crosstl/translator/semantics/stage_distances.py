@@ -66,6 +66,11 @@ def distance_slots(struct, refuse):
     for member in struct.members:
         kind, size = member_type(member), None
         if isinstance(kind, A.ArrayType):
+            if kind.size is None and is_distance(member):
+                refuse(
+                    f"distance array '{struct.name}.{member.name}' needs a size or constant indices",
+                    "system-value",
+                )
             kind, size = kind.element_type, literal_int(kind.size)
             size = size or 0
         if isinstance(kind, A.VectorType):

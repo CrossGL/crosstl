@@ -9,8 +9,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from . import gles_vulkan, rust_runtime_arrays, slang_heaps
-from .model import DIRECTIONS, PAIR, Result
+from . import (
+    gles_vulkan,
+    hlsl_texels,
+    rust_runtime_arrays,
+    scalar_operators,
+    slang_heaps,
+)
+from .model import DIRECTIONS, PAIR, VOID, Feature, Param, Result, Signature, Type
 from .slang_aligned import aligned_word
 
 _APPEND = "AppendStructuredBuffer.Append"
@@ -38,9 +44,53 @@ _STRUCTURED_WORDS = (
     0xBFB00000,
 )
 _BYTE_SLOTS = {"ByteAddressBuffer": 4, "RWByteAddressBuffer": 8}
+WGSL_DIMENSIONS = frozenset(_DIMENSIONS)
+DIMENSION_CHECK = "buffer dimensions"
+DIMENSION_QUERIES = tuple(
+    Feature(
+        "hlsl",
+        "method",
+        f"{owner}.GetDimensions",
+        Signature(
+            VOID, (Param(Type("uint"), "out"),) * (1 if owner in _BYTE_SLOTS else 2)
+        ),
+        group=owner,
+        crossgl="GetDimensions",
+        spelling="GetDimensions",
+    )
+    for owner in (*_BYTE_SLOTS, *(method.split(".")[0] for method in _DIMENSIONS))
+)
 _LOAD_WIDTHS = {"Load": 1, "Load2": 2, "Load3": 3, "Load4": 4}
 # Keep even a mistaken Load4 at word index four in bounds.
 _BYTE_WORDS = (43, 0x11223344, 0x81FF0001, 0x3F800001, 0x01234567, 47, 91, 121, 151)
+BYTE_LOADS = tuple(
+    Feature(
+        "hlsl",
+        "method",
+        f"{owner}.{method}",
+        Signature(Type("uint", (width,) if width > 1 else ()), (Param(Type("uint")),)),
+        group=owner,
+        crossgl=method,
+        spelling=method,
+    )
+    for owner in _BYTE_SLOTS
+    for method, width in _LOAD_WIDTHS.items()
+)
+# Offset 24 changes both the low nibble and the higher bits of offset 4.
+# Keep even a mistaken Load4 at word index 24 within the buffer, with a guard.
+_SECOND_BYTES = (
+    3,
+    0xFFFFF101,
+    0xFF001003,
+    0x86120009,
+    0x10000008,
+    0x80000100,
+    0xFE000001,
+    0xFE000000,
+    0x80000001,
+    0xFFFFFFFF,
+    *range(9991, 10010),
+)
 # DXC, Rust, WGSL and direct SPIR-V use the first free binding. Slang, GLSL
 # and GLSL ES put the counter immediately after the queue.
 _COUNTER = {"gles": 9, "glsl": 9, "rust": 2, "slang": 9, "spirv": 2, "wgsl": 2}
@@ -376,6 +426,11 @@ class ReadProbe(_BufferLayout):
     byte_offset: int | None = None
     indices: tuple[int, ...] = ()
     unsigned: bool = False
+    byte_words: tuple[int, ...] = _BYTE_WORDS
+    dimensions: tuple[tuple[float, ...], tuple[float, ...]] = (
+        (6.5, 1.5, 2.5),
+        tuple(range(7)),
+    )
     writable_inputs = ()
 
     @classmethod
@@ -405,7 +460,7 @@ class ReadProbe(_BufferLayout):
 
         if self.byte_offset is not None:
             return np.array([self.byte_offset], np.uint32), np.array(
-                _BYTE_WORDS, np.uint32
+                self.byte_words, np.uint32
             )
         if self.indices:
             words = np.array(_STRUCTURED_WORDS, np.uint32)
@@ -414,7 +469,7 @@ class ReadProbe(_BufferLayout):
             return np.array(self.indices, np.int32), words.view(np.float32)
         # Keep all lengths distinct so querying the dummy input or returning
         # the byte count instead of the element count cannot accidentally pass.
-        return np.array([6.5, 1.5, 2.5], np.float32), np.arange(7, dtype=np.float32)
+        return tuple(np.array(values, np.float32) for values in self.dimensions)
 
     def check_native(self, words):
         import numpy as np
@@ -519,6 +574,7 @@ BufferProbe = (
     | RepeatedProbe
     | SlangWordProbe
     | slang_heaps.SlangHeapProbe
+    | hlsl_texels.BufferLoad
 )
 
 
@@ -526,6 +582,8 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
     """Use only probes with known operations and layouts on both ends."""
     if via_spirv and gles_vulkan.accepts(result):
         return RepeatedProbe(result.feature.name)
+    if via_spirv and hlsl_texels.accepts(result):
+        return hlsl_texels.BufferLoad()
     if via_spirv and rust_runtime_arrays.accepts(result):
         return ReadProbe.indexed(8, result.direction, unsigned=True)
     feature = result.feature
@@ -614,3 +672,58 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
     if result.direction in DIRECTIONS and not result.into and name in _STRUCTURED_LOADS:
         return ReadProbe.indexed(_STRUCTURED_LOADS[name], result.direction)
     return None
+
+
+def alternate_read(result: Result, runtime: str) -> ReadProbe | None:
+    """Repeat the verified HLSL byte loads and buffer size queries on Vulkan."""
+    if (
+        runtime != "vulkan-lavapipe"
+        or result.feature not in BYTE_LOADS + DIMENSION_QUERIES
+        or result.storage_offset
+        or result.storage_format
+        or result.partner_target
+    ):
+        return None
+    probe = buffer_probe(result)
+    if not isinstance(probe, ReadProbe):
+        return None
+    if result.feature in DIMENSION_QUERIES:
+        raw = result.feature.group in _BYTE_SLOTS
+        return replace(
+            probe,
+            dimensions=((2.0, -4.5, 1.0, -0.5, 6.5), tuple(range(1, 14))),
+            expected=(52,) if raw else (13, 4),
+            description=(
+                "the size of a 52-byte buffer"
+                if raw
+                else "13 elements and their byte stride"
+            ),
+        )
+    if probe.byte_offset != 4:
+        return None
+    offset = 24
+    start = offset // 4
+    return replace(
+        probe,
+        byte_offset=offset,
+        byte_words=_SECOND_BYTES,
+        expected=_SECOND_BYTES[start : start + probe.out_count],
+        description=f"the loaded words at byte {offset}",
+    )
+
+
+def dimension_reference(result: Result, data, assembly):
+    """Read size and stride from the actual upload, independently of the literal fixture."""
+    import numpy as np
+
+    _, buffer = data
+    words = (
+        (buffer.nbytes,)
+        if result.feature.group in _BYTE_SLOTS
+        else (buffer.size, buffer.itemsize)
+    )
+    expected = np.array(words, np.uint32)
+    rule = scalar_operators.identify(
+        DIMENSION_CHECK, (result.sources[0], assembly), *data, expected
+    )
+    return expected, result.feature.name, expected.size, rule

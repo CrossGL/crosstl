@@ -22,6 +22,7 @@ _ORIGINS = ("hlsl", "slang", "wgsl")
 _ARRAY = Feature(
     "opencl", "type", "array-initializer", None, "OpTypeArray OpConstantComposite"
 )
+_POINTS = Feature("opencl", "type", "vector-array", None, "OpTypeArray OpTypeVector")
 _UNARY = Feature(
     "opencl", "operator", "vector-unary-operators", None, "OpFNegate OpNot"
 )
@@ -320,6 +321,19 @@ def test_opencl_reports_unary_changes_with_unchanged_sum(monkeypatch):
         ("wgsl", "c.x += 16; c.y -= 1;"),
     )
     _assert_changed_components(monkeypatch, _UNARY, changes)
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"),
+    reason="requires DXC, slangc, naga, lavapipe and PoCL",
+)
+def test_opencl_reports_unobserved_array_components(monkeypatch):
+    changes = (
+        ("hlsl", "pts[1].x = pts[2].x;"),
+        ("slang", "if (iin[i] % 3 != 0) pts[0].y += 1.0f;"),
+        ("wgsl", "if (iin[i] % 3 != 2) pts[2].y += 1.0f;"),
+    )
+    _assert_changed_components(monkeypatch, _POINTS, changes)
 
 
 def _assert_changed_components(monkeypatch, target, changes):

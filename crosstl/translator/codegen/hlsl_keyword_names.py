@@ -380,7 +380,9 @@ def _iter_nodes(root, *, include_opaque=False):
         children = [
             value
             for key, value in fields.items()
-            if key not in _SKIPPED_FIELDS and not isinstance(value, _ATOMIC_VALUES)
+            if value is not None
+            and key not in _SKIPPED_FIELDS
+            and not isinstance(value, _ATOMIC_VALUES)
         ]
         children.reverse()
         extend(children)
@@ -446,7 +448,7 @@ class _Declarations:
 
     One walk collects every declaration. Whether a declaration sits at HLSL
     program scope matters only for the names HLSL reserves at that scope, so
-    function bodies are walked a second time only when such a name occurs.
+    only variables with those names need a second walk of function bodies.
     """
 
     def __init__(self, ast, words=None):
@@ -482,7 +484,7 @@ class _Declarations:
                 self.types.add(name)
             elif isinstance(node, _VALUE_DECLARATION_TYPES) and isinstance(name, str):
                 self.values.add(name)
-                if name in HLSL_SCOPED_KEYWORD_NAMES:
+                if words is None and name in HLSL_SCOPED_KEYWORD_NAMES:
                     scoped.append(node)
             elif isinstance(node, _TYPE_DECLARATION_TYPES) and isinstance(name, str):
                 self.types.add(name)
@@ -503,7 +505,13 @@ class _Declarations:
             for block in _constant_buffers(ast)
             for member in getattr(block, "members", None) or []
         }
-        local_ids = _function_local_ids(functions)
+        # A parameter or member carries enough information to decide its
+        # scope. Only variables need a search for their enclosing functions.
+        local_ids = (
+            _function_local_ids(functions)
+            if any(isinstance(node, VariableNode) for node in scoped)
+            else set()
+        )
         for node in scoped:
             if self._at_program_scope(node, struct_names, cbuffer_members, local_ids):
                 self.program_scope.add(node.name)

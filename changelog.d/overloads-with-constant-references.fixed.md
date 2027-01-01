@@ -1,1 +1,0 @@
-- A call that chooses between overloads finds the right one when it also passes structures by reference, as `scatter(color, frame, camera)` with `constant Frame& frame` does. SPIR-V output called the overload of another width, or was refused.

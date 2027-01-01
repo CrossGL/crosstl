@@ -345,6 +345,8 @@ class HipExpressionMixin:
         saved_pos = self.pos
         try:
             self.skip_newlines()
+            if self.match("TYPENAME"):
+                return True
             saw_integral_sign = False
             while self.match(*self.TYPE_QUALIFIER_TOKENS):
                 if self.current_token.type in {"SIGNED", "UNSIGNED"}:

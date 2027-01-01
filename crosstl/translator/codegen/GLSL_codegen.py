@@ -148,6 +148,7 @@ from .glsl_hlsl_resources import GLSLHlslResourceMixin
 from .glsl_hlsl_structured import GLSLHlslStructuredBuffers
 from .glsl_hlsl_values import GLSLHlslValueMixin
 from .glsl_host_workgroup_size import widen_workgroup_size
+from .glsl_interval_updates import discard_overlapping_intervals, merge_intervals
 from .glsl_invariant_builtins import invariant_builtin_redeclarations
 from .glsl_lane_queries import LANE_QUERIES, reads_system_input
 from .glsl_lane_symmetry import LaneSymmetryFacts, lane_symmetry_facts
@@ -171,6 +172,7 @@ from .glsl_specialization_dependents import (
     constant_source_name,
     partition_constants_by_specialization_dependency,
 )
+from .glsl_specialized_structs import specialized_struct_copy
 from .glsl_stage_distances import distance_output_epilogue
 from .glsl_stage_entries import refuse_repeated_stage_entries
 from .glsl_stage_input_values import stage_input_struct_value_declarations
@@ -4985,15 +4987,6 @@ class GLSLCodeGen(
                             refined.pop(name, None)
                 return refined
 
-        def merge_intervals(left, right):
-            return {
-                name: (
-                    min(left[name][0], right[name][0]),
-                    max(left[name][1], right[name][1]),
-                )
-                for name in left.keys() & right.keys()
-            }
-
         def annotate_expression(expression, intervals):
             if (
                 isinstance(expression, ArrayAccessNode)
@@ -5106,12 +5099,7 @@ class GLSLCodeGen(
             ).items():
                 if name in target_keys and isinstance(binding.get("offset"), str):
                     target_keys.add(binding["offset"])
-            for interval_key in list(active_intervals):
-                if self.glsl_interval_key_sets_overlap(
-                    {interval_key},
-                    target_keys,
-                ):
-                    active_intervals.pop(interval_key, None)
+            discard_overlapping_intervals(active_intervals, target_keys)
 
         # Overload sets stay fixed during the proof, including loop replays.
         calls = {}
@@ -6316,15 +6304,6 @@ class GLSLCodeGen(
                 dependencies & mutated_interval_names
             )
             return binding
-
-        def merge_intervals(left, right):
-            return {
-                name: (
-                    min(left[name][0], right[name][0]),
-                    max(left[name][1], right[name][1]),
-                )
-                for name in left.keys() & right.keys()
-            }
 
         def clear_interval_names(active_intervals, names):
             for name in names:
@@ -9231,6 +9210,13 @@ class GLSLCodeGen(
                     self.local_variable_qualifier(stmt).split()
                 ):
                     return f"{indent_str}{declaration};\n{dynamic_init}"
+                copied = specialized_struct_copy(self, stmt.name, initial_value)
+                if copied is not None:
+                    self.glsl_constant_locals -= {stmt.name}
+                    return (
+                        f"{indent_str}{declaration.removeprefix('const ')};\n"
+                        + self.generate_glsl_statement_code(copied, indent)
+                    )
                 local = self.glsl_initialized_local(stmt, var_type, declaration)
                 return f"{indent_str}{local}\n"
             else:
@@ -11667,15 +11653,6 @@ class GLSLCodeGen(
                 "element_type": None,
             }
 
-        def merge_intervals(left, right):
-            return {
-                name: (
-                    min(left[name][0], right[name][0]),
-                    max(left[name][1], right[name][1]),
-                )
-                for name in left.keys() & right.keys()
-            }
-
         def modified_names(value):
             return self.glsl_function_mutated_interval_names(
                 SimpleNamespace(body=value)
@@ -12852,15 +12829,6 @@ class GLSLCodeGen(
             if lower == 0 and upper == 0:
                 self.glsl_private_pointer_zero_index_access_ids.add(id(source))
             spans[binding["root"]] = max(spans[binding["root"]], upper + 1)
-
-        def merge_intervals(left, right):
-            return {
-                name: (
-                    min(left[name][0], right[name][0]),
-                    max(left[name][1], right[name][1]),
-                )
-                for name in left.keys() & right.keys()
-            }
 
         bounded_rebase_depth = 0
         conditional_rebase_depth = 0

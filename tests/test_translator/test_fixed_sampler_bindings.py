@@ -15,9 +15,11 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen import fixed_sampler_contracts
 from crosstl.translator.codegen.fixed_sampler_contracts import (
     parse_fixed_sampler_contract,
 )
+from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.semantics.fixed_samplers import (
     FixedSamplerCoordinatesUnsupportedError,
 )
@@ -127,6 +129,24 @@ def _spirv_bindings(spirv):
     ):
         slots.setdefault(names.get(variable, variable), {})[decoration] = int(value)
     return slots
+
+
+@pytest.mark.parametrize(
+    "target", ["opengl", "gles", "vulkan", "directx", "slang", "wgsl"]
+)
+def test_no_sampler_state_needs_no_search_for_readers(tmp_path, monkeypatch, target):
+    def unexpected(*args, **kwargs):
+        pytest.fail("looked for readers of an empty sampler table")
+
+    monkeypatch.setattr(fixed_sampler_contracts, "_referenced_names", unexpected)
+    monkeypatch.setattr(GLSLCodeGen, "stage_function_names", unexpected)
+    source = """#include <metal_stdlib>
+using namespace metal;
+int add(int value) { return value + 11; }
+kernel void run(device int* data [[buffer(0)]]) { data[1] = add(data[0]); }
+"""
+    code = _translate(tmp_path, source, target)
+    assert code and not _records(code)
 
 
 def test_hlsl_binds_each_fixed_sampler_to_the_next_free_register(tmp_path):

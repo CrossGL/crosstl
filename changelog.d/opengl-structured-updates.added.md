@@ -1,1 +1,0 @@
-- OpenGL output takes compound assignments, `++` and `--` of vectors and of several components in HLSL structured buffers, such as `particles[i].position += velocity * step`, writes to several components, and their values in expressions.

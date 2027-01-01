@@ -8,6 +8,10 @@ from . import vulkan_vertices as vertices
 QUADS = "tessellation-domain-quads"
 ISOLINES = "tessellation-domain-isolines"
 POINTS = "tessellation-point-mode"
+PATCH_INPUT = "tessellation-patch-input"
+EVEN = "tessellation-spacing-fractional-even"
+ODD = "tessellation-spacing-fractional-odd"
+SPACING = {EVEN: "SpacingFractionalEven", ODD: "SpacingFractionalOdd"}
 PROBES = {
     POINTS: "graphics",
     QUADS: "graphics",
@@ -16,6 +20,8 @@ PROBES = {
     "tessellation-level-input": "graphics",
     "tessellation-winding-cw": "graphics",
 }
+# The vector is a separate input on both the GLSL and DXC patch layouts.
+EVALUATIONS = {**PROBES, PATCH_INPUT: "graphics", **dict.fromkeys(SPACING, "graphics")}
 _LEVELS = {"TessLevelOuter": "4", "TessLevelInner": "2"}
 _FLOAT = ("OpTypeFloat", ["32"])
 
@@ -79,7 +85,7 @@ def _modes(text, name, language, entry_id):
     # DXC and slangc rely on the control stage for winding. DXC also
     # leaves spacing there. Neither has a clockwise evaluation probe.
     if language != "hlsl":
-        expected.append("SpacingEqual")
+        expected.append(SPACING.get(name, "SpacingEqual"))
     if name == POINTS:
         expected.append("PointMode")
     clockwise = name == "tessellation-winding-cw"
@@ -137,6 +143,11 @@ def entry(text, name, language):
     corners = None
     inputs = {}
     levels = name == "tessellation-level-input"
+    patch_input = name == PATCH_INPUT
+    if patch_input and language not in ("glsl", "spirv", "hlsl"):
+        raise InterfaceChanged("Unsupported evaluation patch profile")
+    dxc_patch = patch_input and language == "hlsl"
+    position, extra = ("1", "0") if dxc_patch else ("0", "1")
     supplied = {QUADS: 4, ISOLINES: 2}.get(name, 3)
     seen = set()
     for key, storage, target in geometry.interface_pointers(
@@ -154,15 +165,17 @@ def entry(text, name, language):
             output = (key, target)
             continue
         tag = decorations.pop(key, [])
-        if tag == ["Location", "0"]:
+        if tag == ["Location", position]:
             kind = "corners"
+        elif patch_input and tag == ["Location", extra]:
+            kind = "extra"
         elif (
             len(tag) == 2 and tag[0] == "BuiltIn" and tag[1] in ("TessCoord", *_LEVELS)
         ):
             kind = tag[1]
         else:
             raise InterfaceChanged(
-                "Expected a location-zero patch and evaluation built-ins"
+                f"Expected a patch at location {position} and evaluation built-ins"
             )
         if kind in inputs:
             raise InterfaceChanged(f"Duplicate evaluation input {kind}")
@@ -176,6 +189,12 @@ def entry(text, name, language):
             and not re.search(rf"\bOpFunction\b.*{re.escape(key)}\b", text, re.S)
         ):
             raise InterfaceChanged(f"Missing evaluation input {kind}")
+        if kind == "extra":
+            if not vertices._vec4(target, definitions):
+                raise InterfaceChanged(
+                    f"Expected a single patch vec4 at location {extra}"
+                )
+            continue
         op, args = definitions[target]
         if kind == "TessCoord":
             if (
@@ -189,10 +208,8 @@ def entry(text, name, language):
             raise InterfaceChanged("Expected a fixed-size evaluation input")
         count = definitions[args[1]][1][1]
         if kind == "corners":
-            if not vertices._vec4(args[0], definitions) or count not in (
-                str(supplied),
-                "32",
-            ):
+            sizes = (str(supplied),) if dxc_patch else (str(supplied), "32")
+            if not vertices._vec4(args[0], definitions) or count not in sizes:
                 raise InterfaceChanged(
                     f"Expected {supplied} control points with vec4 positions"
                 )
@@ -201,6 +218,8 @@ def entry(text, name, language):
             raise InterfaceChanged(f"Unexpected {kind} format")
 
     required = {"TessCoord", "corners"}
+    if patch_input:
+        required.add("extra")
     # A domain template can carry unused patch levels. DirectX isolines
     # have two outer factors and no inner factors.
     if levels or language in ("hlsl", "slang") or inputs.keys() & _LEVELS.keys():
@@ -209,8 +228,13 @@ def entry(text, name, language):
             required.add("TessLevelInner")
     if not output or seen != interface or set(inputs) != required:
         raise InterfaceChanged("Incomplete evaluation interface")
-    if patches != {inputs[k] for k in _LEVELS if k in inputs}:
-        raise InterfaceChanged("Expected Patch on exactly the tessellation levels")
+    patch_slots = {inputs[k] for k in _LEVELS if k in inputs}
+    if patch_input:
+        patch_slots.add(inputs["extra"])
+    if patches != patch_slots:
+        raise InterfaceChanged(
+            "Expected Patch on exactly the tessellation levels and declared patch inputs"
+        )
     block = geometry.position_block(*output, definitions, decorations, members)
     if members or decorations:
         raise InterfaceChanged("Unexpected evaluation decoration")
@@ -258,6 +282,19 @@ def alternate(name, words, expected):
     # Point slots are determined by position rather than submission order.
     if name == POINTS:
         return False
+    if name in SPACING:
+        # Each pixel records one triangle. Only a cyclic permutation
+        # preserves winding, with the patch ID and guards unchanged.
+        clear = expected[-4:]
+        for pixel, wanted in zip(words.reshape(-1, 4), expected.reshape(-1, 4)):
+            if np.array_equal(pixel, wanted):
+                continue
+            if np.array_equal(wanted, clear) or not (
+                np.array_equal(pixel, wanted[[1, 2, 0, 3]])
+                or np.array_equal(pixel, wanted[[2, 0, 1, 3]])
+            ):
+                return False
+        return True
     if name == QUADS:
         clear = expected.reshape(4, 4, 4)[0, 1]
         return all(
@@ -286,6 +323,54 @@ def alternate(name, words, expected):
         ):
             return False
     return True
+
+
+def patch_domain(source, *, intermediate=False, domain_only=False):
+    """Check a full hull/domain file or an explicitly selected domain projection."""
+    if ("#" in source and not intermediate) or "\\" in source:
+        return False
+    code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
+    compact = "".join(code.lower().split())
+    # slangc retains just the selected domain and spells its width int(3).
+    # Check that intermediate as well as the complete input before DXC.
+    if compact.count("outputpatch") != 1:
+        return False
+    if intermediate:
+        return (
+            compact.count('[domain("tri")]') == 1
+            and "inputpatch" not in compact
+            and re.search(r"outputpatch<\w+,(?:3|int\(3\))>", compact) is not None
+        )
+    if domain_only:
+        return (
+            compact.count('[domain("tri")]') == 1
+            and compact.count('[shader("domain")]') == 1
+            and "inputpatch" not in compact
+            and "outputcontrolpoints" not in compact
+            and "patchconstantfunc" not in compact
+            and re.search(r"outputpatch<\w+,3>", compact) is not None
+            and control_modes(code, PATCH_INPUT)
+        )
+    # Generated HLSL also emits a forward declaration. Discount it only
+    # when it is repeated verbatim on the definition.
+    prototype = re.search(
+        r"\b(\w+\s+\w+\s*\(\s*InputPatch<\w+,\s*3>\s+\w+\s*\))\s*;", code
+    )
+    if (
+        prototype
+        and prototype[1] + " {" in code
+        and compact.count('[shader("hull")]') == 1
+    ):
+        compact = compact.replace("".join(prototype[0].lower().split()), "", 1)
+    return (
+        compact.count('[domain("tri")]') == 2
+        and compact.count("inputpatch") == 2
+        and len(re.findall(r"inputpatch<\w+,3>", compact)) == 2
+        and compact.count("[outputcontrolpoints(3)]") == 1
+        and compact.count('[partitioning("integer")]') == 1
+        and control_modes(code, PATCH_INPUT)
+        and re.findall(r"\bOutputPatch\s*<\s*\w+\s*,\s*(\w+)\s*>", code) == ["3"]
+    )
 
 
 def control_modes(code, name):

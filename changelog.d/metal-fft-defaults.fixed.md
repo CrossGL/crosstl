@@ -1,1 +1,0 @@
-- Metal calls such as `perform_fft<T>(...)` now keep a single specialization when the remaining template flags take their defaults. This restores the MLX FFT project on DirectX and OpenGL.

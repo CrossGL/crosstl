@@ -230,6 +230,7 @@ def _run(tmp_path, env, assembly, values):
         command, capture_output=True, text=True, timeout=120, env={**os.environ, **env}
     )
     assert run.returncode == 0 and run.stdout.startswith("ok"), run.stdout + run.stderr
+    assert "Validation Error" not in run.stdout + run.stderr, run.stdout + run.stderr
     return list(struct.unpack("<64i", result.read_bytes()))
 
 
@@ -266,6 +267,17 @@ def test_quad_swap_without_a_layout_reads_the_subgroup_quad_on_lavapipe(
     for value in values:
         partner, lane = divmod(value, 256)
         assert partner == lane ^ 2
+
+
+def test_compute_derivatives_read_both_axes_of_a_2x2_quad(tmp_path, lavapipe):
+    size = "local_size_x = 8, local_size_y = 8, local_size_z = 1"
+    source = DERIVATIVES.format(size=size, layout=QUADS)
+    assembly = _translate(tmp_path, source.replace("ddy(v)", "128.0 * ddx(v) + ddy(v)"))
+    inputs = [2 * x + 17 * y for y in range(8) for x in range(8)]
+
+    # A plane gives the same slope for coarse and fine derivatives. Grouping
+    # consecutive indices instead would move only two columns for ddy.
+    assert _run(tmp_path, lavapipe, assembly, inputs) == [128 * 2 + 17] * 64
 
 
 def test_derivatives_read_the_declared_linear_quad_on_lavapipe(tmp_path, lavapipe):

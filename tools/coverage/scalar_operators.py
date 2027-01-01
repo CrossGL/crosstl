@@ -50,6 +50,7 @@ FLOAT_SUMMARIES = frozenset(
         "vector-truncation",
         "vector-conditional",
         "vector-scalar-arithmetic",
+        "vector-array",
         "vector-unary-operators",
     }
 )
@@ -66,6 +67,7 @@ NAMED_VECTOR_GROUPS = {
     "matrix-negation": "OpFNegate OpTypeMatrix",
     "vector-scalar-product": "OpVectorTimesScalar",
     "vector-scalar-arithmetic": "OpFSub OpFDiv",
+    "vector-array": "OpTypeArray OpTypeVector",
     "vector-unary-operators": "OpFNegate OpNot",
     "matrix-resize": "OpTypeMatrix OpCompositeConstruct",
     "swizzle": "OpVectorShuffle",
@@ -85,6 +87,7 @@ def category(name):
         or name in (
             "bool-vector-conversion",
             "vector-conversion",
+            "vector-array",
             "vector-truncation",
             "swizzle",
             "matrix-resize",
@@ -115,9 +118,12 @@ def input_names(feature):
 
 
 def accepts(feature, *, runtime=None):
-    # WARP keeps its original comparison. The independent unary sum below
-    # models lavapipe's observed grouping, which can differ on another device.
-    if feature.name == "vector-unary-operators" and runtime == "d3d12-warp":
+    # These independent sums use the observed lavapipe addition order.
+    # WARP keeps its original comparison until its grouping is verified.
+    if runtime == "d3d12-warp" and feature.name in (
+        "vector-unary-operators",
+        "vector-array",
+    ):
         return False
     return (
         feature.category == category(feature.name)
@@ -193,6 +199,8 @@ def seed(name, values, threads):
 
 
 def _rule(name):
+    if name == "vector-array":
+        return "vector array components"
     if name == "vector-unary-operators":
         return "vector unary components"
     if name == "vector-scalar-arithmetic":
@@ -456,6 +464,16 @@ def negation_values(sample):
 
 
 def _mixed_vector(name, value, index):
+    if name == "vector-array":
+        import numpy as np
+
+        # Reconstruct the dynamic y contribution directly. Preserve the
+        # rounding of the last x component and each binary32 addition.
+        slot = index % 3
+        middle = index + (100 if slot == 1 else 0)
+        first = np.float32(value + middle * 10)
+        last = np.float32(value + 2) * np.float32(1024)
+        return first + last + np.float32(index * slot + 100)
     if name == "vector-unary-operators":
         import numpy as np
 

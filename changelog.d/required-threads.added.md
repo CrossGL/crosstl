@@ -1,2 +1,0 @@
-- A Metal 4 function with `[[required_threads_per_threadgroup(x, y, z)]]`, which `slangc` also writes, has that threadgroup size in every target. HLSL, OpenGL, SPIR-V and Slang output refused it, WGSL, OpenCL C and Rust left the size to the host, and Metal output dropped the attribute.
-- HLSL output of a mesh function with an explicit `workgroup_size` no longer writes a `[workgroup_size(...)]` attribute beside `[numthreads(...)]`.

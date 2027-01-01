@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
-from .rewrite import call, child_slot_list, get_child, set_child
+from .rewrite import call, get_child, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["write_logical_wave_operations"]
@@ -29,16 +29,13 @@ def write_logical_wave_operations(program, target) -> None:
 class _Operations(ScopedWalker):
     infers_locals = True
 
-    def visit(self, node):
-        for field, key in child_slot_list(node):
+    def visit_slots(self, node, slots):
+        for field, key in slots:
             child = get_child(node, field, key)
             if isinstance(child, A.WaveOpNode) and child.arguments:
                 made = self.lowered(child.operation, child.arguments)
                 if made is not None:
                     set_child(node, field, key, made)
-
-    def visit_declaration(self, node):
-        self.visit(node)
 
     def lowered(self, name, arguments):
         if not _OPERATION.fullmatch(str(name)):

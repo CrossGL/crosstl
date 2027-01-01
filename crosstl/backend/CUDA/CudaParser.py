@@ -43,6 +43,7 @@ from .parsing.statements import CudaStatementMixin
 from .parsing.struct_methods import CudaStructMethodMixin
 from .parsing.types import CudaTypeMixin
 from .parsing.variable_declarations import CudaVariableDeclarationMixin
+from .pointer_sizes import pointer_size_tokens
 from .pragma_pack import PragmaPack
 from .record_types import resolve_aliased_bases
 from .template_type_names import TemplateTypeNames
@@ -398,6 +399,11 @@ class CudaParser(
             lambda token: token[1],
             lambda text: CudaLexer(text).tokenize()[:-1],
         )
+        tokens = pointer_size_tokens(
+            tokens,
+            lambda token: token[1],
+            lambda text: CudaLexer(text).tokenize()[:-1],
+        )
         # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens,
@@ -638,7 +644,10 @@ class CudaParser(
             declaration = self.parse_structured_binding_declaration()
             self.eat("SEMICOLON")
             return declaration
-        elif self.is_function_pointer_declaration_start():
+        elif (
+            self.is_function_pointer_declaration_start()
+            and not self.is_call_with_dereferenced_argument()
+        ):
             declaration = self.parse_function_pointer_variable_declaration()
             self.eat("SEMICOLON")
             return declaration

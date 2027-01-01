@@ -1,1 +1,0 @@
-- Metal input: `is_wide<T>::value` of a type trait that derives from `metal::true_type`, `metal::false_type`, `metal::bool_constant` or `metal::integral_constant` is read wherever a value may stand. It was refused outside template constraints.

@@ -1,2 +1,0 @@
-- WGSL output has texel buffers (`Buffer<T>` and `RWBuffer<T>` in HLSL, `samplerBuffer` and `imageBuffer` in GLSL, `texture_buffer` in Metal). Each becomes a storage buffer: with the host's own elements for the formats with 32-bit components that the source states, and with four 32-bit components per element for every other format.
-- Metal's atomic operations on a `texture_buffer` reach WGSL output.

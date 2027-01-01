@@ -156,7 +156,7 @@ def verified_checks(data: dict, commit: str) -> dict[str, frozenset[str]]:
     """Confirm checker inventories independently of the category-free coverage markers."""
     from tools.coverage import validators
 
-    from .sources.probes import observations
+    from .sources.probes import observations, validator_items
 
     inventory = list(_routes(data, commit))
     counts = Counter(
@@ -168,21 +168,29 @@ def verified_checks(data: dict, commit: str) -> dict[str, frozenset[str]]:
     checked = defaultdict(set)
     for route, prefix, row in inventory:
         scope = "probe/" if route == "row" else "pair-check/"
-        tool = validators.TOOLS.get(row.get("target") or row.get("language"))
+        language = row.get("target") or row.get("language")
+        tool = validators.TOOLS.get(language)
         programs = set()
         for feature in row.get("features", ()):
-            if not feature.get("category") or not _supported(feature):
+            if not feature.get("category"):
                 continue
             item = f"{feature['category']}/{feature['name']}"
             if counts[route, prefix, item] != 1:
                 continue
             programs.add(item)
+            if not _supported(feature):
+                continue
             if tool and feature.get("validator", row.get("validator")) == tool:
+                checked[scope].add(f"{prefix}/{item}")
                 checked[scope].update(
-                    (f"{prefix}/{item}", f"validator/{tool}/{prefix}/{item}")
+                    validator_items(
+                        language, f"{prefix}/{item}", feature, pair=route == "pair"
+                    )
                 )
+        # A merged HLSL probe can fail on one runtime and pass on another.
+        # Require the verified device's own result for this exact program.
         for kind, device, feature in _verified_devices(row):
-            if not feature.get("category"):
+            if not feature.get("category") or not _supported(feature):
                 continue
             item = f"{feature['category']}/{feature['name']}"
             if item not in programs:

@@ -1,1 +1,0 @@
-Metal input: `packed_long2` to `packed_long4`, `packed_ulong2` to `packed_ulong4` and `packed_bfloat2` to `packed_bfloat4` are read as the packed vectors they are. Only the packed vectors of up to 32 bits and of `half` and `float` were known.

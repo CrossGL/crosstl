@@ -275,3 +275,34 @@ CROSSGL = {
         outputs="    out vec4 extra @location(0) @stream(1);\n",
     ),
 }
+
+
+def visible_source(feature, *, crossgl=False):
+    """Project the strip positions before translation. The original homogeneous scales all project to one point."""
+    dialect = "crossgl" if crossgl else feature.language
+    if dialect == "spirv":
+        dialect = "glsl"
+    templates = {
+        "glsl": GLSL,
+        "hlsl": HLSL,
+        "slang": SLANG,
+        "rust": RUST,
+        "crossgl": CROSSGL,
+    }
+    name = feature.name
+    source = templates[dialect][name].program
+    base = "inPosition[0]" if crossgl else "position[0]"
+    vec = {"rust": "Vec4::new", "hlsl": "float4", "slang": "float4"}.get(
+        dialect, "vec4"
+    )
+    offsets = (
+        ((0.875, 0.0), (0.0, 0.875))
+        if _PRIMITIVES[name][1] == "triangle-strip"
+        else ((1.0, 0.0),)
+    )
+    for index, (x, y) in enumerate(offsets, 2):
+        original = f"{base} * {index}.0"
+        if source.count(original) != 1:
+            raise ValueError("Expected one scaled geometry position")
+        source = source.replace(original, f"{base} + {vec}({x}, {y}, 0.0, 0.0)")
+    return source

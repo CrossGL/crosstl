@@ -1,1 +1,0 @@
-CUDA and HIP kernels can now compare double-precision buffer elements in Metal after copying them into local variables. Adjacent values stay distinct, signed zeros compare equal and NaNs remain unordered.

@@ -1,1 +1,0 @@
-Metal output numbers the buffers, textures and samplers of each HLSL register space apart, in the order b, t, u, s of one space after the other, and `space0` no longer changes the numbers. OpenGL output gives `register(t0, space1)` and `register(u0, space1)` bindings of their own instead of refusing them.

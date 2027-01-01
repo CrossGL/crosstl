@@ -286,9 +286,10 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
 
     monkeypatch.setattr(rustgpu, "command", lambda target=rustgpu.TARGET: (target,))
     monkeypatch.setattr(validators, "run", run)
-    for stage in ("compute", "closest-hit", "mesh", "task"):
+    for stage in ("compute", "closest-hit", "ray-generation", "mesh", "task"):
         validators.validate("rust", "", stage)
     assert [arguments[0] for arguments in commands] == [
+        "spirv-unknown-vulkan1.1",
         "spirv-unknown-vulkan1.1",
         "spirv-unknown-vulkan1.1",
         "spirv-unknown-vulkan1.2",
@@ -300,6 +301,11 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
     "stage,profile,flags",
     [
         ("geometry", rustgpu.GEOMETRY_CORE, ["-Ctarget-feature=+Geometry"]),
+        (
+            "ray-generation",
+            rustgpu.CALLABLE_CORE,
+            ["-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing"],
+        ),
         (
             "mesh",
             rustgpu.MESH_CORE,
@@ -360,12 +366,19 @@ def test_graphics_profiles_check_the_exact_compiler_output(
         "tessellation-evaluation",
         "task",
         "mesh",
+        "ray-generation",
     ):
         if other != stage:
             assert not validators.compile_rust(other, profile, [], ".").accepted
     result = validators.compile_rust(stage, profile, ["input.rs"], ".")
-    target = rustgpu.MESH_TARGET if stage in ("mesh", "task") else rustgpu.TARGET
-    environment = "vulkan1.2" if stage in ("mesh", "task") else "vulkan1.1"
+    target = (
+        rustgpu.MESH_TARGET
+        if stage in ("mesh", "task", "ray-generation")
+        else rustgpu.TARGET
+    )
+    environment = (
+        "vulkan1.2" if stage in ("mesh", "task", "ray-generation") else "vulkan1.1"
+    )
     assert calls == [
         [target, *flags, "input.rs"],
         ["spirv-val", "--target-env", environment, "probe.spv"],

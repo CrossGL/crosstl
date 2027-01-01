@@ -1,2 +1,0 @@
-- Shaders that read `gl_ShadingRateEXT` or `SV_ShadingRate`, `gl_FragSizeEXT` or `gl_FragInvocationCountEXT` translate to Metal, WGSL and WebGL: those targets shade every pixel, so the values are those of a 1x1 rate.
-- Fragment shaders that read `gl_BaryCoordEXT` and `gl_BaryCoordNoPerspEXT` translate to Metal and WGSL, which have one of the two inputs. The second is computed.

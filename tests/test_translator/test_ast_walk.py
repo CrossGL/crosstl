@@ -256,6 +256,43 @@ def test_pattern_container_aliases_do_not_require_a_truth_value():
     assert list(record.child_nodes()) == [variant]
     assert list(variant.child_nodes()) == [leaf]
     assert list(record.walk()) == [record, variant, leaf]
+    assert list(walk_ast_values(record)) == [record, variant, leaf]
+
+
+@pytest.mark.parametrize("container", [list, tuple, set])
+def test_codegen_walk_uses_custom_iterators_even_if_the_container_looks_empty(
+    container,
+):
+    leaf = IdentifierNode("value")
+
+    class Children(container):
+        def __iter__(self):
+            yield leaf
+
+    other = IdentifierNode("other")
+    assert list(walk_ast_values([Children(), other, leaf])) == [leaf, other]
+
+
+@pytest.mark.parametrize("codegen", [GLSLCodeGen, HLSLCodeGen])
+def test_selected_entry_keeps_calls_inside_a_false_valued_statement_list(codegen):
+    class Statements(list):
+        def __bool__(self):
+            return False
+
+    source = """shader Demo {
+        RWStructuredBuffer<int> data @set(0) @binding(0);
+        int twice(int x) { return x * 2; }
+        int unused(int x) { return x + 17; }
+        @compute void first() { data[2] = twice(data[1]); }
+        @compute void second() { data[2] = unused(data[1]); }
+    }"""
+    program = Parser(Lexer(source).get_tokens()).parse()
+    plain = codegen().generate_entry(program, "first")
+    first = next(f for f in program.functions if f.name == "first")
+    first.body.statements = Statements(first.body.statements)
+    scoped = codegen().entry_scoped_ast(program, "first")
+    assert [f.name for f in scoped.functions] == ["twice", "first"]
+    assert codegen().generate_entry(program, "first") == plain
 
 
 def test_child_snapshot_survives_layout_reuse_and_field_replacement():

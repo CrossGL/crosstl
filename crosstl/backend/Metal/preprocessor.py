@@ -274,7 +274,6 @@ from .structure_callees import functions_called_by_structures, structures_that_c
 from .swizzle_types import infer_swizzle_type
 from .template_argument_text import literal_template_arguments
 from .template_carried_reachability import template_carried_reachable_spans
-from .template_constants import unresolved_constant_references
 from .template_template_parameters import (
     flatten_template_template_parameters,
     template_argument_user_names,
@@ -1561,6 +1560,87 @@ class MetalPreprocessor(
     class _UnrecognizedConstraint(Exception):
         """A SFINAE constraint outside the small recognized set — clean-fail."""
 
+    def _static_member_receiver_lookup(
+        self,
+        code: str,
+        struct_names: Set[str],
+        struct_spans: List[Tuple[int, int]],
+    ) -> Callable[[str, int], Optional[str]]:
+        """Resolve object accesses to static members against declarations in this source."""
+        local_variable_types = self._collect_local_variable_types(code, struct_spans)
+        parameter_buffer_types: _MetalPositionedBufferTypes = {}
+        self._collect_function_parameter_types(
+            code,
+            struct_spans,
+            parameter_buffer_types,
+            local_variable_types,
+        )
+        indirect_struct_types = self._collect_struct_variable_types(
+            code,
+            struct_names,
+            struct_spans,
+            include_indirect=True,
+        )
+        receiver_types: Dict[str, List[Tuple[int, str]]] = {
+            name: list(entries) for name, entries in local_variable_types.items()
+        }
+        for name, entries in indirect_struct_types.items():
+            receiver_types.setdefault(name, []).extend(entries)
+        for name, entries in parameter_buffer_types.items():
+            receiver_types.setdefault(name, []).extend(
+                (position, subscriptable.pointer_type)
+                for position, subscriptable in entries
+            )
+        for entries in receiver_types.values():
+            entries.sort(key=lambda item: item[0])
+
+        lexical_scopes = self._find_lexical_brace_scopes(code)
+        local_shadows = self._local_variable_shadow_scopes(code)
+
+        def active_receiver_type(
+            receiver_name: str,
+            position: int,
+        ) -> Optional[str]:
+            best_position = -1
+            best_type: Optional[str] = None
+            for declaration_position, declared_type in receiver_types.get(
+                receiver_name, ()
+            ):
+                if declaration_position > position:
+                    break
+                scope_start, scope_end = self._innermost_lexical_scope(
+                    lexical_scopes,
+                    declaration_position,
+                    len(code),
+                )
+                if not (scope_start <= position < scope_end):
+                    continue
+                if declaration_position >= best_position:
+                    best_position = declaration_position
+                    best_type = declared_type
+            if best_type is None:
+                return None
+
+            active_shadows = [
+                declaration_position
+                for declaration_position, scope_start, scope_end in local_shadows.get(
+                    receiver_name, ()
+                )
+                if declaration_position <= position
+                and scope_start <= position < scope_end
+            ]
+            if active_shadows:
+                shadow_position = max(active_shadows)
+                same_declaration = (
+                    best_position <= shadow_position
+                    and re.search(r"[;{}]", code[best_position:shadow_position]) is None
+                )
+                if shadow_position > best_position and not same_declaration:
+                    return None
+            return best_type
+
+        return active_receiver_type
+
     def _elide_used_resolved_static_data_members(
         self,
         code: str,
@@ -1705,78 +1785,6 @@ class MetalPreprocessor(
             )
             used_members.add(key)
 
-        local_variable_types = self._collect_local_variable_types(code, struct_spans)
-        parameter_buffer_types: _MetalPositionedBufferTypes = {}
-        self._collect_function_parameter_types(
-            code,
-            struct_spans,
-            parameter_buffer_types,
-            local_variable_types,
-        )
-        indirect_struct_types = self._collect_struct_variable_types(
-            code,
-            {struct.name for struct in structs},
-            struct_spans,
-            include_indirect=True,
-        )
-        receiver_types: Dict[str, List[Tuple[int, str]]] = {
-            name: list(entries) for name, entries in local_variable_types.items()
-        }
-        for name, entries in indirect_struct_types.items():
-            receiver_types.setdefault(name, []).extend(entries)
-        for name, entries in parameter_buffer_types.items():
-            receiver_types.setdefault(name, []).extend(
-                (position, subscriptable.pointer_type)
-                for position, subscriptable in entries
-            )
-        for entries in receiver_types.values():
-            entries.sort(key=lambda item: item[0])
-
-        lexical_scopes = self._find_lexical_brace_scopes(code)
-        local_shadows = self._local_variable_shadow_scopes(code)
-
-        def active_receiver_type(
-            receiver_name: str,
-            position: int,
-        ) -> Optional[str]:
-            best_position = -1
-            best_type: Optional[str] = None
-            for declaration_position, declared_type in receiver_types.get(
-                receiver_name, ()
-            ):
-                if declaration_position > position:
-                    break
-                scope_start, scope_end = self._innermost_lexical_scope(
-                    lexical_scopes,
-                    declaration_position,
-                    len(code),
-                )
-                if not (scope_start <= position < scope_end):
-                    continue
-                if declaration_position >= best_position:
-                    best_position = declaration_position
-                    best_type = declared_type
-            if best_type is None:
-                return None
-
-            active_shadows = [
-                declaration_position
-                for declaration_position, scope_start, scope_end in local_shadows.get(
-                    receiver_name, ()
-                )
-                if declaration_position <= position
-                and scope_start <= position < scope_end
-            ]
-            if active_shadows:
-                shadow_position = max(active_shadows)
-                same_declaration = (
-                    best_position <= shadow_position
-                    and re.search(r"[;{}]", code[best_position:shadow_position]) is None
-                )
-                if shadow_position > best_position and not same_declaration:
-                    return None
-            return best_type
-
         candidate_structs_by_type: Dict[str, _MetalStructDefinition] = {}
         for struct, _member, _initializer in candidate_members.values():
             qualified_name = struct.qualified_name or struct.name
@@ -1789,13 +1797,21 @@ class MetalPreprocessor(
             r"(?P<access>\.|->)\s*"
             r"(?P<member>[A-Za-z_][A-Za-z0-9_]*)\b"
         )
+        active_receiver_type = None
         for match in receiver_pattern.finditer(code):
-            if self._containing_span(match.start(), ignored_spans) is not None:
-                continue
             member_name = match.group("member")
             member_keys = keys_by_member_name.get(member_name)
-            if not member_keys:
+            if (
+                not member_keys
+                or self._containing_span(match.start(), ignored_spans) is not None
+            ):
                 continue
+            # Qualified uses such as Tag::count need no local declarations.
+            # Build the lookup once, when we actually see obj.count or ptr->count.
+            if active_receiver_type is None:
+                active_receiver_type = self._static_member_receiver_lookup(
+                    code, set(owner_name_counts), struct_spans
+                )
             declared_type = active_receiver_type(
                 match.group("receiver"),
                 match.start(),
@@ -1855,7 +1871,9 @@ class MetalPreprocessor(
             used_members.add(key)
 
         hoisted_members = storage_required_members - hard_blocked_members
-        occupied_names = set(IDENTIFIER_RE.findall(masked_code))
+        occupied_names = (
+            set(IDENTIFIER_RE.findall(masked_code)) if hoisted_members else set()
+        )
         insertion_text: Dict[int, List[str]] = {}
         for key in sorted(hoisted_members):
             struct, member, initializer = candidate_members[key]
@@ -3181,31 +3199,11 @@ class MetalPreprocessor(
         )
         resolved_calls: List[Tuple[str, List[str], Tuple[int, int]]] = []
         for function_name, template_arguments, span in calls:
-            visible_local_constants = self._local_integral_constant_bindings_at(
-                local_integral_constants,
-                span[0],
-            )
-            resolved_arguments = self._resolve_template_argument_types_at(
+            resolved_arguments = self._resolve_template_arguments_at(
                 template_arguments,
                 local_type_aliases,
                 span[0],
-                self._visible_local_declared_types(visible_local_constants),
-            )
-            local_constants = {
-                name: binding.value
-                for name, binding in visible_local_constants.items()
-                if binding.value is not None
-            }
-            if local_constants:
-                resolved_arguments = [
-                    self._substitute_template_argument_static_constants(
-                        argument,
-                        local_constants,
-                    )
-                    for argument in resolved_arguments
-                ]
-            resolved_arguments = self._select_conditional_template_arguments(
-                resolved_arguments
+                local_integral_constants,
             )
             unresolved_constexpr_calls: Set[str] = set()
             constexpr_resolved_arguments: List[str] = []
@@ -3228,13 +3226,8 @@ class MetalPreprocessor(
                 # source so the residual-template diagnostic remains fail-closed.
                 continue
             resolved_arguments = constexpr_resolved_arguments
-            unresolved_local_constants = unresolved_constant_references(
-                resolved_arguments,
-                (
-                    name
-                    for name, binding in visible_local_constants.items()
-                    if binding.unresolved
-                ),
+            unresolved_local_constants = self._unresolved_template_constants_at(
+                resolved_arguments, local_integral_constants, span[0]
             )
             if unresolved_local_constants:
                 requested_signature = self._template_specialization_signature(
@@ -3511,39 +3504,11 @@ class MetalPreprocessor(
             ):
                 resume = j + 1
                 continue
-            visible_local_constants = self._local_integral_constant_bindings_at(
-                local_integral_constants,
-                i,
+            template_arguments = self._resolve_template_arguments_at(
+                template_arguments, local_type_aliases, i, local_integral_constants
             )
-            template_arguments = self._resolve_template_argument_types_at(
-                template_arguments,
-                local_type_aliases,
-                i,
-                self._visible_local_declared_types(visible_local_constants),
-            )
-            local_constants = {
-                name: binding.value
-                for name, binding in visible_local_constants.items()
-                if binding.value is not None
-            }
-            if local_constants:
-                template_arguments = [
-                    self._substitute_template_argument_static_constants(
-                        argument,
-                        local_constants,
-                    )
-                    for argument in template_arguments
-                ]
-            template_arguments = self._select_conditional_template_arguments(
-                template_arguments
-            )
-            unresolved_local_constants = unresolved_constant_references(
-                template_arguments,
-                (
-                    name
-                    for name, binding in visible_local_constants.items()
-                    if binding.unresolved
-                ),
+            unresolved_local_constants = self._unresolved_template_constants_at(
+                template_arguments, local_integral_constants, i
             )
             if unresolved_local_constants:
                 requested_signature = self._template_specialization_signature(

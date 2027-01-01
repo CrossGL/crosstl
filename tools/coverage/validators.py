@@ -915,7 +915,8 @@ def compile_rust(
     stage: str, profile: str, arguments: list[str], scratch: str
 ) -> Verdict:
     """Use the selected profile for both validation and lowering. Never retry a rejected module."""
-    compiler = rustgpu.command(rustgpu.target(stage))
+    target = rustgpu.target(stage, profile)
+    compiler = rustgpu.command(target)
     if not profile:
         return run([*compiler, *arguments], scratch)
     if (
@@ -926,8 +927,9 @@ def compile_rust(
         or (stage == "tessellation-control" and profile == rustgpu.CONTROL_CORE)
         or (stage == "tessellation-evaluation" and profile == rustgpu.EVALUATION_CORE)
         or (stage == "task" and profile == rustgpu.TASK_CORE)
+        or (stage == "ray-generation" and profile == rustgpu.CALLABLE_CORE)
     ):
-        # Avoid declaring unused extensions, including ray tracing. Validate
+        # Avoid declaring unused extensions. Validate
         # the unmodified compiler output just like the optimized profiles.
         compiler = tuple(
             arg for arg in compiler if not arg.startswith("-Ctarget-feature=")
@@ -947,7 +949,7 @@ def compile_rust(
     if not compiled.accepted:
         return compiled
     environment = (
-        SPIRV_1_4_ENVIRONMENT if stage in rustgpu.MESH_STAGES else SPIRV_ENVIRONMENT
+        SPIRV_1_4_ENVIRONMENT if target == rustgpu.MESH_TARGET else SPIRV_ENVIRONMENT
     )
     return run([*validator, "--target-env", environment, "probe.spv"], scratch)
 

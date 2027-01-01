@@ -1,1 +1,0 @@
-Entry points of one HLSL, Slang, WGSL or SPIR-V module may each bind their own resource to the same slot. Metal, SPIR-V, Slang and WGSL output refused such modules. SPIR-V modules whose kernels have buffers of the same name are read correctly.

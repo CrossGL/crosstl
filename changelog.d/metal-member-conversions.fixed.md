@@ -1,1 +1,0 @@
-- Calls of Metal member functions with several overloads choose by argument conversions, as for `float at(float)` and `Pair at(Pair)` with an `int`. They were refused as ambiguous.

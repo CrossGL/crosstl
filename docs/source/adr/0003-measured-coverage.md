@@ -199,6 +199,15 @@ negated matrices, including three entries absent from the sum. An error
 writes 4,194,304. The host expects −196,609f − 37,648 for integer inputs
 f from 0 through 15. The sum is exact in binary32 throughout this range.
 
+For the array of three vectors, the same four languages retain the
+weighted sum and check all six components after the indexed write.
+The sum omits the middle x value and only reads the outer y values
+when selected. The check derives the slot by integer division and
+checks both untouched and updated entries. A mismatch writes
+16,777,216. The lavapipe host independently reconstructs the original
+sum with binary32 rounding at each addition. WARP retains its original
+comparison against the live native result.
+
 The same four languages check the two floating negations, two integer
 negations and two complements against the scalar inputs after the unary
 operator sum. A failed identity writes 16,777,216. Lavapipe combines the
@@ -401,6 +410,41 @@ atomic destination. Each invocation writes the returned word into a separate slo
 integer results and negating the finite float makes this store distinguishable from untouched
 memory. The host checks both successful and unsuccessful comparisons, every prior value and
 the remaining padding against the initial buffer. These launches do not test contention.
+
+On lavapipe, HLSL `GetDimensions` keeps the 28-byte receiver and repeats
+the same compiled shaders with a 52-byte receiver. Byte-address buffers
+report the byte size. Structured buffers report 7 and 13 elements, each
+with a four-byte stride. This includes the structured-buffer methods
+translated into WGSL. The host checks both uploads, the output guard
+and the native words before comparing the translated results. A direct
+row and a pair share a native mismatch only when the original source,
+compiled module, uploaded buffers, expected words and failure agree.
+
+On lavapipe, direct HLSL `ByteAddressBuffer` and `RWByteAddressBuffer` loads
+keep the read at byte 4 and repeat the same shader at byte 24 with different
+buffer contents. These aligned offsets differ in both their low and high address
+bits. Both buffers have room for even a four-word read using the byte address
+as a word index. The host verifies the shader module, both inputs, the device
+and every native result word for each dispatch. Both launches contribute to
+one comparison. WARP keeps its original single dispatch.
+
+The HLSL `Buffer.Load` and `RWBuffer.Load` rows on lavapipe retain their original
+index array and run the same shader modules again with a permutation of all 64 texels.
+The same check applies to both methods targeting Rust and to `RWBuffer.Load` targeting
+desktop GLSL and GLSL ES. The host requires the expected float4 texel view, signed
+index array and result layout. It checks the original shader against all four uploaded
+components and every untouched word before comparing the translation bit for bit.
+Both dispatches belong to the same comparison and must complete on the same device.
+A native mismatch identifies the shader, lowered module, indices, texels and expected
+words. The tracker can then distinguish a shared HLSL failure from an independent
+failure under a different buffer layout.
+
+The HLSL to WGSL `Buffer.Load` pair compares two views of the same 64 RGBA32F texels
+on lavapipe. DXC binds a uniform texel buffer for `t4`. WGSL uses a read-only storage
+array of four-component vectors at binding 4. Both shaders read the same permutation of
+signed indices and write all 256 component words. The host checks the native result
+against the original texels before comparing the WGSL words bit for bit. An unverified
+layout or an incomplete readback leaves the pair unmeasured.
 
 For 64-bit and floating-point atomics on HLSL's `RWByteAddressBuffer`, the Windows WARP
 worker reads the receiver as well as the ordinary result. A method without a return
@@ -677,6 +721,18 @@ Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. 
 The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn package to read WGSL
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
+
+Each geometry strip uses two source pairs. The original vertices are homogeneous multiples
+of one point and must leave the clear frame unchanged. Translate a second program with
+distinct corners through the same path. Supply one input point in each quadrant of a
+4 × 4 viewport, require a fresh position per emitted vertex and verify the output mode
+and maximum vertex count. The second readback checks coverage, depth, winding, reciprocal
+W and untouched pixels. The original vertices can have different scales but still
+project to the same point. In a third draw, a copy of the validated binary adds only
+transform feedback declarations to record every original clip position in order.
+Both sides must pass all three checks, including the untouched tail of the capture
+buffer. Without Vulkan transform feedback the result stays unmeasured. The extra
+draws do not add features or increase the denominator.
 
 Derivative rows and pairs keep their ordinary compiler and IR probes. Uniform input would give
 zero gradients and drawing them would race on a single output buffer element. The Vulkan check
@@ -961,6 +1017,13 @@ The vertex checks use transform feedback before clipping. Three positions across
 expose both indices, all four position components, point size and signed clip or cull distances.
 Four guard words catch extra writes. Each extension still requires its independent driver
 validation. Position values alone cannot verify an invariant declaration.
+
+For invariant position across ES and Vulkan, both stages receive the same four
+vertices. Transform feedback on ES and the geometry reader on Vulkan capture all
+sixteen clip coordinates and check the guards. Verify the qualifier on the actual
+position output in the ES compiler tree and the Vulkan module. A bad native
+reference, an unreadable tree or a module rejected before a draw receives no
+execution credit.
 
 Geometry stages receive two primitives with distinct positions, including adjacency vertices
 where required. The worker checks the linked input and output topology, maximum vertices and
@@ -1265,6 +1328,13 @@ ties and adjacent binary32 values. The host checks both native readbacks before
 running the translation. Exact words distinguish ties away from zero for `round`
 from ties to an even integer for `rint` and preserve the sign of zero. Both
 dispatches count as one feature on the same device.
+
+The scalar OpenCL C `logb`, `minmag` and `maxmag` probes also run twice. Alongside
+the usual positive inputs, PoCL receives both signs of zero and infinity, subnormal
+values, neighboring exponents and ties between opposite signs. The host derives
+exponents and selects by magnitude independently. Both native readbacks must match
+every expected bit before the translated kernel runs with the same two uploads.
+The round trip executes the complete generated helper, including its tie breaker.
 
 The OpenCL C probes for `convert_float(int)` and its four rounding modes include both signed limits
 and positive and negative halfway values at every spacing above the exact integer range of binary32.

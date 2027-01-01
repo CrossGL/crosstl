@@ -319,6 +319,82 @@ def execute_vulkan(job):
     return _run_vulkan(job, args, env)
 
 
+def execute_vulkan_callable(job):
+    """Launch exactly one ray and collect the caller result and callee trace separately."""
+    return _ray_stages(job, "callable")
+
+
+def execute_vulkan_miss(job):
+    """Trace two rays and read the fixed caller's payload and launch log."""
+    return _ray_stages(job, "miss")
+
+
+def execute_vulkan_payload(job):
+    """Run one caller and collect the incoming ray and payload from a fixed miss stage."""
+    return _ray_stages(job, "payload")
+
+
+def execute_vulkan_hit(job):
+    """Launch a procedural hit and a masked miss with a selected hit-group entry."""
+    stage = job.get("stage")
+    if stage not in ("report", "attributes"):
+        raise ValueError("Expected a report or attributes stage")
+    return _ray_stages(job, stage)
+
+
+def _ray_stages(job, stage):
+    procedural = stage in ("report", "attributes")
+    seed = job["seed"]
+    if type(seed) is not int or not 0 <= seed <= 0xFFFFFFFF:
+        raise ValueError("Expected a binary32 seed word")
+    if type(job.get("vulkan_memory_model", False)) is not bool:
+        raise ValueError("Expected a Boolean Vulkan memory model selection")
+    options = {
+        "scene_first": stage == "payload",
+        "ray_query": stage == "payload" or procedural,
+    }
+    for option, allowed in options.items():
+        if option in job and (not allowed or type(job[option]) is not bool):
+            raise ValueError(f"Invalid {option} option for a {stage} launch")
+    secondary = "callable" if stage == "callable" else "miss"
+    modules = ("binary", secondary)
+    if procedural:
+        modules += ("intersection", "closest")
+    if not all(
+        isinstance(job.get(key), str) and job[key] for key in (*modules, "entry")
+    ):
+        raise ValueError("Expected ray pipeline modules and an entry")
+
+    directory = Path(job["directory"])
+    output_words = 12 if stage == "miss" or procedural else 8
+    output, trace = directory / "caller.bin", directory / f"{stage}.bin"
+    for path in (output, trace):
+        path.unlink(missing_ok=True)
+    args = [
+        os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun"),
+        "--callable" if stage == "callable" else f"--ray-{stage}",
+        job["binary"],
+        job[secondary],
+        job["entry"],
+        output,
+        trace,
+        f"{seed:08x}",
+    ]
+    if procedural:
+        args.extend([job["intersection"], job["closest"]])
+    if job.get("vulkan_memory_model"):
+        args.append("--vulkan-memory-model")
+    if job.get("scene_first"):
+        args.append("--scene-first")
+    if job.get("ray_query"):
+        args.append("--ray-query")
+    identity = _run_vulkan(job, args)
+    for path, words in ((output, output_words), (trace, 34)):
+        if not path.is_file() or path.stat().st_size != words * 4:
+            raise RuntimeError(f"Expected {words} Vulkan words in {path.name}")
+    return identity
+
+
 def execute_vulkan_draw(job):
     """Draw a descriptor-free graphics fixture with a fresh readback."""
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
@@ -365,6 +441,7 @@ def execute_vulkan_draw(job):
             "Vertex capture requires a geometry reader and a vertex or instance rate"
         )
     fragment_routes = {
+        "helper-invocation": ("--draw-helper", 1),
         "layer": ("--draw-layers", 2),
         "viewport-index": ("--draw-viewports", 1),
         "view-index": ("--draw-views", 3),
@@ -385,7 +462,7 @@ def execute_vulkan_draw(job):
             raise ValueError(
                 "A geometry draw requires one geometry probe and its input topology"
             )
-        routes = (*TOPOLOGIES, "feedback")
+        routes = (*TOPOLOGIES, "feedback", "streams", "streams-feedback")
     evaluation = job.get("evaluation")
     mesh = job.get("mesh")
     task = job.get("task")
@@ -446,7 +523,7 @@ def execute_vulkan_draw(job):
         route and (colors != 1 or point or depth or reader is not None)
     ):
         raise ValueError(
-            "A vertex, geometry, multiview, stencil, layer or viewport draw requires one single-sample color attachment"
+            "A vertex, geometry, multiview, stencil, helper, layer or viewport draw requires one single-sample color attachment"
         )
     layers = 1
     mode = "--draw" if colors == 1 else "--draw-mrt"
@@ -520,7 +597,7 @@ def _run_vulkan(job, args, env=None):
             result.log.removeprefix("unavailable ").strip()[-1500:]
         )
     if re.match(
-        r"error (vkCreateShaderModule|vkCreateComputePipelines|vkCreateGraphicsPipelines)",
+        r"error (vkCreateShaderModule|vkCreateComputePipelines|vkCreateGraphicsPipelines|vkCreateRayTracingPipelinesKHR)",
         result.log,
     ):
         raise DriverRejected(result.log[-1500:])

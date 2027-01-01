@@ -70,6 +70,8 @@ def _referenced_names(ast, functions=None):
 
 
 def _used(records, ast, functions=None):
+    if type(records) is list and not records:
+        return []
     names = _referenced_names(ast, functions)
     return [record for record in records if record["name"] in names]
 

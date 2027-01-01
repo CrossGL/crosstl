@@ -1,1 +1,0 @@
-- Metal overloads that state their condition as `typename = enable_if_t<...>`, `typename enable_if<...>::type = 0` or `typename enable_if<..., T>::type` as the result are told apart as those with `enable_if_t<..., bool> = true` are.

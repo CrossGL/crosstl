@@ -1,1 +1,0 @@
-Metal output has storage images of 64-bit unsigned integers, as Nanite's visibility buffer is one: `RWTexture2D<uint64_t>` becomes `texture2d<ulong, access::read_write>`, and `InterlockedMax` and `InterlockedMin` without a result become `atomic_max` and `atomic_min` (Metal 3.1). Metal input reads such textures, and WGSL output accepts them as parameters of functions.

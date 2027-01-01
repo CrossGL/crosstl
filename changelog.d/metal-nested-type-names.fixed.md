@@ -1,1 +1,0 @@
-- Metal: read names of nested types such as `Grid::Cell`, `Grid::Alias` and `Box<float>::Item` in functions, parameters and calls.

@@ -21,6 +21,7 @@ from tools.coverage import (
     gles_counters,
     gles_feedback,
     gles_fences,
+    gles_fragment_textures,
     gles_fragments,
     gles_image_functions,
     gles_images,
@@ -28,12 +29,15 @@ from tools.coverage import (
     gles_samplers,
     gles_shared,
     glsl_fences,
+    hlsl_texels,
     ir,
     linking,
+    optix,
     pairs,
     rounded_sums,
     rust_matrices,
     scalar_operators,
+    storage_probes,
     storage_writes,
     validators,
     webgl_math,
@@ -114,6 +118,51 @@ def _reference_check(reason: str, *, output_only: bool = False) -> bool:
     )
 
 
+def _slang_source(language: str, category: str, name: str) -> bool:
+    # OptiX also uses nvcc, but checks a PTX program under a different contract.
+    return (
+        language == "slang"
+        and category in ("function", "graphics")
+        and not optix.is_query(name)
+    )
+
+
+def validator_commands(
+    language: str, row_feature: dict | None = None
+) -> tuple[str, ...]:
+    """Commands guaranteed to have passed when the primary checker accepts a shader."""
+    # The SPIR-V validator always receives the assembler's output. Other
+    # chains can skip a tool, e.g. WGSL extensions validated by Naga alone.
+    if language == "spirv":
+        return validators.toolchain(language)
+    if row_feature and _slang_source(
+        language, row_feature["category"], row_feature["name"]
+    ):
+        target = row_feature.get("validation_target")
+        if isinstance(target, str) and target in validators.SLANG_SOURCE_TARGETS:
+            return validators.toolchain(language, target)
+    tool = validators.TOOLS.get(language)
+    return (tool,) if tool else ()
+
+
+def _rust_validator(profile: object) -> str:
+    if isinstance(profile, str) and "spirv-val" in validators.toolchain(
+        "rust", profile
+    ):
+        return f"spirv-val:{profile}"
+    return ""
+
+
+def validator_items(
+    language: str, item: str, feature: dict, *, pair: bool
+) -> tuple[str, ...]:
+    """Preserve the profile of a Rust check and recognize older reports without it."""
+    commands = validator_commands(language, None if pair else feature)
+    if language == "rust" and (checker := _rust_validator(feature.get("rust_profile"))):
+        commands += ("spirv-val", checker)
+    return tuple(f"validator/{command}/{item}" for command in commands)
+
+
 @dataclass(frozen=True)
 class _Probe:
     language: str
@@ -126,10 +175,12 @@ class _Probe:
     check: str = ""
     group: str = ""
     shared_reference: bool = False
+    companion: bool = False
     pocl_zero_sign: bool = False
     mesh_profile: bool = False
     reference_compiler: str = ""
     validation_target: str = ""
+    missing_tool: str = ""
 
     def uniform_failure(self) -> bool:
         """This reference uses uniform arrays instead of the input row's storage buffers."""
@@ -267,6 +318,18 @@ class _Probe:
     def checker(self) -> str:
         if self.shared_reference:
             return self.source
+        if (
+            self.source == hlsl_texels.LOAD.language
+            and self.language == "wgsl"
+            and self.category == hlsl_texels.LOAD.category
+            and (
+                self.name == hlsl_texels.LOAD.name
+                or self.name in storage_probes.WGSL_DIMENSIONS
+            )
+            and self.runtime == "vulkan-lavapipe"
+            and _reference_check(self.reason)
+        ):
+            return self.source
         # These Vulkan checks verify the native output independently of the
         # target. Each target still needs its own comparison to recover.
         if (
@@ -322,20 +385,54 @@ class _Probe:
         device = f"{self.check}/{self.runtime}/" if self.runtime else ""
         if self.check == "timeout":
             device = f"validator/{validators.TOOLS[self.language]}/"
+        elif self.missing_tool:
+            device = f"validator/{self.missing_tool}/"
         return f"{device}{route}/{self.category}/{self.name}"
 
-    def observe(self, entry: dict, feature: dict, observed: set[str]) -> None:
+    def possible_validators(self) -> tuple[str, ...]:
+        # A missing secondary compiler leaves no successful validation_target.
+        commands = validator_commands(self.language)
+        if self.language == "rust":
+            return (*commands, "spirv-val")
+        if not self.source and _slang_source(self.language, self.category, self.name):
+            return (*commands, *validators.SLANG_SOURCE_TARGETS.values())
+        return commands
+
+    def validation_gap(self, feature: dict) -> _Probe:
+        # Source uniform checks and optional dependencies have a different contract.
+        for tool in self.possible_validators():
+            if self.reason == f"{tool} is not installed":
+                if self.language == "rust" and tool == "spirv-val":
+                    tool = _rust_validator(feature.get("rust_profile")) or tool
+                return replace(self, missing_tool=tool)
+        return self
+
+    def observe_validator(
+        self,
+        entry: dict,
+        feature: dict,
+        observed: set[str],
+        seen: dict[str, tuple[str, ...]],
+    ) -> None:
+        # An ambiguous program cannot prove either profile, even when only
+        # one result mentions a secondary compiler.
         item = self.item
-        observed.add(item)
-        # A translator refusal or compiler fallback can preempt the checker that timed out.
+        if item in seen:
+            observed.difference_update(seen[item])
+            return
         tool = validators.TOOLS.get(self.language)
-        if (
-            tool
-            and feature["outcome"] == "supported"
+        passed = (
+            feature["outcome"] == "supported"
             and feature.get("validator", entry.get("validator")) == tool
             and not feature.get("validation_timeout")
-        ):
-            observed.add(f"validator/{tool}/{item}")
+            and not feature.get("rejected")
+        )
+        seen[item] = (
+            validator_items(self.language, item, feature, pair=bool(self.source))
+            if passed
+            else ()
+        )
+        observed.update(seen[item])
 
     def command(self, *, prefix: str = "", others: tuple[str, ...] = ()) -> str:
         route = (
@@ -365,6 +462,9 @@ class _Probe:
     @property
     def diagnostic(self) -> tuple[str, ...]:
         """A target probe and a matrix translation can fail with the same checker diagnostic."""
+        if self.companion:
+            # Equal exception text does not identify the same generated shader on different routes.
+            return (self.item,)
         header, _, detail = self.reason.partition("\n")
         # Native results in a direct matrix comparison come from the source.
         # A stand-in uses the target's own reference instead.
@@ -381,6 +481,25 @@ class _Probe:
             and execution.runs_pair(self.source, self.language)
         ):
             language = self.source
+        if (
+            language == "hlsl"
+            and self.category == "method"
+            and (
+                (
+                    self.name in hlsl_texels.TARGETS
+                    and _reference_check(self.reason, output_only=True)
+                )
+                or (
+                    self.name in storage_probes.WGSL_DIMENSIONS
+                    and _reference_check(self.reason)
+                )
+            )
+        ):
+            # Distinct launch payloads can expose an identical first wrong word.
+            # Only an attested original shader can share a direct-row diagnosis.
+            if self.source and not _buffer_reference(self):
+                return language, self.category, self.name, header, detail, self.language
+            return language, self.category, self.name, header, detail
         if language == "rust" and "(mesh reference " in detail:
             # The receipt and the profile must agree even across publications.
             profile = MESH_POINTS_LINES if self.mesh_profile else self.direction
@@ -451,8 +570,8 @@ def _finding(
 
 
 def _direction_commands(probes: list[_Probe]) -> list[str]:
-    """Replay a shared pipeline diagnostic without requesting unaffected checks in either row."""
-    if not 10 < len(probes) <= 20 or any(
+    """Replay a shared diagnostic without requesting unaffected checks in either row."""
+    if len(probes) > 20 or any(
         p.source
         or p.category != "function"
         or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", p.name)
@@ -471,6 +590,12 @@ def _direction_commands(probes: list[_Probe]) -> list[str]:
     return commands
 
 
+def _listed_names(names: list[str], *, full: bool = False) -> str:
+    if full or len(names) <= 10:
+        return ", ".join(names)
+    return f"{', '.join(names[:10])} and {len(names) - 10} more"
+
+
 def _report(
     key: str,
     probes: list[_Probe],
@@ -485,7 +610,9 @@ def _report(
     matrix = bool(first.source)
     timeouts = any(p.check == "timeout" for p in probes)
     pipelines = [p for p in probes if p.reason == _METAL_PIPELINE]
-    replay = _direction_commands(probes) if len(pipelines) == len(probes) else []
+    replay = []
+    if 10 < len(pipelines) == len(probes) or all(p.companion for p in probes):
+        replay = _direction_commands(probes)
     pocl = next((p for p in probes if p.pocl_zero_sign), None)
     if pocl:
         other_failure = next((p for p in probes if not p.pocl_zero_sign), None)
@@ -520,7 +647,11 @@ def _report(
     groups: dict[str, list[str]] = defaultdict(list)
     for probe in probes:
         lines = probe.reason.splitlines()
-        detail = (matrix and first.runtime) or _reference_check(probe.reason)
+        detail = (
+            probe.companion
+            or (matrix and first.runtime)
+            or _reference_check(probe.reason)
+        )
         cause = " ".join(lines[:2]) if detail else lines[0]
         if probe.runtime and probe.validation_target:
             compiler = validators.SLANG_SOURCE_TARGETS[probe.validation_target]
@@ -530,13 +661,18 @@ def _report(
     for reason, names in sorted(
         groups.items(), key=lambda entry: (-len(entry[1]), entry[0])
     ):
-        shown = ", ".join(names if replay else names[:10])
-        more = f" and {len(names) - 10} more" if not replay and len(names) > 10 else ""
-        listed.append(f"{text.code(text.short(reason, 260))} — {shown}{more}")
+        shown = _listed_names(names, full=bool(replay))
+        listed.append(f"{text.code(text.short(reason, 260))} — {shown}")
     intro = [
         f"The coverage workflow could not verify {text.count(len(probes), 'probe')}. "
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
     ]
+    if any(probe.companion for probe in probes):
+        intro.append(
+            "The original probe passed validation. A required companion shader could not be prepared, "
+            "so its comparison has no result. Check the companion translation and glslangValidator log "
+            "before investigating the driver."
+        )
     construction = sum(bool(_PARAMETER.fullmatch(probe.reason)) for probe in probes)
     if timeouts:
         intro.append(
@@ -616,7 +752,11 @@ def _report(
             "WebGPU runs a WGSL reference in place of the source shader. Check that it writes each "
             "expected output and leaves the final guard word intact before comparing the translation."
         )
-    elif matrix and first.runtime and not (host_checks or browser_checks):
+    elif (
+        matrix
+        and first.runtime
+        and not (host_checks or browser_checks or first.companion)
+    ):
         intro.append(
             "The reference compiled, but the checker could not compare the translated shader. "
             "Validate the emitted program with the same compiler and target environment."
@@ -963,7 +1103,61 @@ def _readback_failure(
     return message == partial
 
 
+def _companion_device(probe: _Probe, reason: str) -> str:
+    """A failed companion never reaches the runner that normally supplies the device label."""
+    header = reason.partition("\n")[0]
+    if not probe.source and probe.direction not in {"input", "output"}:
+        return ""
+    source, target = probe.source, probe.language
+    browser = execution.webgl_pairs
+    if (
+        header in {
+            "projected fragment did not translate",
+            "translated projection failed validation",
+        }
+        and browser.supports(source, target)
+        and probe.name not in browser.ORIGINALS
+        and browser.measured_name(probe.category, probe.name)
+    ):
+        return browser.device(target)
+    if probe.category != "function":
+        return ""
+    devices = execution.opengl_pairs.DEVICES
+    if (
+        header == "the fence exchange did not translate"
+        and not source
+        and target == "gles"
+        and probe.group == glsl_fences.GROUP
+        and probe.name in gles_fences.PROBES
+    ):
+        return devices[target]
+    if (
+        header in {
+            "the gradient probe did not translate",
+            "the translated gradient failed validation",
+        }
+        and probe.name in gles_fragment_textures.SIGNATURES
+    ):
+        if not source and target == "glsl" and probe.group == "texture-functions":
+            return devices[target]
+        if {source, target} == {"glsl", "gles"}:
+            return f"{devices[source]}-to-{devices[target]}"
+    return ""
+
+
+def _failed_companion(probe: _Probe) -> bool:
+    """Only unexpected exceptions and explicit compiler failures merit a report."""
+    header, _, detail = probe.reason.partition("\n")
+    if header.endswith(" failed validation"):
+        return bool(detail.strip())
+    # Typed diagnostic refusals use the same header as unexpected exceptions.
+    if probe.direction == "output":
+        detail = detail.removeprefix("CrossGL probe check failed: ")
+    return bool(text.exception_name(detail))
+
+
 def _missing_checks(
+    entry: dict,
     feature: dict,
     probe: _Probe,
     *,
@@ -990,11 +1184,45 @@ def _missing_checks(
     for reason in sorted({_stable(reason) for reason in reasons}):
         match = _RUNTIME.match(reason)
         if not match:
+            if observed is None or not (device := _companion_device(probe, reason)):
+                continue
+            failure = replace(
+                probe, reason=reason, runtime=device, check="runtime", companion=True
+            )
+            # A contradictory runtime cannot prove recovery. The original may still link.
+            observed.discard(failure.item)
+            if (
+                feature["outcome"] == "supported"
+                and feature.get("validator", entry.get("validator"))
+                == "glslangValidator"
+                and not feature.get("validation_timeout")
+                and not feature.get("rejected")
+                and not feature.get("withheld")
+                and not devices["runtime"]
+                and not blocked
+                and len(set(reasons)) == 1
+                and _failed_companion(failure)
+            ):
+                yield failure
             continue
         device, message = match.groups()
         detail = reason.partition("\n")[2].strip()
         if observed is not None and (
             _reference_check(reason)
+            or (
+                message == hlsl_texels.PARTIAL
+                and device == "vulkan-lavapipe"
+                and detail
+                and probe.category == "method"
+                and probe.name in hlsl_texels.TARGETS
+                and (
+                    (not probe.source and probe.language == "hlsl")
+                    or (
+                        probe.source == "hlsl"
+                        and probe.language in hlsl_texels.TARGETS[probe.name]
+                    )
+                )
+            )
             or _readback_failure(probe, device, message, detail, observed)
             or (metal_running and reasons == [_METAL_PIPELINE])
         ):
@@ -1065,6 +1293,103 @@ def _missing_checks(
         yield failure
 
 
+def _abbreviated_checks(
+    language: str, checks: list[str], items: frozenset[str]
+) -> dict[str, str]:
+    """Match one abbreviated list only when the complete inventory reproduces it."""
+    abbreviated = [line for line in checks if line.endswith(" more")]
+    if len(abbreviated) != 1:
+        return {}
+    (short,) = abbreviated
+    names = {}
+    for item in sorted(items):
+        route = item.split("/", 2)[-1] if item.startswith("validator/") else item
+        parts = route.split("/", 3)
+        if (
+            len(parts) != 4
+            or parts[0] != language
+            or parts[1] not in ("input", "output")
+        ):
+            return {}
+        language, direction, category, name = parts
+        label = _Probe(language, direction, name, category, "").description()
+        if label in names:
+            return {}
+        names[label] = item
+    for line in checks:
+        if line != short:
+            for label in line.partition(" — ")[2].split(", "):
+                if names.pop(label, None) is None:
+                    return {}
+    reason, _, shown = short.partition(" — ")
+    if shown != _listed_names(list(names)):
+        return {}
+    return dict.fromkeys(names.values(), reason)
+
+
+def previous_validator_items(
+    key: str, body: str, items: frozenset[str]
+) -> frozenset[str]:
+    """An earlier missing-checker report recorded just the program, without the tool."""
+    # Secondary checks used plain markers even alongside a tool-specific
+    # outage. Only upgrade those when the listed secondary tool agrees.
+    mixed = any(item.startswith("validator/") for item in items)
+    secondary = {
+        "probe/slang/validator": tuple(validators.SLANG_SOURCE_TARGETS.values()),
+        "probe/rust/validator": ("spirv-val",),
+        "pair-check/spirv-val": ("spirv-val",),
+    }
+    if mixed and key not in secondary:
+        return items
+    body = body.replace("\r\n", "\n")
+    checks = (
+        body.partition("### Affected checks\n\n")[2].partition("\n\n")[0].splitlines()
+    )
+
+    remainder = (
+        _abbreviated_checks(key.split("/")[1], checks, items)
+        if key in secondary and key.startswith("probe/")
+        else {}
+    )
+
+    def previous(item: str) -> str:
+        route = item.split("/", 3)
+        if len(route) != 4:
+            return item
+        first, second, category, name = route
+        row = key == make_key("probe", first, "validator")
+        target = first if row else second
+        probe = _Probe(
+            target,
+            second if row else "pair",
+            name,
+            category,
+            "",
+            source="" if row else first,
+        )
+        # In a mixed report require an explicit entry or a unique reconstructed list.
+        for tool in probe.possible_validators():
+            if mixed and tool not in secondary[key]:
+                continue
+            if key == "pair-check/spirv-val" and mixed and target != "rust":
+                continue
+            if not row and key != make_key("pair-check", tool):
+                continue
+            reason = f"- `{tool} is not installed`"
+            if remainder.get(item) == reason or any(
+                line.startswith(reason + " — ")
+                and (
+                    (len(checks) == 1 and (not mixed or key == "pair-check/spirv-val"))
+                    or probe.description() in line
+                )
+                for line in checks
+            ):
+                return replace(probe, missing_tool=tool).item
+        return item
+
+    return frozenset(map(previous, items))
+
+
 def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
     """Match the earlier issue's marker even after a large outage shrinks to just one failing probe."""
     return frozenset(
@@ -1078,6 +1403,7 @@ def rows(
     """One issue per language for native probe validation and one per language and runtime for missing verdicts."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
     observed = set()
+    seen = {}
     missing_ir = set()
     for row in report["backends"]:
         language, direction = row["language"], row["direction"]
@@ -1137,6 +1463,7 @@ def rows(
                     else ""
                 ),
             )
+            probe.observe_validator(row, feature, observed, seen)
             if timed_out(row, feature):
                 groups[make_key("probe", language, "validator")].append(
                     replace(probe, check="timeout")
@@ -1157,15 +1484,18 @@ def rows(
                         and detail.startswith(glsl_fences.UNKNOWN + " ")
                     )
                 ):
-                    groups[make_key("probe", language, "validator")].append(probe)
+                    groups[make_key("probe", language, "validator")].append(
+                        probe.validation_gap(feature)
+                    )
                 continue
             if feature["outcome"] in _MEASURED:
-                probe.observe(row, feature, observed)
+                observed.add(probe.item)
                 if (
                     feature["outcome"] == "supported"
                     or (feature["category"], name) in other_device
                 ) and feature.get("unrun"):
                     for missing in _missing_checks(
+                        row,
                         feature,
                         probe,
                         observed=observed if executing else None,
@@ -1210,6 +1540,7 @@ _OPERATOR_REFERENCES = {
     "matrix-resize": "resized matrix components",
     "matrix-negation": "negated matrix components",
     "vector-scalar-arithmetic": "vector-scalar arithmetic",
+    "vector-array": "vector array components",
     "vector-unary-operators": "vector unary components",
     "vector-scalar-product": "vector-scalar products",
     "matrix-compound-assignment": "compound matrix assignments",
@@ -1271,6 +1602,36 @@ def _operator_reference(probe: _Probe) -> bool:
     )
 
 
+def _buffer_reference(probe: _Probe) -> bool:
+    """Only the same HLSL shader, module, upload and expected words can explain both failures."""
+    dimensions = (
+        probe.name in storage_probes.WGSL_DIMENSIONS and probe.language == "wgsl"
+    )
+    if not (
+        probe.runtime == "vulkan-lavapipe"
+        and probe.source == "hlsl"
+        and probe.category == "method"
+        and (dimensions or probe.language in hlsl_texels.TARGETS.get(probe.name, ()))
+        and _reference_check(probe.reason, output_only=True)
+    ):
+        return False
+    check = storage_probes.DIMENSION_CHECK if dimensions else hlsl_texels.CHECK
+    match = re.fullmatch(
+        rf"the native {re.escape(probe.name)} wrote (0x[0-9a-f]{{8}}) at word (0|[1-9][0-9]{{0,3}}), "
+        rf"expected (0x[0-9a-f]{{8}}) \({re.escape(check)}, reference [0-9a-f]{{64}}\)",
+        probe.reason.partition("\n")[2],
+    )
+    if not match or match[1] == match[3]:
+        return False
+    word = int(match[2])
+    if dimensions:
+        return (word, int(match[3], 16)) in {(0, 7), (0, 13), (1, 4)}
+    padding = word >= hlsl_texels.BufferLoad.out_count
+    return word < execution.THREADS * execution.WORDS and padding == (
+        int(match[3], 16) == execution._UNWRITTEN
+    )
+
+
 def _mesh_reference(probe: _Probe) -> bool:
     """Require the native Rust draw and its complete point or line receipt."""
     if not (
@@ -1299,7 +1660,11 @@ def _matrix_references(failures: list[_Probe]):
     """Keep a target marker for each blocked pair, even as other targets recover."""
     candidates = defaultdict(list)
     for probe in failures:
-        if _operator_reference(probe) or _mesh_reference(probe):
+        if (
+            _operator_reference(probe)
+            or _mesh_reference(probe)
+            or _buffer_reference(probe)
+        ):
             candidates[probe.source, probe.category, probe.name].append(probe)
         else:
             yield probe
@@ -1319,6 +1684,7 @@ def matrix(
     groups: dict[str, list[_Probe]] = defaultdict(list)
     blocked = []
     observed = set()
+    seen = {}
     for cell in report.get("pairs", ()):
         source, target = cell["source"], cell["target"]
         for feature, device in execution_verdicts(cell):
@@ -1349,13 +1715,14 @@ def matrix(
                 reference_compiler=feature.get("reference_compiler", ""),
                 mesh_profile=feature.get("rust_profile") == MESH_POINTS_LINES,
             )
+            probe.observe_validator(cell, feature, observed, seen)
             if tool := timed_out(cell, feature):
                 groups[make_key("pair-check", tool)].append(
                     replace(probe, check="timeout")
                 )
                 continue
             if feature["outcome"] in _MEASURED:
-                probe.observe(cell, feature, observed)
+                observed.add(probe.item)
                 if (
                     executing
                     and feature.get("unrun")
@@ -1364,7 +1731,9 @@ def matrix(
                         or (feature["category"], feature["name"]) in other_device
                     )
                 ):
-                    for failure in _missing_checks(feature, probe, observed=observed):
+                    for failure in _missing_checks(
+                        cell, feature, probe, observed=observed
+                    ):
                         if diagnosed and failure.diagnostic in diagnosed:
                             # Do not open another report or infer a matrix recovery from a row.
                             continue
@@ -1372,7 +1741,9 @@ def matrix(
             elif feature["outcome"] == "untested" and (
                 missing := _MISSING.match(reason)
             ):
-                groups[make_key("pair-check", missing[1])].append(probe)
+                groups[make_key("pair-check", missing[1])].append(
+                    probe.validation_gap(feature)
+                )
             elif feature["outcome"] == "untested" and probe.uniform_failure():
                 groups[make_key("pair-check", source, "uniform")].append(
                     replace(probe, check="uniform")

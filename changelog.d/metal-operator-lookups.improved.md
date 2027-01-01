@@ -1,1 +1,0 @@
-- Metal programs with many functions translate faster, because the free operators are no longer searched for each comparison.

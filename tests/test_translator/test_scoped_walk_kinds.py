@@ -213,3 +213,68 @@ def test_read_only_step_visitors_take_one_snapshot_per_visit(monkeypatch):
         visitor(program, "directx").run_program()
         assert visits == [body, local, outer, call, call]
         assert calls == [call, call, outer]
+
+
+def test_expression_rewriters_share_the_slots_used_for_descent(monkeypatch):
+    from crosstl.translator.semantics import (
+        boolean_reductions,
+        logical_wave_operations,
+        null_resources,
+        scoped_walk,
+        wide_switches,
+    )
+
+    program = parse("shader K { void read() {} }")
+    call = A.FunctionCallNode("f", [])
+    outer = A.FunctionCallNode("g", [call, call])
+    local = A.VariableNode("x", A.PrimitiveType("int"), outer)
+    body = A.BlockNode([local])
+    program.functions[0].body = body
+    visits = []
+    snapshot = scoped_walk.child_slot_list
+
+    def count(node):
+        visits.append(node)
+        return snapshot(node)
+
+    monkeypatch.setattr(scoped_walk, "child_slot_list", count)
+    for module, visitor in (
+        (boolean_reductions, boolean_reductions._BooleanReductions),
+        (logical_wave_operations, logical_wave_operations._Operations),
+        (null_resources, null_resources._Tests),
+        (wide_switches, wide_switches._Switches),
+    ):
+        visits.clear()
+        monkeypatch.setattr(module, "child_slots", count, raising=False)
+        monkeypatch.setattr(module, "child_slot_list", count, raising=False)
+        visitor(program).run_program()
+        # The argument list has an alias. Its two references to f are
+        # distinct argument positions and both must still be visited.
+        assert visits == [body, local, outer, call, call]
+
+
+def test_nested_scalar_reductions_see_the_outer_binding_in_a_local_initializer():
+    from crosstl.translator.semantics.boolean_reductions import (
+        lower_boolean_reductions,
+    )
+
+    program = parse("""shader K {
+        bool f(int x) {
+            if (x != 0) {
+                bool x = all(any(x));
+                return x;
+            }
+            return false;
+        }
+    }""")
+    assert lower_boolean_reductions(program, "opengl") == 2
+    local = next(
+        n
+        for n in program.walk()
+        if isinstance(n, A.VariableNode)
+        and n.name == "x"
+        and n.initial_value is not None
+    )
+    call = local.initial_value
+    assert call.function.name == "bool"
+    assert call.arguments[0].name == "x"

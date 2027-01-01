@@ -91,6 +91,17 @@ class SpirvAssignmentMixin:
                             "spirv.specialization_array_initializer",
                         ),
                     )
+                # HLSL's (float[2][3])0 arrives as a one-element list. Its
+                # zero fills the entire array, including the first row.
+                if (
+                    len(expr.elements) == 1
+                    and isinstance(expr.elements[0], LiteralNode)
+                    and expr.elements[0].value == 0
+                    and self.array_type_info_from_type(element_type) is not None
+                ):
+                    return self.process_array_literal(
+                        ArrayLiteralNode([]), array_type, constant
+                    )
             constituent_types = self.composite_member_types(array_type)
             if constituent_types and len(expr.elements) > len(constituent_types):
                 raise UnsupportedSPIRVFeatureError(

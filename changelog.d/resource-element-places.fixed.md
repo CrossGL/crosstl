@@ -1,1 +1,0 @@
-- Stores to an array element, a nested member's element or a vector component through a pointer that a structure holds (`view.items[k].level[1] |= 3`), and `++` and `--` of a member there, write the buffer in HLSL, OpenGL and Vulkan output. They assigned to the result of a function call.

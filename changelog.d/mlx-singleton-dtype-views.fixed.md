@@ -1,1 +1,0 @@
-Keep adjacent halfwords in order when the portable MLX host views reversed, broadcast or strided singleton axes as a narrower dtype. Reject dtype views that extend beyond the backing allocation before dispatch.

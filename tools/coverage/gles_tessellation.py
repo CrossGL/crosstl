@@ -64,9 +64,17 @@ def positions(name):
     return CONTROL_POINTS[: _DOMAINS[_LAYOUTS[name].domain][1]]
 
 
-def control(name, *, levels=None):
+def control(name, *, levels=None, paired_patch=False):
     """One invocation writes all patch constants. Each writes its own position."""
     patch = name == "tessellation-patch-input"
+    if paired_patch and not patch:
+        raise ValueError("Expected a per-patch input")
+    bias = " + vec4(0, 0, 32, 0)" if paired_patch else ""
+    shared = (
+        "extra = position[1] + vec4(19, 37, 71, 107);"
+        if paired_patch
+        else "extra = vec4(0.0, 0.0, 0.0, 4.0);"
+    )
     level = (
         2.0
         if name in (
@@ -89,9 +97,9 @@ layout(location = 0) in vec4 position[];
 layout(location = 0) out vec4 outPosition[];
 {'layout(location = 1) patch out vec4 extra;' if patch else ''}
 void main() {{
-    outPosition[gl_InvocationID] = position[gl_InvocationID];
+    outPosition[gl_InvocationID] = position[gl_InvocationID]{bias};
     if (gl_InvocationID == 0) {{
-        {'extra = vec4(0.0, 0.0, 0.0, 4.0);' if patch else ''}
+        {shared if patch else ''}
         gl_TessLevelOuter[0] = {a};
         gl_TessLevelOuter[1] = {b};
         gl_TessLevelOuter[2] = {c};

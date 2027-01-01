@@ -1,1 +1,0 @@
-The coverage matrix can run SPIR-V scalar probes on Vulkan and their OpenCL C translations on PoCL. It checks kernel arguments against the module's storage declarations and verifies all defined results and buffer guards.

@@ -1,1 +1,0 @@
-- Metal, CrossGL: pointers such as `args.grads[t] + 8 - g`, counted down from a buffer of an array, are translated to GLSL, SPIR-V and Slang, and to an index of 32 bits in HLSL.

@@ -1,1 +1,0 @@
-- A Metal call such as `f(2)` or `f(s)` with a `short` calls `f(float)` rather than `f(thread int&)`, which needs an `int` variable. SPIR-V output called the second one, GLSL output was invalid and WGSL output was refused.

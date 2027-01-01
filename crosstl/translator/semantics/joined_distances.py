@@ -16,6 +16,7 @@ from .mesh_primitive_inputs import _attribute_names, _entry_parameters
 from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker
 from .stage_distances import distance_slots
+from .stage_io_arrays import size_distance_members
 from .stage_varyings import (
     int_literal,
     literal_int,
@@ -35,7 +36,7 @@ _NAMES = {
 _LANES = "xyzw"
 
 
-def _refuse(what):
+def _refuse(what, _category=None):
     raise TargetRefusal(f"clip or cull distances of a structure: {what}")
 
 
@@ -276,6 +277,7 @@ def join_distance_members(program, target) -> None:
     for struct in iter_structs(program):
         if isinstance(struct, A.StructNode) and struct.name in mesh | results:
             lone_shapes = {"scalar", "vector"} if struct.name in mesh else ()
+            size_distance_members(program, struct.members)
             joined = _joined(struct, lone_shapes)
             if joined:
                 found[struct.name] = (struct, joined)

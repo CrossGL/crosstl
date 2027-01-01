@@ -1,1 +1,0 @@
-Verify input patch counts across OpenGL ES and Vulkan. Each comparison checks the original and translated control shaders with both three and 32 input vertices while keeping the output count at three.

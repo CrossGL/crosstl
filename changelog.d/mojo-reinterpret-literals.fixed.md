@@ -1,1 +1,0 @@
-Mojo now selects the scalar bit reinterpretation overload for numeric literals even when the shader also reinterprets vectors. This lets HLSL and WGSL mix signed scalar subtraction with integer vector negation.

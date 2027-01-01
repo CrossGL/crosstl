@@ -49,8 +49,13 @@ _QUERIES = {
 }
 
 
+def is_query(name: str) -> bool:
+    """Whether the function uses the separate OptiX traversal profile."""
+    return name in _QUERIES
+
+
 def matches(name: str, signature: Signature | None) -> bool:
-    return name in _QUERIES and _QUERIES[name][0] == signature
+    return is_query(name) and _QUERIES[name][0] == signature
 
 
 def probe(feature: Feature, dialect: Dialect) -> str:
