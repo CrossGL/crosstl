@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from ...translator.codegen.type_query_memo import scoped_type_query
 from ...translator.structure_conversions import (
     StructureFieldValue,
     registered_structure_conversion_for_identity,
@@ -235,30 +236,32 @@ def _free_operator_labels(codegen) -> frozenset:
     return known[2]
 
 
-def render_converted_aggregate_comparison(codegen, expression, is_main) -> str | None:
-    """``a == b`` for two aggregates that convert to scalars, in a program without a ``==`` of its own.
+@scoped_type_query
+def binary_operand_conversions(codegen, expression):
+    """Find the two conversion helpers for a built-in binary operator, if any.
 
-    With no source operator, the built-in comparison of the converted values is the only candidate
-    ([over.match.oper]/3, [over.built]). ``None`` when the program declares the operator for any type.
+    Choosing a conversion and rejecting an unrepresentable operator both inspect the same operand
+    types. Share those queries only until the choice is made, before either operand is rendered.
     """
-    label = operator_label(expression.op, 2)
+    operands = (expression.left, expression.right)
+    plan = codegen.metal_builtin_lowered_conversion_plan(expression.op, operands)
+    if plan is not None:
+        return plan[0]
+
+    # With no source operator, the built-in comparison of two converted aggregates is the only
+    # candidate ([over.match.oper]/3, [over.built]).
     if (
-        expression.op not in {"==", "!=", "<", "<=", ">", ">="}
-        or expression.op in codegen.unread_operators
-        or label in _free_operator_labels(codegen)
+        expression.op in {"==", "!=", "<", "<=", ">", ">="}
+        and expression.op not in codegen.unread_operators
+        and operator_label(expression.op, 2) not in _free_operator_labels(codegen)
     ):
-        return None
-    conversions = _aggregate_conversions(codegen, expression)
-    if conversions is None:
-        return None
-    left, right = (
-        f"{codegen.sanitize_identifier(codegen.function_output_name(helper))}"
-        f"({codegen.generate_expression(operand, is_main)})"
-        for operand, (helper, _type) in zip(
-            (expression.left, expression.right), conversions
-        )
-    )
-    return f"{left} {expression.op} {right}"
+        conversions = _aggregate_conversions(codegen, expression)
+        if conversions is not None:
+            return tuple(helper for helper, _type in conversions)
+    location = getattr(expression, "source_location", None)
+    refuse_aggregate_builtin_operation(codegen, expression, location)
+    refuse_structure_operator(codegen, expression.op, operands, location)
+    return None
 
 
 def refuse_aggregate_builtin_operation(codegen, expression, source_location=None):

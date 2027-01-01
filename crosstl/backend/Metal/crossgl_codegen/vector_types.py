@@ -40,6 +40,9 @@ class MetalVectorTypeMixin:
         resolved_type = self.resolve_local_type_aliases(metal_type)
         resolved_type = self.resolve_type_alias(resolved_type)
         candidate = str(resolved_type).strip()
+        if "<" not in candidate:
+            # Wide vectors are generic even when the source spells them through an alias.
+            return None
         candidate = re.sub(r"^typename\s+", "", candidate)
         candidate = re.sub(
             r"^(?:(?:const|volatile|thread|threadgroup|device|constant)\s+)+",
@@ -785,9 +788,14 @@ class MetalVectorTypeMixin:
         self.wide_vector_unary_helpers.add((info["key"], operator))
         return f"{self.wide_vector_unary_helper_name(info, operator)}({operand})"
 
-    def generate_wide_vector_binary_expression(self, expression, is_main=False):
-        left_info = self.wide_vector_expression_info(expression.left)
-        right_info = self.wide_vector_expression_info(expression.right)
+    def generate_wide_vector_binary_expression(
+        self, expression, is_main=False, *, operand_info=None
+    ):
+        if operand_info is None:
+            left_info = self.wide_vector_expression_info(expression.left)
+            right_info = self.wide_vector_expression_info(expression.right)
+        else:
+            left_info, right_info = operand_info
         if left_info is None and right_info is None:
             return None
 
