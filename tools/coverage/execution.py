@@ -3201,6 +3201,20 @@ def _judge_wgsl_pair(result, records, index, floating) -> tuple[Result, bool]:
     )
 
 
+def _previous_vulkan_draw(result: Result) -> bool:
+    """Identify a prior single-device draw even if the current profile is ineligible."""
+    if (
+        result.outcome != "supported"
+        or result.feature.stage == "compute"
+        or not result.runtime
+    ):
+        return False
+    from tests.conformance.runtimes import RUNTIMES
+
+    runtime = RUNTIMES.get(result.runtime)
+    return runtime is not None and runtime.adapter == "vulkan"
+
+
 def run(
     results: list[Result], runtimes: str = "available", workers: int = DEFAULT_WORKERS
 ):
@@ -3250,7 +3264,15 @@ def run(
             )
             results[index] = result
         if not _attempted(result) or not executable(result):
-            if result.outcome == "supported" and ray_addresses.synthetic_address(
+            # Missing sources or an incompatible profile can skip the draw
+            # queue entirely. Neither can attest to a previous comparison.
+            if _previous_vulkan_draw(result):
+                results[index] = replace(
+                    result,
+                    runtime="",
+                    unrun=result.unrun or "the Vulkan draw is no longer executable",
+                )
+            elif result.outcome == "supported" and ray_addresses.synthetic_address(
                 result.feature
             ):
                 results[index] = replace(
