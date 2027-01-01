@@ -1708,6 +1708,14 @@ the same word as `uint`. Before dispatch the host checks both SPIR-V modules for
 Rust output. Neither method should modify the array. The host checks all eight native words
 against the expected permutation before comparing the translation.
 
+The HLSL `unsized-array-of-textures` probe uses a
+[fixed Direct3D descriptor range for an unbounded declaration](https://learn.microsoft.com/en-us/windows/win32/direct3d12/resource-binding-in-hlsl).
+WARP binds two consecutive textures only after the signed DXIL shows that
+the sample index comes from input word zero and is masked to one bit. Two
+dispatches select the two views independently. The host checks every native
+red channel at the wrapped point coordinates before comparing the translation.
+Other unbounded accesses require their own bounds check.
+
 The HLSL `Append` and `IncrementCounter` probes dispatch one invocation to fix the queue
 index. Their ordinary output at u1 alone cannot expose a lost append. The Vulkan run
 also checks the queue at u8 and its counter at binding 2 for DXC, Rust, WGSL and direct

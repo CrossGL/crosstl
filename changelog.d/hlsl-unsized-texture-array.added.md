@@ -1,0 +1,1 @@
+Direct3D 12 WARP coverage can check both HLSL translation directions for unsized texture arrays indexed by a uniform one-bit selector. It verifies the index bound in DXIL and compares samples from both textures.

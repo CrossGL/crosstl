@@ -212,6 +212,7 @@ def prepare(
                 omitted_input=case.omitted_input,
                 spec_id_zero=case.spec_id_zero,
                 specialize_group_x=case.specialize_group_x,
+                d3d12_texture_slot=case.d3d12_texture_slot,
                 d3d12_queue=case.d3d12_queue,
                 d3d12_cbv=case.d3d12_cbv,
                 d3d12_sample_query=case.d3d12_sample_query,
@@ -328,6 +329,13 @@ def prepare(
                     raise InterfaceChanged(
                         f"Expected DXIL to bind b{slot}, space{space}"
                     )
+            if case.d3d12_texture_slot is not None and (
+                reflection.get("boundedTextureSlot") != case.d3d12_texture_slot
+                or any(item["stride"] != 4 for item in abi["resources"])
+            ):
+                raise InterfaceChanged(
+                    "Cannot verify the two-descriptor access in DXIL"
+                )
             if queue := abi.get("d3d12_queue"):
                 if (
                     any(item["stride"] != 4 for item in abi["resources"])
