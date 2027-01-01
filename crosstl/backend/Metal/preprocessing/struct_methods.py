@@ -23,6 +23,12 @@ from .support import (
     _MetalStructMethod,
 )
 
+# Start each ASCII word only once, even in a long generated type name before
+# the member. A digit can continue a name but cannot start it. Callers trim
+# whitespace first and use the start of group 1 for the identifier itself.
+_TRAILING_NAME = re.compile(r"(?<![A-Za-z0-9_])[0-9]*([A-Za-z_][A-Za-z0-9_]*)\Z")
+_ARRAY_REFERENCE_NAME = re.compile(r"\(\s*&\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\Z")
+
 
 class MetalStructMethodMixin:
     """Members of ``MetalPreprocessor``: struct method parsing, receiver contracts and the rendering of lowered structs."""
@@ -92,11 +98,11 @@ class MetalStructMethodMixin:
                 return None
             before_params = header[:paren_start].rstrip()
             parameters = header[paren_start + 1 : paren_end]
-            name_match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", before_params)
+            name_match = _TRAILING_NAME.search(before_params)
             if name_match is None:
                 return None
             method_name = name_match.group(1)
-            signature_prefix = before_params[: name_match.start()].rstrip()
+            signature_prefix = before_params[: name_match.start(1)].rstrip()
             # `operator+`, `operator==`, ... (overloaded operators other than the
             # call operator) are not lowered: they are out of scope and the
             # existing operator-overload handling/diagnostics still apply.
@@ -333,7 +339,7 @@ class MetalStructMethodMixin:
         before = declarator[:paren_start].rstrip()
         if re.search(r"\boperator\s*\(\s*\)\s*$", before):
             return True
-        return re.search(r"[A-Za-z_][A-Za-z0-9_]*\s*$", before) is not None
+        return _TRAILING_NAME.search(before) is not None
 
     def _struct_member_prototype_name(self, declaration: str) -> Optional[str]:
         text = declaration.strip()
@@ -353,7 +359,7 @@ class MetalStructMethodMixin:
         destructor = re.search(r"~\s*([A-Za-z_][A-Za-z0-9_]*)\s*$", before)
         if destructor is not None:
             return f"~{destructor.group(1)}"
-        match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", before)
+        match = _TRAILING_NAME.search(before)
         return match.group(1) if match is not None else None
 
     @staticmethod
@@ -393,10 +399,10 @@ class MetalStructMethodMixin:
         # A reference-to-array declarator, `thread T (&vals)[N]`, names the
         # parenthesized identifier; MLX's sort helpers take their per-thread
         # register arrays this way.
-        reference = re.search(r"\(\s*&\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*$", text)
-        if reference is not None:
-            return reference.group(1)
-        match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", text)
+        if text.endswith(")"):
+            reference = _ARRAY_REFERENCE_NAME.search(text)
+            return reference.group(1) if reference is not None else None
+        match = _TRAILING_NAME.search(text)
         if match is None:
             return None
         name = match.group(1)
