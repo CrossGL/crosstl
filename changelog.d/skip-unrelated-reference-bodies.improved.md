@@ -1,0 +1,1 @@
+Shaders that pass the same location to multiple reference parameters now leave unrelated function bodies untouched. This avoids unnecessary copies and recursion failures on deep expressions in those functions.
