@@ -25,6 +25,7 @@ from .stage_varyings import attribute_text
 
 __all__ = [
     "names_called_with_other_arity",
+    "positional_argument_counts",
     "rename_colliding_functions",
     "rename_functions",
     "user_function_names",
@@ -186,6 +187,18 @@ def _call_arity(node):
     return len(arguments)
 
 
+def positional_argument_counts(parameters):
+    """Positional argument counts accepted when trailing defaults may be omitted."""
+    count = len(parameters or [])
+    required = count
+    while (
+        required
+        and getattr(parameters[required - 1], "default_value", None) is not None
+    ):
+        required -= 1
+    return range(required, count + 1)
+
+
 def _function_arities(functions, names):
     arities = {}
     for function, entry in functions:
@@ -193,12 +206,12 @@ def _function_arities(functions, names):
             parameters = getattr(
                 function, "parameters", getattr(function, "params", [])
             )
-            count = len(parameters or [])
-            arities.setdefault(function.name, set()).add(count)
+            accepted = arities.setdefault(function.name, set())
+            accepted.update(positional_argument_counts(parameters))
             generic = getattr(function, "generic_params", None) or []
             if generic:
                 # A call may name the type arguments ahead of the values: ``bump(vec2, w, w)``.
-                arities[function.name].add(count + len(generic))
+                accepted.add(len(parameters or []) + len(generic))
     return arities
 
 
