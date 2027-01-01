@@ -20,6 +20,7 @@ from . import (
     vulkan_geometry,
     vulkan_interpolants,
     vulkan_mesh,
+    vulkan_misses,
     vulkan_projections,
     vulkan_task,
     vulkan_tessellation,
@@ -172,7 +173,9 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         name in ("conservative-depth", "stencil-export") or name in _ROUTES
     ):
         return False
-    if name == vulkan_callables.NAME and language != "rust":
+    if name == vulkan_misses.NAME or (
+        name == vulkan_callables.NAME and language != "rust"
+    ):
         return language in vulkan_callables.LANGUAGES and not target
     if language == "rust":
         return name in rustgpu.DRAW_PROFILES and target == rustgpu.DRAW_PROFILES[name]
@@ -205,6 +208,12 @@ def supports(feature: Feature, *, paired: bool = False) -> bool:
                     feature.name != vulkan_tessellation.PATCH_INPUT
                     or feature.group == "Decoration.Patch"
                 )
+            )
+            or (
+                feature.stage == "miss"
+                and feature.category == "graphics"
+                and feature.name == vulkan_misses.NAME
+                and feature.group == vulkan_misses.GROUP
             )
             or (
                 feature.stage == "ray-generation"
@@ -789,6 +798,7 @@ def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONM
     source.write_text(shader)
     label = {
         ".rcall": "callable",
+        ".rgen": "ray generation",
         ".mesh": "mesh",
         ".vert": "vertex",
         ".geom": "geometry",
@@ -1601,9 +1611,12 @@ def run(items, selection, root: Path):
     callers = [
         (i, row) for i, row in items if row.feature.name == vulkan_callables.NAME
     ]
-    if callers:
+    misses = [(i, row) for i, row in items if row.feature.name == vulkan_misses.NAME]
+    if callers or misses:
         items = [
-            (i, row) for i, row in items if row.feature.name != vulkan_callables.NAME
+            (i, row)
+            for i, row in items
+            if row.feature.name not in (vulkan_callables.NAME, vulkan_misses.NAME)
         ]
     modules, jobs, records, outputs = {}, {}, {}, {}
     references = {}
@@ -1947,6 +1960,12 @@ def run(items, selection, root: Path):
         found.update(
             vulkan_callables.run(
                 callers, runtime, device, root / "callable", _lower, _fixture
+            )
+        )
+    if misses:
+        found.update(
+            vulkan_callables.run(
+                misses, runtime, device, root / "miss", _lower, _fixture, miss=True
             )
         )
     return found, runtime.id, {}
