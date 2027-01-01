@@ -303,8 +303,9 @@ class MetalAliasTemplateMixin:
             target = self.normalize_qualified_type_name(directive.get("target"))
             if not target:
                 continue
-            if not scope:
-                # At global scope the target is the only candidate.
+            if not scope or target.startswith("::"):
+                # Use a target bound by the parser even if it contains only functions.
+                target = target.lstrip(":")
                 if target not in targets:
                     targets.append(target)
                 continue

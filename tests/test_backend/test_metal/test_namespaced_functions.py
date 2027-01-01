@@ -175,6 +175,53 @@ def test_same_signature_functions_compile_on_every_target(tmp_path):
     assert len(set(definitions) - {"g"}) == 3
 
 
+_LOCAL_LIBRARY = "namespace lib { inline float scale(float x) { return x + 3.0f; } }"
+
+
+def _check_using_namespace_call(tmp_path, before, inside, offset):
+    source = HEADER + f"""
+namespace lib {{ inline float scale(float x) {{ return x + 17.0f; }} }}
+{before}
+namespace area {{
+    {inside}
+    inline float pick(float x) {{ return scale(x); }}
+}}
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
+    out[i] = area::pick(float(i));
+}}
+"""
+    crossgl = _translate(tmp_path, source, "cgl")
+    expected = _definition_name(crossgl, "float x", f"x + {offset}.0f")
+    assert _body(crossgl, "pick") == f"{expected}(x)"
+
+
+@pytest.mark.parametrize(
+    ("before", "inside", "offset"),
+    [
+        ("", _LOCAL_LIBRARY + " using namespace lib;", 3),
+        ("namespace area { " + _LOCAL_LIBRARY + " }", "using namespace lib;", 3),
+        (
+            "",
+            "using namespace lib; namespace lib { struct Later { float value; }; } "
+            + _LOCAL_LIBRARY,
+            17,
+        ),
+        ("", _LOCAL_LIBRARY + " namespace chosen = lib; using namespace chosen;", 3),
+        (
+            "namespace other { inline float scale(float x) { return x + 3.0f; } } "
+            "namespace sibling { namespace lib = other; }",
+            "using namespace lib;",
+            17,
+        ),
+    ],
+    ids=["local", "reopened", "declared-later", "alias", "sibling-alias"],
+)
+def test_using_directive_binds_the_namespace_visible_at_the_directive(
+    tmp_path, before, inside, offset
+):
+    _check_using_namespace_call(tmp_path, before, inside, offset)
+
+
 def test_namespace_member_hides_better_global_overload(tmp_path):
     crossgl = _translate(tmp_path, HIDING, "cgl")
     in_a = _definition_name(crossgl, "float x", "x + 0.5f")

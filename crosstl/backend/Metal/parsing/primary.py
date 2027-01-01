@@ -240,7 +240,7 @@ class MetalPrimaryParsingMixin:
             raise MetalSyntaxError("Expected designator expression")
         return self.format_generic_type_tokens(parts)
 
-    def parse_scoped_identifier(self):
+    def parse_scoped_identifier(self, *, expand_alias=True):
         parts = []
         if self.current_token[0] == "SCOPE":
             self.eat("SCOPE")
@@ -271,7 +271,7 @@ class MetalPrimaryParsingMixin:
             else:
                 parts.append(self.current_token[1])
                 self.eat(self.current_token[0])
-        if parts and parts[0] in self.namespace_aliases:
+        if expand_alias and parts and parts[0] in self.namespace_aliases:
             parts = self.namespace_aliases[parts[0]].split("::") + parts[1:]
         return "::".join(parts)
 
