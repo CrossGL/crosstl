@@ -338,3 +338,20 @@ def test_plain_miss_replaces_each_incoming_payload():
         assert execution.failure(bad.detail) == execution.DIVERGED
         assert f"caller word {word}" in bad.detail
     assert not reference.runtime and "native probe diverged" in reference.unrun
+
+
+@pytest.mark.parametrize("name", [NAME, "miss"])
+def test_a_miss_stage_without_its_sources_or_profile_requires_a_new_draw(name):
+    row = Result(
+        construct_feature("glsl", name),
+        PAIR,
+        "supported",
+        sources=("original", "translated"),
+        into="slang",
+        runtime=RUNTIME.id,
+    )
+    assert execution.executable(row)
+    missing = [replace(row, sources=()), replace(row, partner_target="other")]
+    replayed, used = execution.run(missing, RUNTIME.id, workers=1)
+    assert not used
+    assert all(not item.runtime and item.unrun for item in replayed)
