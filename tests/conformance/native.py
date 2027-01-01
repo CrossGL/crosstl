@@ -321,38 +321,52 @@ def execute_vulkan(job):
 
 def execute_vulkan_callable(job):
     """Launch exactly one ray and collect the caller result and callee trace separately."""
-    return _ray_pair(job, "callable")
+    return _ray_stages(job, "callable")
 
 
 def execute_vulkan_miss(job):
     """Trace two rays and read the fixed caller's payload and launch log."""
-    return _ray_pair(job, "miss")
+    return _ray_stages(job, "miss")
 
 
 def execute_vulkan_payload(job):
     """Run one caller and collect the incoming ray and payload from a fixed miss stage."""
-    return _ray_pair(job, "payload")
+    return _ray_stages(job, "payload")
 
 
-def _ray_pair(job, stage):
+def execute_vulkan_hit(job):
+    """Launch a procedural hit and a masked miss with a selected hit-group entry."""
+    stage = job.get("stage")
+    if stage not in ("report", "attributes"):
+        raise ValueError("Expected a report or attributes stage")
+    return _ray_stages(job, stage)
+
+
+def _ray_stages(job, stage):
+    procedural = stage in ("report", "attributes")
     seed = job["seed"]
     if type(seed) is not int or not 0 <= seed <= 0xFFFFFFFF:
         raise ValueError("Expected a binary32 seed word")
     if type(job.get("vulkan_memory_model", False)) is not bool:
         raise ValueError("Expected a Boolean Vulkan memory model selection")
-    for option in ("scene_first", "ray_query"):
-        if option in job and (stage != "payload" or type(job[option]) is not bool):
-            raise ValueError(
-                f"Expected a Boolean {option} selection on a payload launch"
-            )
+    options = {
+        "scene_first": stage == "payload",
+        "ray_query": stage == "payload" or procedural,
+    }
+    for option, allowed in options.items():
+        if option in job and (not allowed or type(job[option]) is not bool):
+            raise ValueError(f"Invalid {option} option for a {stage} launch")
     secondary = "callable" if stage == "callable" else "miss"
+    modules = ("binary", secondary)
+    if procedural:
+        modules += ("intersection", "closest")
     if not all(
-        isinstance(job[key], str) and job[key] for key in ("binary", secondary, "entry")
+        isinstance(job.get(key), str) and job[key] for key in (*modules, "entry")
     ):
-        raise ValueError("Expected two modules and a ray pipeline entry")
+        raise ValueError("Expected ray pipeline modules and an entry")
 
     directory = Path(job["directory"])
-    miss = stage == "miss"
+    output_words = 12 if stage == "miss" or procedural else 8
     output, trace = directory / "caller.bin", directory / f"{stage}.bin"
     for path in (output, trace):
         path.unlink(missing_ok=True)
@@ -366,6 +380,8 @@ def _ray_pair(job, stage):
         trace,
         f"{seed:08x}",
     ]
+    if procedural:
+        args.extend([job["intersection"], job["closest"]])
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
     if job.get("scene_first"):
@@ -373,7 +389,7 @@ def _ray_pair(job, stage):
     if job.get("ray_query"):
         args.append("--ray-query")
     identity = _run_vulkan(job, args)
-    for path, words in ((output, 12 if miss else 8), (trace, 34)):
+    for path, words in ((output, output_words), (trace, 34)):
         if not path.is_file() or path.stat().st_size != words * 4:
             raise RuntimeError(f"Expected {words} Vulkan words in {path.name}")
     return identity
