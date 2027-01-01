@@ -1933,9 +1933,33 @@ def _matrix_references(failures: list[_Probe]):
             yield replace(probe, shared_reference=True) if same else probe
 
 
+def _mesh_recovery(report: dict, rows: list[_Probe]) -> str:
+    """Which revision verified both direct draws on the exact compiler profile and device?"""
+    stamps = dict(coverage_revisions.sections(report, published=True))
+    commit = stamps.get("backends")
+    if not commit or not stamps.get("pairs") or commit == stamps["pairs"]:
+        return ""
+    rust = [row for row in report.get("backends", ()) if row["language"] == "rust"]
+    if len(rust) != 2 or not all(row.get("offered") is True for row in rust):
+        return ""
+    # Keep each entire row so its per-device totals and unique program names can be checked.
+    checks = coverage_revisions.verified_checks(
+        {"commit": commit, "backends": rust}, commit
+    )
+    verified = checks.get("probe/", frozenset())
+    profile = _rust_validator(MESH_POINTS_LINES)
+    if profile and all(
+        row.item in verified and replace(row, validation_tool=profile).item in verified
+        for row in rows
+    ):
+        return commit
+    return ""
+
+
 @dataclass(frozen=True)
 class _MatrixChecks(Scan):
     direct_reports: dict[str, Finding] = field(kw_only=True)
+    recovered_at: dict[str, str] = field(kw_only=True)
 
     def findings_for(self, managed: dict[str, Issue]) -> list[Finding]:
         """An older matrix may still carry a failure fixed in the newer rows."""
@@ -1945,8 +1969,16 @@ class _MatrixChecks(Scan):
         for finding in self.findings:
             direct = self.direct_reports.get(finding.key)
             if direct and (issue := managed.get(direct.key)):
+                # A completed report alone cannot tell us whether this matrix predates the fix.
+                recovered = (
+                    issue.state == "closed"
+                    and issue.reason == "completed"
+                    and LIMITATION not in issue.labels
+                    and self.historical_checkout
+                    and self.recovered_at.get(finding.key) == self.historical_checkout
+                )
                 if (
-                    issue.state == "open"
+                    (issue.state == "open" or recovered)
                     and LABEL in issue.labels
                     and issue.title == direct.title
                     and issue.body.replace("\r\n", "\n").strip() == direct.body.strip()
@@ -2037,6 +2069,7 @@ def matrix(
         groups[key].append(failure)
     findings = []
     direct_reports = {}
+    recovered_at = {}
     for key, group in sorted(groups.items()):
         finding = _finding(key, group, repository, set(), observed)
         # A receipt identifies the exact draw. Reconstruct both direct
@@ -2060,6 +2093,8 @@ def matrix(
             ]
             direct = make_key("probe", first.source, "runtime", first.runtime)
             direct_reports[key] = _report(direct, rows, repository, set(), set())
+            if revision := _mesh_recovery(report, rows):
+                recovered_at[key] = revision
         # The old key belongs to the target. Adopt an untouched report
         # only if its exact browser failures recur and the target needs
         # no separate report. Historical scans can omit compiler failures.
@@ -2083,6 +2118,7 @@ def matrix(
         ("pair-check/",),
         "Every affected language pair now has a verdict for these probes.",
         direct_reports=direct_reports,
+        recovered_at=recovered_at,
         commit=(report.get("matrix", report) or {}).get("commit") or "",
         observed=observations(observed),
     )
