@@ -34,6 +34,7 @@ from . import (
     spirv_input,
     tint,
     validators,
+    vulkan_geometry,
     vulkan_mesh,
     vulkan_projections,
     wgsl_queries,
@@ -590,12 +591,15 @@ def _with_sources(
 def _graphics_sources(result: Result, native: str, translated: str) -> Result:
     """Keep both original programs and require the visible companion when applicable."""
     mesh = result.feature.name in vulkan_mesh.WITH_CONTROL
+    strip = result.feature.name in vulkan_geometry.STRIPS
     companion = execution.vulkan_draws.FRAGMENT_CONTROLS.get(result.feature.name)
-    if (mesh or companion) and execution.vulkan_draws.accepts(result):
-        from .templates import meshes, pipeline
+    if (mesh or strip or companion) and execution.vulkan_draws.accepts(result):
+        from .templates import meshes, pipeline, primitives
 
         if mesh:
             label, build = "visible triangle", meshes.visible_source
+        elif strip:
+            label, build = "visible strip", primitives.visible_source
         else:
             label = companion.replace("-", " ")
             build = (

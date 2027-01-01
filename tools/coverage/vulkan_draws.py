@@ -21,6 +21,7 @@ from . import (
     vulkan_interpolants,
     vulkan_mesh,
     vulkan_projections,
+    vulkan_strip_feedback,
     vulkan_task,
     vulkan_tessellation,
     vulkan_vertices,
@@ -370,6 +371,8 @@ def expected(
     input_points=3,
     clockwise=False,
     single_first=False,
+    visible=False,
+    feedback=False,
 ):
     """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
@@ -410,6 +413,15 @@ def expected(
             clockwise=name == "tessellation-winding-cw",
             points=name == vulkan_tessellation.POINTS,
             single_first=single_first,
+        )
+        return np.asarray(words, dtype="<f4").view("<u4")
+    if name in vulkan_geometry.STRIPS:
+        from tests.conformance import vulkan_strips
+
+        words = vulkan_strips.expected(
+            triangle=vulkan_geometry.STRIPS[name][1] == 3,
+            visible=visible,
+            feedback=feedback,
         )
         return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_geometry.TOPOLOGIES:
@@ -1030,6 +1042,7 @@ class _Module:
     block_members: int
     parameters: bool
     mode_kept: bool = True
+    position: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1282,9 +1295,8 @@ def _module(
     path = folder / f"{stage}.spvasm"
     binary = folder / f"{stage}.spv"
     path.write_text(text)
-    results, _ = checks.validate(
-        path, "spirv", binary, "main", environment=validators.spirv_environment([text])
-    )
+    environment = validators.spirv_environment([text])
+    results, _ = checks.validate(path, "spirv", binary, "main", environment=environment)
     if results[-1].status != "accepted":
         status = results[-1].status
         return None, {
@@ -1306,6 +1318,7 @@ def _module(
     block_members = 0
     parameters = False
     retained = True
+    position = ()
     try:
         if mesh:
             symbol = vulkan_mesh.entry(
@@ -1323,7 +1336,9 @@ def _module(
         elif evaluation:
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
         elif geometry_probe:
-            symbol = vulkan_geometry.entry(assembly, name, language)
+            symbol, ids = vulkan_geometry.interface(assembly, name, language)
+            if name in vulkan_geometry.STRIPS:
+                position = (*ids, environment)
         elif task:
             symbol = vulkan_task.entry(assembly, name, language=language)
         elif vertex:
@@ -1375,7 +1390,12 @@ def _module(
     mode_kept = retained and vulkan_derivatives.keeps_mode(
         assembly, vulkan_derivatives.opcode(language, name)
     )
-    return _Module(binary, symbol, geometry, block_members, parameters, mode_kept), {}
+    return (
+        _Module(
+            binary, symbol, geometry, block_members, parameters, mode_kept, position
+        ),
+        {},
+    )
 
 
 def _alternate_centroid(words, inputs, scalar=False):
@@ -1440,6 +1460,8 @@ def _readback(
         input_points=input_points,
         clockwise=clockwise,
         single_first=single_first,
+        visible=name in vulkan_geometry.STRIPS and key.startswith("visible-"),
+        feedback=key.startswith("feedback-"),
     )
     stencil = name == "stencil-export"
     if len(data) != (256 + 16 if stencil else inputs.nbytes):
@@ -1491,7 +1513,9 @@ def _readback(
     outputs[key] = words
     if key.endswith("-native") and differs:
         i = int(np.flatnonzero(words != inputs)[0])
-        if (name in _DEPTH_ATTACHMENT or stencil) and i >= 64:
+        if key.startswith("feedback-"):
+            label = f"geometry feedback position {i//4} component {i%4}"
+        elif (name in _DEPTH_ATTACHMENT or stencil) and i >= 64:
             pixel = i - 64
             aspect = "stencil" if stencil else "depth"
             label = f"{aspect} pixel ({pixel%4}, {pixel//4})"
@@ -1556,14 +1580,21 @@ def _draw_pairs(items):
         if row.feature.name in vulkan_mesh.WITH_CONTROL and row.visible_mesh:
             yield "visible-" + key, row, row.visible_mesh, True
         if (
-            row.feature.name in FRAGMENT_CONTROLS
+            (
+                row.feature.name in FRAGMENT_CONTROLS
+                or row.feature.name in vulkan_geometry.STRIPS
+            )
             and len(row.companion_sources) == 2
             and all(row.companion_sources)
         ):
             yield "visible-" + key, row, row.companion_sources, True
+            if row.feature.name in vulkan_geometry.STRIPS:
+                # Homogeneous scaling is invisible after projection. Observe
+                # the original geometry operations before perspective division.
+                yield "feedback-" + key, row, row.sources, False
 
 
-def _join_control(index, records, outputs, description):
+def _join_control(index, records, outputs, description, *, prefix="visible-"):
     """Require two verified references and compare every word from both draws."""
     import numpy as np
 
@@ -1571,7 +1602,7 @@ def _join_control(index, records, outputs, description):
         key = f"{index:05d}-{side}"
         if records[key]["outcome"] != "preserved":
             continue
-        visible = "visible-" + key
+        visible = prefix + key
         control = records.get(visible)
         if not control:
             records[key] = dict(
@@ -1616,6 +1647,7 @@ def run(items, selection, root: Path):
         ]
     modules, jobs, records, outputs = {}, {}, {}, {}
     references = {}
+    feedback_copy = cache(vulkan_strip_feedback.capture)
 
     @cache
     def fixture(location, variant):
@@ -1638,6 +1670,15 @@ def run(items, selection, root: Path):
                 root / "payload.task",
                 mesh_reader.TASK,
                 environment=validators.SPIRV_1_4_ENVIRONMENT,
+            )
+        if variant == "strip-reader" or variant in vulkan_geometry.STRIPS:
+            from tests.conformance import vulkan_strips
+
+            if variant == "strip-reader":
+                return _fixture(root / "strip-reader.frag", vulkan_strips.FRAGMENT)
+            return _fixture(
+                root / f"{variant}.vert",
+                vulkan_strips.vertex(triangle=vulkan_geometry.STRIPS[variant][1] == 3),
             )
         if variant == "geometry-reader":
             return _fixture(root / "point-reader.frag", point_reader.FRAGMENT)
@@ -1669,6 +1710,7 @@ def run(items, selection, root: Path):
 
     for key_prefix, row, sources, visible in _draw_pairs(items):
         name = row.feature.name
+        feedback = key_prefix.startswith("feedback-")
         capture = name in vulkan_vertices.PROBES
         topology = vulkan_geometry.TOPOLOGIES.get(name)
         evaluation = name in vulkan_tessellation.EVALUATIONS
@@ -1726,7 +1768,14 @@ def run(items, selection, root: Path):
                 fixture_location, name if topology or mesh else variant
             )
             if helper and topology:
-                reader, reason = fixture(0, "geometry-reader")
+                reader, reason = fixture(
+                    0,
+                    (
+                        "strip-reader"
+                        if name in vulkan_geometry.STRIPS
+                        else "geometry-reader"
+                    ),
+                )
             options = {}
             if helper and task:
                 reader_variant = (
@@ -1787,6 +1836,8 @@ def run(items, selection, root: Path):
                 if key not in modules:
                     modules[key] = _module(root / f"module-{len(modules)}", *key)
                 module, problem = modules[key]
+            if module and feedback:
+                module, reason = feedback_copy(module)
             if module and capture:
                 extra = name if name in vulkan_vertices.EXTRA else ""
                 options["capture"], reason = geometry(module.block_members, extra)
@@ -1868,7 +1919,7 @@ def run(items, selection, root: Path):
             elif topology:
                 vertex, fragment = helper, reader
                 options["geometry"] = module.binary
-                route = topology
+                route = "feedback" if feedback else topology
             elif mesh:
                 vertex, fragment, route = None, helper, mesh_reader.route(name)
                 options["mesh"] = module.binary
@@ -1910,7 +1961,7 @@ def run(items, selection, root: Path):
             )
             # Both halves must retain the source overload's component count.
             image = name
-            if visible and not evaluation:
+            if visible and not evaluation and name not in vulkan_geometry.STRIPS:
                 image = "mesh" if mesh else FRAGMENT_CONTROLS[name]
             jobs[job] = (
                 label,
@@ -1945,6 +1996,9 @@ def run(items, selection, root: Path):
             _join_control(i, records, outputs, "single-line patch")
         elif row.feature.name in vulkan_mesh.WITH_CONTROL:
             _join_control(i, records, outputs, "visible mesh")
+        elif row.feature.name in vulkan_geometry.STRIPS:
+            _join_control(i, records, outputs, "visible strip")
+            _join_control(i, records, outputs, "strip feedback", prefix="feedback-")
         elif row.feature.name in FRAGMENT_CONTROLS:
             description = FRAGMENT_CONTROLS[row.feature.name].replace("-", " ")
             _join_control(i, records, outputs, description)

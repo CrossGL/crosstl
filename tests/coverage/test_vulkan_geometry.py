@@ -1,4 +1,4 @@
-"""Only geometry shaders that emit one point per invocation can use the fixed readback."""
+"""Check the topology and position writes before each geometry draw."""
 
 import os
 from dataclasses import replace
@@ -26,7 +26,7 @@ from .construct_grammar import construct_feature
 
 @pytest.mark.parametrize("name", vulkan_geometry.TOPOLOGIES)
 @pytest.mark.parametrize("language", ["glsl", "hlsl", "rust", "slang", "spirv"])
-def test_only_single_point_geometry_templates_are_selected(language, name):
+def test_only_statically_bounded_geometry_templates_are_selected(language, name):
     feature = construct_feature(language, name)
     row = Result(feature, "input", "supported", sources=("native", "translated"))
     assert execution.executable(row)
@@ -41,8 +41,6 @@ def test_only_single_point_geometry_templates_are_selected(language, name):
         dict(category="compute"),
         dict(target="vulkan"),
         dict(language="wgsl"),
-        dict(name="geometry-output-line-strip"),
-        dict(name="geometry-output-triangle-strip"),
         dict(name="geometry-streams"),
     ):
         assert not vulkan_draws.accepts(

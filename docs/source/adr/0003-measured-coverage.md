@@ -713,6 +713,18 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+Each geometry strip uses two source pairs. The original vertices are homogeneous multiples
+of one point and must leave the clear frame unchanged. Translate a second program with
+distinct corners through the same path. Supply one input point in each quadrant of a
+4 × 4 viewport, require a fresh position per emitted vertex and verify the output mode
+and maximum vertex count. The second readback checks coverage, depth, winding, reciprocal
+W and untouched pixels. The original vertices can have different scales but still
+project to the same point. In a third draw, a copy of the validated binary adds only
+transform feedback declarations to record every original clip position in order.
+Both sides must pass all three checks, including the untouched tail of the capture
+buffer. Without Vulkan transform feedback the result stays unmeasured. The extra
+draws do not add features or increase the denominator.
+
 Derivative rows and pairs keep their ordinary compiler and IR probes. Uniform input would give
 zero gradients and drawing them would race on a single output buffer element. The Vulkan check
 uses a separate fragment shader for the same overload. Four adjacent 2×2 quads have different
