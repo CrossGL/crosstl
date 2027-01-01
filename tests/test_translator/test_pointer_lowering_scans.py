@@ -93,6 +93,40 @@ def test_declaring_word_views_parses_each_helper_once(monkeypatch):
     assert len(reads) == 1
 
 
+def test_word_helpers_parse_in_batches_with_their_original_owners(monkeypatch):
+    from crosstl.translator.semantics import memory_views
+
+    program = parse("shader Buffers { void run() { } }")
+    views = pointers.PointerLowering(program, "opengl", False).views
+    shape = views.shape(A.PrimitiveType("uint16"))
+    parse_helpers = memory_views._parse_helpers
+    batches = []
+
+    def counted(texts):
+        texts = list(texts)
+        batches.append(len(texts))
+        return parse_helpers(texts)
+
+    monkeypatch.setattr(memory_views, "_parse_helpers", counted)
+    assert views.functions() == []
+    assert not batches
+
+    expected = []
+    for index in range(41):
+        a, b = f"left{index}", f"right{index}"
+        left = views.helper("load", a, "u", shape)
+        right = views.helper("load", b, "u", shape)
+        choice = views.choosing_helper(
+            "load", f"choice{index}", [(a, 1, "u"), (b, 2, "u")], shape
+        )
+        expected.extend(((a, left), (b, right), (a, choice)))
+    actual = views.functions()
+    assert [(root, function.name) for root, function in actual] == expected
+    assert sum(batches) == len(expected)
+    assert 1 < len(batches) < len(expected)
+    assert max(batches) <= 32
+
+
 def _rewrite_views(first, change="*p += 1u;"):
     source = """shader Views {
         void change(uint* p) { BODY }
