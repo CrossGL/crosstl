@@ -297,17 +297,31 @@ class SlangStatementsMixin:
         if column_assignment is not None:
             self.slang_precise_lowered_store(node)
             return column_assignment
-        left = self.slang_assignment_target_alias(
-            node.left
-        ) or self.generate_expression(node.left)
-        right = self.generate_expression_with_expected(
-            node.right, self.expression_result_type(node.left)
+        return self.slang_direct_assignment(node, statement=False)
+
+    def slang_direct_assignment(self, node, *, statement):
+        writer = self.slang_boolean_buffer_writer(node)
+        target = node.left.object if writer else node.left
+        left = self.slang_assignment_target_alias(target) or self.generate_expression(
+            target
         )
+        expected = self.expression_result_type(node.left)
+        if statement:
+            prelude, _results, right = self.generate_expression_with_prelude(
+                node.right, expected
+            )
+        else:
+            right = self.generate_expression_with_expected(node.right, expected)
         right = self.slang_precise_stored_value(
             node.left, node.right, right, node.operator
         )
         # Slang's floating % and %= are the truncated remainder, as CrossGL's.
-        return f"{left} {node.operator} {right}"
+        code = (
+            f"{writer}({left}, {right})"
+            if writer
+            else f"{left} {node.operator} {right}"
+        )
+        return self.statement_with_prelude(prelude, code + ";") if statement else code
 
     def block_store_with_prelude(self, node):
         """The store to a member of a GLSL buffer block and the statements before it, or ``([], None)``."""
@@ -339,18 +353,7 @@ class SlangStatementsMixin:
         if column_assignment is not None:
             self.slang_precise_lowered_store(node)
             return self.statement_with_prelude([], f"{column_assignment};")
-        left = self.slang_assignment_target_alias(
-            node.left
-        ) or self.generate_expression(node.left)
-        prelude, _results, right = self.generate_expression_with_prelude(
-            node.right, self.expression_result_type(node.left)
-        )
-        right = self.slang_precise_stored_value(
-            node.left, node.right, right, node.operator
-        )
-        # Slang's floating % and %= are the truncated remainder, as CrossGL's.
-        statement = f"{left} {node.operator} {right};"
-        return self.statement_with_prelude(prelude, statement)
+        return self.slang_direct_assignment(node, statement=True)
 
     def tail_expression_returns(self, node):
         if not isinstance(node, ExpressionStatementNode):

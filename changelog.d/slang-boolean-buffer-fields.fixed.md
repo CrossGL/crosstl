@@ -1,0 +1,1 @@
+- Slang writes Boolean vector fields in structured buffers without generating invalid SPIR-V for multi-component assignments. Swaps preserve the other lanes and evaluate each buffer index once.
