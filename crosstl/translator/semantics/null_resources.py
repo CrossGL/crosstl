@@ -8,7 +8,8 @@ Textures have an answer from the host (:mod:`.buffer_identity`).
 from __future__ import annotations
 
 from .. import ast as A
-from .hub_types import call_name
+from .hub_types import call_name, iter_functions
+from .overloaded_functions import fitting_overloads
 from .rewrite import child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker
 
@@ -23,6 +24,18 @@ _SCENES = frozenset(
     }
 )
 
+_SCENE_TYPES = frozenset(
+    {
+        "accelerationStructureEXT",
+        "accelerationStructureNV",
+        "accelerationStructure",
+        "RaytracingAccelerationStructure",
+        "acceleration_structure",
+        "instance_acceleration_structure",
+        "primitive_acceleration_structure",
+    }
+)
+
 
 def lower_null_resource_tests(program, target) -> None:
     """Write the null tests of ``program`` for a ``target`` that has none."""
@@ -31,13 +44,38 @@ def lower_null_resource_tests(program, target) -> None:
 
 
 class _Tests(ScopedWalker):
+    def __init__(self, program):
+        super().__init__(program)
+        self.overloads = {}
+        if not _SCENES.isdisjoint(self.scope.functions):
+            for function in iter_functions(program):
+                if function.name in _SCENES:
+                    self.overloads.setdefault(function.name, []).append(function)
+
+    def _builtin(self, call):
+        name = call_name(call)
+        if name not in _SCENES:
+            return False
+        overloads = self.overloads.get(name)
+        if not overloads:
+            return True
+        # Metal imports both raytracing::is_null_...(scene) and is_null_...(value)
+        # without the namespace. Only fold a known scene that no user overload accepts.
+        argument = self.scope.node_type(call.arguments[0])
+        kind = (
+            argument if isinstance(argument, str) else getattr(argument, "name", None)
+        )
+        return kind in _SCENE_TYPES and not fitting_overloads(
+            overloads, call, self.scope
+        )
+
     def visit(self, node):
         for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             if (
                 isinstance(child, A.FunctionCallNode)
                 and len(child.arguments) == 1
-                and call_name(child) in _SCENES
+                and self._builtin(child)
             ):
                 answer = A.LiteralNode(False, A.PrimitiveType("bool"))
                 set_child(node, field, key, answer)
