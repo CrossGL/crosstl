@@ -915,6 +915,16 @@ render targets and discard against the same independent pixel expectations.
 An incorrect native image leaves the translation unmeasured. Replay this
 direction with `--runtimes opengles-llvmpipe-to-webgl2-swiftshader`.
 
+The same direction checks the vertex stage, vertex and instance indices,
+point size and invariant position. Both drivers must bind a four-component
+position at location zero and capture the expected transform feedback for
+three vertices in each of two instances, including the untouched tail.
+For invariant position, also verify the assignment to the high-precision
+position member in glslang's ES 3.20 tree and the corresponding decoration
+on the output member in ANGLE's compiled module. An unverifiable assignment
+or module leaves the comparison unmeasured. A missing decoration on an
+identified output is a translation failure.
+
 For centroid interpolation, both APIs resolve a four-sample floating-point image.
 Only the sample at (3/8, 1/8) is covered on each of the four diagonal edge
 pixels. Check Mesa's sample positions and draw a control to establish this

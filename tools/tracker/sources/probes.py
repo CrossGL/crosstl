@@ -333,7 +333,7 @@ class _Probe:
             and self.language == "webgl"
             and self.runtime == execution.webgl_from_gles.RUNTIME
             and self.name in execution.webgl_from_gles.NAMES
-            and execution.webgl_pairs.FRAGMENTS[self.name] == self.category
+            and execution.webgl_pairs.ORIGINALS[self.name] == self.category
         )
         if not (browser or native_es):
             return False
@@ -900,9 +900,19 @@ def _report(
     elif (
         first.source == "gles" and first.language == "webgl" and first.shared_reference
     ):
+        names = {p.name for p in probes if p.shared_reference}
+        stages = execution.webgl_from_gles
+        if names & stages.VERTICES:
+            outputs = "vertex feedback"
+            if names & stages.FRAGMENTS:
+                outputs += " and fragment pixels"
+            problem = (
+                f"GLSL ES {outputs} on llvmpipe differed from the expected values."
+            )
+        else:
+            problem = "A GLSL ES fragment on llvmpipe differed from its expected pixel."
         intro.append(
-            "A GLSL ES fragment on llvmpipe differed from its expected pixel. "
-            "Check the original shader and the host calculation. "
+            f"{problem} Check the original shader and the host calculation. "
             "The WebGL translation remains unmeasured."
         )
     elif not browser_checks and any(_reference_check(probe.reason) for probe in probes):

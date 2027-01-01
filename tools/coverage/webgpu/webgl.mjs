@@ -186,6 +186,30 @@ function draw({ requests, positions }) {
     return values;
   }
 
+  function vertexLayout(program, size) {
+    // ANGLE may include the integer IDs in ACTIVE_ATTRIBUTES. Neither is an input binding.
+    const count = gl.getProgramParameter(program, gl.ACTIVE_ATTRIBUTES);
+    let position = false;
+    for (let i = 0; i < count; ++i) {
+      const field = gl.getActiveAttrib(program, i);
+      if (!field || field.size !== 1) return false;
+      if (field.type === gl.INT && ['gl_VertexID', 'gl_InstanceID'].includes(field.name)) continue;
+      if (position || field.name !== 'position' || field.type !== gl.FLOAT_VEC4) return false;
+      position = true;
+    }
+    if (!position || gl.getAttribLocation(program, 'position') !== 0 ||
+        gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) !== 0 ||
+        gl.getProgramParameter(program, gl.ACTIVE_UNIFORM_BLOCKS) !== 0 ||
+        gl.getProgramParameter(program, gl.TRANSFORM_FEEDBACK_BUFFER_MODE) !== gl.INTERLEAVED_ATTRIBS) return false;
+    const expected = [['gl_Position', gl.FLOAT_VEC4]];
+    if (size) expected.push(['gl_PointSize', gl.FLOAT]);
+    return gl.getProgramParameter(program, gl.TRANSFORM_FEEDBACK_VARYINGS) === expected.length &&
+      expected.every(([name, type], index) => {
+        const field = gl.getTransformFeedbackVarying(program, index);
+        return field && field.name === name && field.type === type && field.size === 1;
+      });
+  }
+
   function feedback(size) {
     const input = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, input);
@@ -443,14 +467,16 @@ function draw({ requests, positions }) {
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
         const log = gl.getProgramInfoLog(program) || 'link failed';
         if (request.fromGles) {
-          // A mismatched varying is a target failure only if this same
-          // companion links with the expected location-zero interface.
+          // Confirm the same companion links with the expected interface.
+          const stage = vertex ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER;
           const original = gl.getAttachedShaders(program).find(
-            shader => gl.getShaderParameter(shader, gl.SHADER_TYPE) === gl.FRAGMENT_SHADER);
+            shader => gl.getShaderParameter(shader, gl.SHADER_TYPE) === stage);
           gl.detachShader(program, original);
-          const control = gl.createShader(gl.FRAGMENT_SHADER);
+          const control = gl.createShader(stage);
           const flat = name === 'flat-interpolation' ? 'flat ' : '';
-          gl.shaderSource(control, '#version 300 es\nprecision highp float; ' + flat +
+          gl.shaderSource(control, vertex ?
+            '#version 300 es\nin vec4 position; void main(){ gl_Position=position; gl_PointSize=2.0; }' :
+            '#version 300 es\nprecision highp float; ' + flat +
             'in vec2 cgl_location_0; out vec4 color; void main(){ color=vec4(cgl_location_0,0.0,1.0); }');
           gl.compileShader(control);
           gl.attachShader(program, control);
@@ -461,6 +487,9 @@ function draw({ requests, positions }) {
           }
         }
         return { rejected: log };
+      }
+      if (vertex && request.fromGles && !vertexLayout(program, size)) {
+        return { rebound: 'expected position at location 0 and the original vertex feedback layout' };
       }
       gl.useProgram(program);
       if (texture && !bindTextures(program, texture, textures)) {
