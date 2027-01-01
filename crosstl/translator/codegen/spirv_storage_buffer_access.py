@@ -1303,7 +1303,9 @@ class SpirvStorageBufferAccessMixin:
         self, function_node, call_args, call_node=None
     ):
         func_name = getattr(function_node, "name", "unknown")
-        nested_match_return = self.nested_match_inline_return_node(function_node)
+        nested_match_return = self.inline_body_check(
+            self.nested_match_inline_return_node, function_node
+        )
         if nested_match_return is not None:
             source_location = getattr(
                 nested_match_return, "source_location", None
