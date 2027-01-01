@@ -478,7 +478,14 @@ class RustOperatorMixin:
             == "f32"
             and self.normalize_scalar_type(right_type) == "f32"
         ):
-            left = self.generate_expression(left_expr)
+            count = getattr(left_expr, "rust_control_prefix", None)
+            if count:
+                array = self.generate_expression(left_expr.array_expr)
+                points = ", ".join(f"{array}[{i}]" for i in range(count))
+                index = self.generate_array_index_expression(left_expr.index_expr)
+                left = f"[{points}][{index}]"
+            else:
+                left = self.generate_expression(left_expr)
             right = self.generate_expression_with_type(right_expr, "f32")
             return f"({left} * {right})"
 
