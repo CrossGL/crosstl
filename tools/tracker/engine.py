@@ -140,11 +140,15 @@ def _retain(finding: Finding, missing: frozenset[str]) -> Finding | None:
         return finding
     marker = items_marker(current)
     combined = items_marker(current | pending)
+    names = dict(finding.pending_names)
     lines = [
         combined,
         "These earlier failures still need a result from another run.",
         "",
-        *text.bullets((text.code(text.short(item)) for item in sorted(pending)), 10),
+        *text.bullets(
+            (text.code(text.short(names.get(item, item))) for item in sorted(pending)),
+            10,
+        ),
         "",
     ]
     note = "\n".join(lines)

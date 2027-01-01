@@ -1222,6 +1222,84 @@ def test_a_different_failed_step_cannot_erase_a_missing_check(workflow):
     assert engine.plan([skipped], issues) == ([], 0)
 
 
+def test_scheduled_report_names_a_retained_step_without_counting_a_pass():
+    workflow = ROOT / ".github/workflows/demo-project-testing.yml"
+    name = "MLX Metal project porting (windows-latest)"
+    gemm = "Prove current MLX GEMM native execution"
+    fft = "Prove current MLX FFT Direct3D native-loader execution"
+    copy = "Prove pinned MLX complex copy DirectX lowering"
+    original = repeat(workflow, [job(name, step=gemm)])
+    (create,), _ = engine.plan([original], [])
+    issues = engine.applied([], [(create, 1, 1)])
+
+    newer = job(name, step=fft)
+    newer["steps"].append({"name": gemm, "conclusion": "skipped"})
+    older = job(name, step=copy)
+    older["steps"].append({"name": gemm, "conclusion": "success"})
+    scan = repeat(workflow, [newer], [older])
+    (edit,), _ = engine.plan([scan], issues)
+    assert edit.kind == "edit" and edit.key == create.key
+    assert f"- `{gemm}`" in edit.body
+    assert f"- `{text.digest(name, gemm)}`" not in edit.body
+    assert items_of(edit.body) == {
+        text.digest(name, step) for step in (gemm, fft, copy)
+    }
+    updated = engine.applied(issues, [(edit, 1, 1)])
+    assert engine.plan([scan], updated) == ([], 0)
+
+    passed = job(name, "success", fft)
+    passed["steps"].append({"name": copy, "conclusion": "success"})
+    passed["steps"].append({"name": gemm, "conclusion": "skipped"})
+    assert engine.plan([repeat(workflow, [passed])], updated) == ([], 0)
+    passed["steps"][-1]["conclusion"] = "success"
+    (close,), _ = engine.plan([repeat(workflow, [passed])], updated)
+    assert close.kind == "close" and close.key == create.key
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "different job",
+        "duplicate job",
+        "duplicate step",
+        "renamed",
+        "reformatted",
+        "abbreviated",
+        "quoted",
+    ],
+)
+def test_pending_names_need_one_matching_step_in_each_attempt(workflow, case):
+    name = "Parity"
+    step = {
+        "reformatted": "Validate  binary32",
+        "abbreviated": "Validate " * 30,
+        "quoted": "Validate `binary32`",
+    }.get(case, "Validate binary32")
+    (create,), _ = engine.plan([repeat(workflow, [job(name, step=step)])], [])
+    issues = engine.applied([], [(create, 1, 1)])
+    current = job(name, step="Build")
+    check = {"name": step, "conclusion": "skipped"}
+    current["steps"].append(check)
+    other = job(name, step="Build")
+    previous = [other]
+    if case == "different job":
+        previous.append(job("Unrelated", "success", step))
+    elif case == "duplicate job":
+        other["steps"].append(check)
+        previous.append(job(name, "success", step))
+    elif case == "duplicate step":
+        other["steps"].extend([check, check])
+    elif case == "renamed":
+        other["steps"].append({**check, "name": step + " v2"})
+    elif case in ("reformatted", "abbreviated", "quoted"):
+        other["steps"].append(check)
+    (edit,), _ = engine.plan([repeat(workflow, [current], previous)], issues)
+    assert f"- `{text.digest(name, step)}`" in edit.body
+    assert step not in edit.body
+    assert items_of(edit.body) == {text.digest(name, step), text.digest(name, "Build")}
+
+
 def test_a_group_cannot_recover_with_a_missing_step_inventory(matrix):
     name = "Native checks (linux, gemm-0)"
     (finding,) = repeat(matrix, [job(name, step="Run")]).findings

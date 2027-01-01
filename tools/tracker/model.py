@@ -71,6 +71,10 @@ class Finding:
     direct_evidence: bool = field(default=False, kw_only=True)
     # A corroborated failure can sort first among equal findings of its own workflow.
     order_prefix: str = field(default="", kw_only=True)
+    # Optional display names for earlier items. The planner still matches their original markers.
+    pending_names: tuple[tuple[str, str], ...] = field(
+        default=(), kw_only=True, compare=False
+    )
     # Exact reports of individual jobs that failed again in this group, including the same step.
     previous: tuple[Finding, ...] = ()
     # An older key shared by unrelated failures can still identify this exact cell.
