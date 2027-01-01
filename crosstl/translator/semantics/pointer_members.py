@@ -973,9 +973,18 @@ def _in_shared_memory(program, structs):
 def refused_pointer_members(program, target) -> bool:
     """Whether the generator of ``target`` always refuses ``program`` for the pointers that its structures hold.
 
-    HLSL output writes such pointers itself in a program of one kernel only (:mod:`..codegen.resource_aggregates`).
+    HLSL and SPIR-V output lower private resource aggregates only for a single kernel
+    (:mod:`..codegen.resource_aggregates`). A SPIR-V library emits each concrete structure
+    and refuses any pointer left in a non-static member.
     """
-    if target != "directx" or len(program_stages(program)) < 2:
+    if target not in ("directx", "vulkan"):
+        return False
+    stages = program_stages(program)
+    if len(stages) < 2:
+        return False
+    if target == "vulkan" and any(
+        getattr(stage, "stage", None) != A.ShaderStage.COMPUTE for stage in stages
+    ):
         return False
     holders = {
         struct.name
@@ -986,6 +995,13 @@ def refused_pointer_members(program, target) -> bool:
         for member in struct.members or []
         if hasattr(member, "member_type")
         and isinstance(_held_pointer(member), A.PointerType)
+        and (
+            target != "vulkan"
+            or (
+                isinstance(member.member_type, A.PointerType)
+                and "static" not in _names(getattr(member, "attributes", None))
+            )
+        )
     }
     if not holders or _in_shared_memory(program, holders):
         return False
