@@ -153,3 +153,24 @@ def test_an_additional_view_before_a_store_can_delay_a_buffer_promotion():
         "cgl_store_uint16_first_words",
         "cgl_store_uint16_words",
     ]
+
+
+def test_pointer_retries_keep_requests_without_retaining_failed_frames(monkeypatch):
+    tracebacks = []
+    original = pointers._Attempts.meet
+
+    def meet(attempts, lowering, needs):
+        tracebacks.extend(need.__traceback__ is not None for need in needs)
+        return original(attempts, lowering, needs)
+
+    monkeypatch.setattr(pointers._Attempts, "meet", meet)
+    # One kernel promotes its buffer during the full write. Two kernels
+    # that both use their views can request promotion during the probe.
+    for first, names in (
+        ("", ["words"]),
+        ("halves[1] = uint16_t(x);", ["words", "second_words"]),
+    ):
+        tracebacks.clear()
+        result = _rewrite_views(first)
+        assert [buffer.name for buffer in result.global_variables] == names
+        assert tracebacks and not any(tracebacks)

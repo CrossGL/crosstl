@@ -190,6 +190,8 @@ class _NeedsLocal(Exception):
 
 
 # What an attempt can find that the next one has to do differently.
+# Keep the request, but detach its traceback when collecting it. Otherwise
+# the failed writer and its partially rewritten functions stay alive with it.
 _NEEDS = (_NeedsView, _OneOfSeveral, _NeedsLocal, _WordsNeeded, _NeedsGlobal)
 
 
@@ -371,7 +373,7 @@ class PointerLowering:
             try:
                 self.settle(instance)
             except _NEEDS as needed:
-                needs.append(needed)
+                needs.append(needed.with_traceback(None))
             except (_Unlowerable, _PointerFormError, _ViewError) as refusal:
                 refused = refused or refusal
         if needs:
@@ -434,7 +436,7 @@ class PointerLowering:
             try:
                 InstanceWriter(probe, instance, probe.views.names).function()
             except _NeedsGlobal as needed:
-                needs.append(needed)
+                needs.append(needed.with_traceback(None))
             except (_Unlowerable, _PointerFormError, _ViewError, *_NEEDS):
                 return
             else:
@@ -1623,7 +1625,7 @@ def _write(lowering):
                 writer = InstanceWriter(lowering, instance, taken)
                 written[function].append(writer.function())
             except _NEEDS as needed:
-                needs.append(needed)
+                needs.append(needed.with_traceback(None))
     if needs:
         raise _Needs(needs)
 
@@ -2346,7 +2348,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
             except _Needs as needed:
                 needs = needed.needs
             except _NEEDS as needed:
-                needs = [needed]
+                needs = [needed.with_traceback(None)]
             if not attempts.meet(lowering, needs):
                 return None
         except (_Unlowerable, _UnnamedBuffers):
