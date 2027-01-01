@@ -340,13 +340,26 @@ def _rust(
         f"    positions[{i}] = Vec4::new({position});\n"
         for i, position in enumerate(_POSITIONS[:count])
     ).replace("Vec4::new(1.0, ", f"Vec4::new({second}, ")
+    prelude = "#![no_std]\n"
+    store = f"    indices[0] = {_index(topology, 'rust')};\n"
+    if topology == "lines":
+        # rust-gpu can split a UVec2 assignment into two scalar stores.
+        # Store both endpoints together so the native probe emits a line.
+        prelude += "#![feature(asm_experimental_arch)]\nuse core::arch::asm;\n"
+        store = (
+            f"    let endpoints: UVec2 = {_index(topology, 'rust')};\n"
+            "    unsafe {\n"
+            '        asm!("%line = OpLoad _ {source}", "OpStore {output} %line",\n'
+            "             source = in(reg) &endpoints, output = in(reg) &mut indices[0]);\n"
+            "    }\n"
+        )
     return Template(
-        program="#![no_std]\nuse spirv_std::glam::*;\nuse spirv_std::spirv;\n\n"
+        program=f"{prelude}use spirv_std::glam::*;\nuse spirv_std::spirv;\n\n"
         f"{types}#[spirv(mesh_ext(threads(1), output_vertices = {count}, output_primitives_ext = 1, {mode}))]\n"
         f"pub fn main(#[spirv(position)] positions: &mut [Vec4; {count}], "
         f"#[spirv({indices})] indices: &mut [{element}; 1]{params}) {{\n"
         f"    unsafe {{\n        spirv_std::arch::set_mesh_outputs_ext({count}, 1);\n    }}\n"
-        f"{vertices}    indices[0] = {_index(topology, 'rust')};\n{body}}}\n",
+        f"{vertices}{store}{body}}}\n",
         entry="main",
     )
 
