@@ -9,7 +9,7 @@ import pytest
 from tests.coverage.issue_cases import backend_row, coverage_report, feature_entry
 from tools.coverage import report
 from tools.coverage.model import Feature, Result
-from tools.tracker import engine, text
+from tools.tracker import coverage_revisions, engine, text
 from tools.tracker.model import Issue, items_of
 from tools.tracker.sources import probes
 
@@ -1988,6 +1988,162 @@ def test_a_verified_rust_mesh_reference_retains_each_pair_until_it_runs(name, ta
         assert not _plan(scan(*partial, incomplete), issue)
     (closed,) = _plan(scan(*partial, passed), issue)
     assert closed.kind == "close"
+
+
+def _carried_mesh(*cells, direct=(), stamp="b" * 40, matrix="a" * 40):
+    class Checkout:
+        repository = "o/r"
+
+        def changed_paths(self, *args):
+            return ["tools/coverage/templates/meshes.py"]
+
+    data = coverage_report(*direct) | {
+        "commit": stamp,
+        "pairs": cells,
+        "matrix": {"commit": matrix},
+    }
+    scan = probes.matrix(data, "o/r")
+    (historical,) = coverage_revisions.for_checkout([scan], Checkout(), "b" * 40)
+    assert historical.create_only == (matrix != "b" * 40)
+    return historical
+
+
+@pytest.mark.parametrize("name", ["mesh-output-lines", "mesh-output-points"])
+def test_carried_matrix_does_not_refile_an_open_direct_mesh_failure(name):
+    failed = _mesh_failure(name)
+    direct = _rows(_row(failed), _row(failed, direction="input"))
+    (report,) = direct.findings
+    issue = _issue(report)
+    targets = ["glsl", "slang", "spirv"]
+    if name == "mesh-output-lines":
+        targets.append("hlsl")
+    cells = [_runtime_cell(t, failed, source="rust") for t in targets]
+    carried = _carried_mesh(*cells)
+    (pair,) = carried.findings
+    assert pair.key == "pair-check/rust/runtime/vulkan-lavapipe"
+    assert items_of(pair.body) == {
+        f"runtime/vulkan-lavapipe/rust/{target}/graphics/{name}" for target in targets
+    }
+    assert not _plan(carried, issue)
+    assert not _plan(carried, replace(issue, body=issue.body.replace("\n", "\r\n")))
+    assert engine.plan([carried], [issue], new=0) == ([], 0)
+
+    # A fresh matrix still owns all its comparisons. A successful row
+    # cannot prove the pair ran, even if both referenced the same shader.
+    (fresh,) = _plan(_matrix(*cells), issue)
+    assert fresh.kind == "create" and pair.body.endswith(fresh.body)
+    passed = failed | {"runtime": "vulkan-lavapipe", "unrun": []}
+    good = _rows(_row(passed), _row(passed, direction="input"))
+    (close,), pending = engine.plan([good, carried], [issue])
+    assert not pending and close.kind == "close" and close.key == issue.key
+    assert not _plan(carried, _issue(pair))
+
+
+@pytest.mark.parametrize("name", ["mesh-output-lines", "mesh-output-points"])
+def test_completed_mesh_needs_both_current_draws_to_skip_a_carried_duplicate(name):
+    failed = _mesh_failure(name)
+    (report,) = _rows(_row(failed), _row(failed, direction="input")).findings
+    closed = replace(_issue(report), state="closed", reason="completed")
+    passed = failed | {"runtime": "vulkan-lavapipe", "unrun": []}
+    output = dict(_row(passed), validator="rust-gpu")
+    source = dict(_row(passed, direction="input"), validator="rust-gpu")
+    cells = [_runtime_cell(t, failed, source="rust") for t in ("glsl", "spirv")]
+
+    def carried(*rows, stamp="b" * 40):
+        return _carried_mesh(*cells, direct=rows, stamp=stamp)
+
+    recovered = carried(output, source)
+    assert not _plan(recovered, closed)
+    assert not _plan(recovered, replace(closed, body=closed.body.replace("\n", "\r\n")))
+    assert engine.plan([recovered], [closed], new=0) == ([], 0)
+    (expected,) = _plan(carried(), closed)
+    for incomplete in (
+        carried(source),
+        carried(output),
+        carried(output, output),
+        carried(output, source, source),
+        carried(output, source, stamp="a" * 40),
+        carried(output, source, stamp="c" * 40),
+        carried(output, source, stamp=""),
+        carried(output, source | {"offered": False}),
+        carried(output, source | {"validator": "other"}),
+        carried(output, source | {"executions": {}}),
+    ):
+        assert _plan(incomplete, closed) == [expected]
+    for change in (
+        {"category": "function"},
+        {"outcome": "wrong"},
+        {"rejected": True},
+        {"validation_timeout": True},
+        {"rust_profile": "vulkan1.2"},
+        {"runtime": "d3d12-warp"},
+        {"unrun": failed["unrun"]},
+        {"runtime_failures": {"vulkan-lavapipe": "timeout"}},
+    ):
+        other = dict(_row(passed | change), validator="rust-gpu")
+        assert _plan(carried(other, source), closed) == [expected]
+    for issue in (
+        replace(closed, reason="not_planned"),
+        replace(closed, reason="duplicate"),
+        replace(closed, labels=(*closed.labels, "limitation")),
+        replace(closed, body=closed.body.replace("a" * 64, "b" * 64)),
+    ):
+        assert _plan(recovered, issue) == [expected]
+
+    # The exact same shader and receipt on a fresh matrix is new evidence.
+    fresh = _carried_mesh(*cells, direct=(output, source), matrix="b" * 40)
+    (created,) = _plan(fresh, closed)
+    assert not fresh.create_only and created.kind == "create"
+    assert created.key == "pair-check/rust/runtime/vulkan-lavapipe"
+    assert items_of(created.body) == items_of(expected.body)
+    assert not _plan(fresh, _issue(fresh.findings[0]))
+
+    # A different draw in a historical matrix has not been reported by this issue either.
+    changed = failed | {"unrun": [failed["unrun"][0].replace("a" * 64, "f" * 64)]}
+    other = _carried_mesh(
+        _runtime_cell("glsl", changed, source="rust"), direct=(output, source)
+    )
+    (distinct,) = _plan(other, closed)
+    assert distinct.kind == "create" and "f" * 64 in distinct.body
+
+
+def test_carried_mesh_only_matches_an_intact_report_of_the_same_draw():
+    failed = _mesh_failure()
+    (report,) = _rows(_row(failed), _row(failed, direction="input")).findings
+    issue = _issue(report)
+    cell = _runtime_cell("glsl", failed, source="rust")
+    carried = _carried_mesh(cell)
+    (expected,), _ = engine.plan([carried], [])
+    assert expected.kind == "create" and expected.body.startswith("Measured at ")
+    for other in (
+        replace(issue, state="closed", reason="completed"),
+        replace(issue, labels=()),
+        replace(issue, title="different title"),
+        replace(issue, body=issue.body.replace("a" * 64, "b" * 64)),
+        replace(issue, body=issue.body.replace("c1300000", "c1300001")),
+        replace(issue, body=issue.body.replace("3fc00000", "3fc00001")),
+        replace(issue, body=issue.body.replace("(1, 1)", "(2, 1)")),
+        replace(issue, body=issue.body.replace("vulkan-lavapipe", "d3d12-warp")),
+        replace(issue, body=issue.body.replace("/input/", "/output/")),
+        _issue(_rows(_row(failed)).findings[0]),
+    ):
+        assert _plan(carried, other) == [expected]
+
+    target = failed | {"unrun": [TRANSLATED]}
+    (separate,) = _plan(
+        _carried_mesh(cell, _runtime_cell("hlsl", target, source="rust")), issue
+    )
+    assert separate.key == "pair-check/hlsl/runtime/vulkan-lavapipe"
+    assert "the translation did not run" in separate.body
+    # Another failure using the same issue key keeps the whole group visible.
+    (mixed,) = _plan(
+        _carried_mesh(cell, _runtime_cell("rust", target, source="glsl")), issue
+    )
+    assert mixed.key == expected.key
+    assert items_of(mixed.body) == {
+        "runtime/vulkan-lavapipe/rust/glsl/graphics/mesh-output-lines",
+        "runtime/vulkan-lavapipe/glsl/rust/graphics/mesh-output-lines",
+    }
 
 
 def test_matrix_only_groups_the_same_verified_rust_draw():

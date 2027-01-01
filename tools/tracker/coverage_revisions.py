@@ -103,7 +103,14 @@ def for_checkout(scans: list[Scan], github: GitHub, revision: str) -> list[Scan]
                     continue
                 finding = finding.independent
             historical.append(replace(finding, body=note + finding.body))
-        current.append(replace(source, create_only=True, findings=historical))
+        current.append(
+            replace(
+                source,
+                create_only=True,
+                findings=historical,
+                historical_checkout=revision,
+            )
+        )
     return current
 
 
