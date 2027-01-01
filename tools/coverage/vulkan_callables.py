@@ -2,7 +2,7 @@
 
 import struct
 
-from . import lowering, validators
+from . import lowering, rustgpu, validators
 
 NAME = "ray-callable-data"
 LANGUAGES = ("glsl", "hlsl", "slang", "spirv")
@@ -49,7 +49,7 @@ def _access(args, definitions, array):
             raise InterfaceChanged("Ray caller address outside the bound fixture")
 
 
-def entry(text):
+def entry(text, *, rust=False):
     """Require exactly one callable data structure and one guarded result binding."""
     from tests.conformance.interface import InterfaceChanged
     from tests.conformance.vulkan_resources import _definitions
@@ -62,11 +62,15 @@ def entry(text):
     _, _, function, name, *slots = entries[0]
     capabilities = {s[1] for s in lines if s[0] == "OpCapability"}
     extensions = {s[1].strip('"') for s in lines if s[0] == "OpExtension"}
+    required_caps = (
+        {"RayTracingKHR", "VulkanMemoryModel"} if rust else {"RayTracingKHR"}
+    )
+    model = "Vulkan" if rust else "GLSL450"
     if (
-        capabilities - {"Shader"} != {"RayTracingKHR"}
+        capabilities - {"Shader"} != required_caps
         or extensions - {"SPV_KHR_storage_buffer_storage_class"}
         != {"SPV_KHR_ray_tracing"}
-        or ["OpMemoryModel", "Logical", "GLSL450"] not in lines
+        or ["OpMemoryModel", "Logical", model] not in lines
     ):
         raise InterfaceChanged("Unsupported ray tracing capabilities or memory model")
 
@@ -113,8 +117,51 @@ def entry(text):
         for item in extras
     ):
         raise InterfaceChanged("Unexpected ray shader binding, offset or stride")
+    if rust:
+        lines = _rust_body(lines, definitions, result)
     _check_body(lines, definitions, function, array, payload, structure, color)
     return name.strip('"')
+
+
+def _rust_body(lines, definitions, result):
+    """Prove the in-bounds arm of rust-gpu's slice check in the eight-word buffer.
+
+    This only selects instructions for the straight-line safety check. The
+    submitted module, including the conditional and early return, is intact.
+    """
+    from tests.conformance.interface import InterfaceChanged
+
+    length = [
+        key
+        for key, (op, args) in definitions.items()
+        if op == "OpArrayLength" and args[1:] == [result, "0"]
+    ]
+    tests = [i for i, line in enumerate(lines) if line[2:3] == ["OpULessThan"]]
+    if len(length) != 1 or len(tests) != 1:
+        raise InterfaceChanged("Expected one checked Rust output slice")
+    start = tests[0]
+    cond, _, _, _, offset, limit = lines[start]
+    jump = lines[start + 1 : start + 8]
+    if (
+        limit != length[0]
+        or not 0 <= _index(offset, definitions) < 8
+        or len(jump) != 7
+        or jump != [
+            ["OpSelectionMerge", jump[6][0], "None"],
+            ["OpBranchConditional", cond, jump[2][0], jump[4][0]],
+            [jump[2][0], "=", "OpLabel"],
+            ["OpBranch", jump[6][0]],
+            [jump[4][0], "=", "OpLabel"],
+            ["OpReturn"],
+            [jump[6][0], "=", "OpLabel"],
+        ]
+    ):
+        raise InterfaceChanged("Unproven Rust output slice guard")
+    return [
+        line
+        for i, line in enumerate(lines)
+        if line[0] != length[0] and not start <= i < start + 8
+    ]
 
 
 def _check_body(lines, definitions, function, array, payload, structure, color):
@@ -199,12 +246,13 @@ def _failure(reason):
     return dict(outcome="unavailable", message=reason)
 
 
-def _compile(folder, language, source, lower):
+def _compile(folder, language, source, lower, profile=""):
     from tests.conformance import validators as checks
-    from tests.conformance.interface import InterfaceChanged
 
     if language == "glsl" and source != lowering.vulkan_glsl(source):
         return None, _failure("The ray generation shader needs a Vulkan source rewrite")
+    if language == "rust":
+        return _rust_module(folder, source, profile)
     text, reason = lower(language, source, "", "ray-generation")
     if not text:
         return None, _failure(reason)
@@ -225,6 +273,33 @@ def _compile(folder, language, source, lower):
             outcome="invalid" if status == "rejected" else status,
             validation=[item.to_json() for item in results],
         )
+    return _inspect(binary, rust=False)
+
+
+def _rust_module(folder, source, profile):
+    if profile != rustgpu.CALLABLE_CORE or source != validators.host_sized_rust(source):
+        return None, _failure("Expected an unchanged Vulkan 1.2 Rust ray caller")
+    if not lowering.can_lower("rust"):
+        return None, _failure("The Rust compiler or spirv-dis is unavailable")
+    folder.mkdir()
+    (folder / "probe.rs").write_text(source)
+    # compile_rust validates the compiler output directly for Vulkan 1.2.
+    # Retain that binary, including the slice check and Vulkan memory model.
+    binary = folder / "probe.spv"
+    result = validators.compile_rust(
+        "ray-generation", profile, ["probe.rs", "--out-dir", "."], str(folder)
+    )
+    if not result.accepted or not binary.is_file():
+        return None, _failure(
+            f"Cannot compile or validate the Rust ray caller\n{result.log[:400]}"
+        )
+    return _inspect(binary, rust=True)
+
+
+def _inspect(binary, *, rust):
+    from tests.conformance.interface import InterfaceChanged
+
+    folder = binary.parent
     module = folder / "checked.spvasm"
     command = validators.command("spirv-dis")
     if not command:
@@ -233,7 +308,7 @@ def _compile(folder, language, source, lower):
     if not report.accepted or not module.is_file():
         return None, _failure(f"Cannot inspect the ray caller\n{report.log[:400]}")
     try:
-        symbol = entry(module.read_text())
+        symbol = entry(module.read_text(), rust=rust)
     except InterfaceChanged as error:
         return None, _failure(str(error))
     except (IndexError, KeyError, ValueError):
@@ -356,9 +431,12 @@ def run(items, runtime, device, root, lower, fixture):
             if not row.sources or len(row.sources) != 2 or not all(row.sources):
                 records[label] = _failure("Missing one of the ray generation sources")
                 continue
-            key = (language, row.sources[part])
+            profile = row.partner_target if part and row.into else row.feature.target
+            key = (language, row.sources[part], profile)
             if key not in modules:
-                modules[key] = _compile(root / label, *key, lower)
+                modules[key] = _compile(
+                    root / label, language, row.sources[part], lower, profile
+                )
             module, failure = modules[key]
             if not module:
                 records[label] = failure
@@ -367,7 +445,12 @@ def run(items, runtime, device, root, lower, fixture):
                 (
                     seed,
                     vulkan_callable.stage(
-                        root / f"{label}-{seed:08x}", runtime, *module, callee, seed
+                        root / f"{label}-{seed:08x}",
+                        runtime,
+                        *module,
+                        callee,
+                        seed,
+                        vulkan_memory_model=language == "rust",
                     ),
                 )
                 for seed in map(_word, _SEEDS)

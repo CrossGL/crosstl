@@ -172,7 +172,7 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         name in ("conservative-depth", "stencil-export") or name in _ROUTES
     ):
         return False
-    if name == vulkan_callables.NAME:
+    if name == vulkan_callables.NAME and language != "rust":
         return language in vulkan_callables.LANGUAGES and not target
     if language == "rust":
         return name in rustgpu.DRAW_PROFILES and target == rustgpu.DRAW_PROFILES[name]
