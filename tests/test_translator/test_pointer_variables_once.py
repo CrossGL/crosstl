@@ -6,7 +6,7 @@ import pytest
 
 import crosstl
 from crosstl import _crosstl as translator
-from tests.kernel_value_helpers import kernel_values
+from tests.kernel_value_helpers import kernel_values, run_code
 
 ROWS = """
 #include <metal_stdlib>
@@ -154,3 +154,58 @@ def test_a_kernel_without_the_address_keeps_its_buffers(tmp_path, imports):
     codes = [artifact.code for artifact in artifacts]
     assert len(codes) == 2 and alone[0].code in codes
     assert imports.count(True) == 1
+
+
+# A loader like the private records in Candle's scaled dot product attention
+# kernels. Its two members point into different address spaces.
+LOADER = """
+#include <metal_stdlib>
+using namespace metal;
+
+struct Loader { threadgroup uint* destination; device const uint* source; };
+
+kernel void load_tile(device const uint* src [[buffer(0)]], device uint* out [[buffer(1)]]) {
+  threadgroup uint tile[2];
+  Loader loader;
+  loader.destination = tile;
+  loader.source = src;
+  loader.destination[0] = loader.source[1];
+  out[0] = tile[0] + 33u;
+}
+"""
+OTHER = """
+kernel void other(device const uint* src [[buffer(0)]], device uint* out [[buffer(1)]]) {
+  out[0] = src[0] + 14u;
+}
+"""
+
+
+def test_a_spirv_library_splits_private_pointer_members_on_the_first_import(
+    tmp_path, imports, monkeypatch
+):
+    path = tmp_path / "loaders.metal"
+    path.write_text(LOADER + OTHER, encoding="utf-8")
+    code = crosstl.translate(str(path), "vulkan", format_output=False)
+    assert imports == [False]
+    assert code.count("OpEntryPoint GLCompute") == 2
+
+    # Forcing the generator to try its own form first must give the same
+    # program after its pointer refusal and a second import.
+    monkeypatch.setattr(translator, "refused_pointer_members", lambda *_: False)
+    imports.clear()
+    assert crosstl.translate(str(path), "vulkan", format_output=False) == code
+    assert imports == [False, True]
+    buffers = [("I", [91, 17]), ("I", [0, 23])]
+    assert run_code(tmp_path, None, code, buffers, 1) == [[91, 17], [50, 23]]
+
+
+def test_selecting_one_spirv_loader_keeps_its_single_kernel_form(tmp_path, imports):
+    path = tmp_path / "loaders.metal"
+    path.write_text(LOADER + OTHER, encoding="utf-8")
+    selected = crosstl.translate(
+        str(path), "vulkan", format_output=False, entry_point="load_tile"
+    )
+    path.write_text(LOADER, encoding="utf-8")
+    assert crosstl.translate(str(path), "vulkan", format_output=False) == selected
+    assert selected.count("OpEntryPoint GLCompute") == 1
+    assert imports == [False, False]

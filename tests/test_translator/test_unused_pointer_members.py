@@ -83,3 +83,35 @@ def test_a_global_header_keeps_its_pointer():
     program = _program("Header args; void read() { }")
     pointer_members.split_pointer_members(program, "wgsl", "cuda")
     assert _members(program) == {"Header": ["data", "count"]}
+
+
+def test_only_a_private_nonstatic_pointer_in_a_spirv_kernel_library_requires_splitting():
+    program = _program("void load() { Header item; } void other() {}")
+    header = program.structs[0]
+    member = header.members[0]
+    member.member_type = A.PointerType(A.PrimitiveType("uint"), address_space="device")
+    load, other = program.functions
+    program.functions = []
+    compute = A.ShaderStage.COMPUTE
+    program.stages = A.StageMap()
+    program.stages.append(compute, A.StageNode(compute, load))
+    refused = pointer_members.refused_pointer_members
+
+    assert not refused(program, "vulkan")
+    program.stages.append(compute, A.StageNode(compute, other))
+    assert refused(program, "vulkan")
+    assert not refused(program, "opengl")
+
+    program.stages.stage_at(compute, 0).stage = A.ShaderStage.FRAGMENT
+    assert not refused(program, "vulkan")
+    program.stages.stage_at(compute, 0).stage = compute
+    member.attributes = [A.AttributeNode("static")]
+    assert not refused(program, "vulkan")
+    member.attributes = []
+    load.parameters.append(A.ParameterNode("args", A.NamedType("Header")))
+    assert not refused(program, "vulkan")
+    load.parameters.clear()
+    program.global_variables.append(
+        A.VariableNode("shared_header", A.NamedType("Header"))
+    )
+    assert not refused(program, "vulkan")
