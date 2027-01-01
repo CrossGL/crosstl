@@ -577,7 +577,7 @@ def test_mixed_strips_detect_wrong_topology_coverage_and_winding():
 
 
 @pytest.mark.parametrize("pair", [(), ("a",), ("", "b"), ("a", " "), ("a", "b", "c")])
-def test_missing_strip_control_cannot_reuse_a_previous_measurement(pair):
+def test_missing_strip_control_cannot_reuse_a_previous_measurement(pair, monkeypatch):
     row = replace(
         _pair(_STRIPS[0], "gles", "glsl"),
         companion_sources=pair,
@@ -586,4 +586,12 @@ def test_missing_strip_control_cannot_reuse_a_previous_measurement(pair):
     (held,), used = execution.run([row], f"{_ES},{_VK}", workers=1)
     assert not held.runtime and not used
     assert "Missing visible strip control" in held.unrun
+
+    # Without the Vulkan compiler the same unrun row is reported separately.
+    monkeypatch.setattr(lowering, "can_lower", lambda language: language == "glsl")
+    assert execution.unlowered([held]) == []
     assert execution.idle([held]) == [execution._label(row)]
+
+    monkeypatch.setattr(lowering, "can_lower", lambda language: False)
+    assert execution.unlowered([held]) == [execution._label(row)]
+    assert execution.idle([held]) == []
