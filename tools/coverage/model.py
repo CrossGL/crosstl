@@ -440,6 +440,8 @@ class Result:
     storage_format: str = ""
     # A timeout keeps the gap in the score, but proves neither rejection nor recovery.
     validation_timeout: str = ""
+    # WGSL normally passes Naga and Tint. Some extensions are exclusive to Naga.
+    tint_checked: bool = field(default=False, kw_only=True)
     # Like sources, only available to the current measurement, never in a report.
     direct: DirectCompute | None = field(default=None, compare=False, repr=False)
 

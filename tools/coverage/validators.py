@@ -16,7 +16,7 @@ import signal
 import subprocess
 import tempfile
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import optix, rustgpu, tint
@@ -147,6 +147,19 @@ class Verdict:
     log: str = ""
     # The tool ran out of time, which says more about the machine's load than about the source.
     timed_out: bool = False
+    # A WGSL extension can finish after Naga alone.
+    via_tint: bool = field(default=False, kw_only=True)
+
+
+def tint_passed(reference: Verdict | None, translation: Verdict) -> bool:
+    """Only credit both shaders when Tint actually accepted each of them."""
+    return bool(
+        reference
+        and reference.via_tint
+        and reference.accepted
+        and translation.via_tint
+        and translation.accepted
+    )
 
 
 def _executable(name: str) -> str | None:
@@ -893,7 +906,7 @@ def _wgsl(name: str, source: str, scratch: str) -> Verdict:
     checked = run([*command("naga"), name], str(folder))
     if not checked.accepted or not command("tint") or _uses_naga_extension(source):
         return checked
-    return run([*command("tint"), name], scratch)
+    return replace(run([*command("tint"), name], scratch), via_tint=True)
 
 
 def _spirv(name: str, source: str, stage: str, scratch: str) -> Verdict:
