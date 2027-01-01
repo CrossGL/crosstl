@@ -1,6 +1,6 @@
 """Program options of the HLSL generator: target profiles, entry selection, built-in options, narrow storage types, software subgroup setup, groupshared values and matrix layouts."""
 
-from copy import deepcopy
+from copy import copy, deepcopy
 
 from ..ast import (
     ArrayAccessNode,
@@ -9,6 +9,7 @@ from ..ast import (
     CastNode,
     ConstructorNode,
     FunctionCallNode,
+    FunctionNode,
     IdentifierNode,
     LiteralNode,
     MemberAccessNode,
@@ -973,8 +974,16 @@ class DirectXProgramOptionMixin:
             ):
                 continue
 
-            prototype = deepcopy(function)
-            prototype.body = None
+            # A definition can be much larger than its declaration. Redirect
+            # parameter parent links to the new function while copying its fields.
+            if type(function) is FunctionNode:
+                prototype = copy(function)
+                prototype.body = None
+                fields = vars(prototype)
+                fields.update(deepcopy(fields, {id(function): prototype}))
+            else:
+                prototype = deepcopy(function)
+                prototype.body = None
             # The copy's parameters are new objects; carry the view analysis.
             for original, copied in zip(
                 getattr(function, "parameters", None) or [],

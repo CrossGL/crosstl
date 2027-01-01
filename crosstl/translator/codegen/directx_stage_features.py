@@ -688,10 +688,17 @@ class DirectXStageFeatureMixin:
         if not members:
             return False
         seen.add(base_type)
-        return any(
-            self.hlsl_type_contains_bfloat16(member_type, seen=seen)
-            for member_type in members.values()
-        )
+        # Siblings have the same ancestors and type aliases. Repeated fields
+        # of a nested structure would otherwise multiply the work at each level.
+        checked = set()
+        for member in members.values():
+            if type(member) is str:
+                if member in checked:
+                    continue
+                checked.add(member)
+            if self.hlsl_type_contains_bfloat16(member, seen=seen):
+                return True
+        return False
 
     def directx_bfloat16_unsupported(
         self,
