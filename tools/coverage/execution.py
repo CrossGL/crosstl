@@ -140,6 +140,7 @@ from . import (
     vulkan_draws,
     vulkan_to_opencl,
     webgl,
+    webgl_from_gles,
     webgl_pairs,
     wgsl_samples,
     workgroup_barrier,
@@ -167,6 +168,7 @@ _DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
 DIRECT_PAIRS = {
     ("opencl", "gles"): gles_from_opencl,
     ("gles", "opencl"): opencl_from_gles,
+    ("gles", "webgl"): webgl_from_gles,
     **{(origin, "opencl"): vulkan_to_opencl for origin in vulkan_to_opencl.LANGUAGES},
 }
 
@@ -454,6 +456,8 @@ def executable(result: Result) -> bool:
         if result.into in webgl_pairs.DEVICES:
             return webgl_pairs.accepts(result)
         return not result.into and webgl.accepts(result)
+    if result.feature.language == "gles" and result.into == "webgl":
+        return webgl_from_gles.accepts(result)
     if result.feature.language == "gles" and result.feature.stage in (
         "vertex",
         "geometry",
@@ -3346,6 +3350,17 @@ def run(
                     result,
                     runtime="",
                     unrun=result.unrun or "the Vulkan draw is no longer executable",
+                )
+            elif (
+                result.outcome == "supported"
+                and result.runtime == webgl_from_gles.RUNTIME
+            ):
+                results[index] = replace(
+                    result,
+                    runtime="",
+                    runtime_failures={},
+                    unrun=result.unrun
+                    or "the OpenGL ES to WebGL pair is no longer executable",
                 )
             elif result.outcome == "supported" and ray_addresses.synthetic_address(
                 result.feature

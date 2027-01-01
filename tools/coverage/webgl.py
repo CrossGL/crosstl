@@ -251,6 +251,11 @@ def _readbacks(items):
     requests = [
         {
             "name": r.feature.name,
+            **(
+                {"fromGles": True}
+                if r.feature.language == "gles" and r.into == "webgl"
+                else {}
+            ),
             "samples": _samples(r.feature),
             "texture": (
                 webgl_textures.descriptor(r.feature.name)

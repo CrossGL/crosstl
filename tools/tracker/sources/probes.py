@@ -323,9 +323,17 @@ class _Probe:
         )
 
     def webgl_component_mismatch(self) -> bool:
-        """Check the exact component of the original browser draw against the host expectation."""
+        """Check the exact component of the original draw against the host expectation."""
         webgl = execution.webgl
-        if not self.webgl_reference(self.reason):
+        browser = self.webgl_reference(self.reason)
+        native_es = (
+            self.source == "gles"
+            and self.language == "webgl"
+            and self.runtime == execution.webgl_from_gles.RUNTIME
+            and self.name in execution.webgl_from_gles.NAMES
+            and execution.webgl_pairs.FRAGMENTS[self.name] == self.category
+        )
+        if not (browser or native_es):
             return False
         if self.name in execution.webgl_pairs.VERTICES:
             expected = list(webgl._positions(self.name))
@@ -354,7 +362,9 @@ class _Probe:
         # The browser serializes integral components as JSON integers.
         return (
             math.isfinite(actual)
-            and str(actual) in (match[2], match[2] + ".0")
+            and (
+                str(actual) == match[2] or (browser and str(actual) == match[2] + ".0")
+            )
             and array("f", [actual])[0] == actual
             and actual != expected[slot]
         )
@@ -881,6 +891,14 @@ def _report(
             first = other_failure
             extra = [pocl.command(prefix="reference-")]
             intro.append("The second command isolates the OpenCL C reference check.")
+    elif (
+        first.source == "gles" and first.language == "webgl" and first.shared_reference
+    ):
+        intro.append(
+            "A GLSL ES fragment on llvmpipe differed from its expected pixel. "
+            "Check the original shader and the host calculation. "
+            "The WebGL translation remains unmeasured."
+        )
     elif not browser_checks and any(_reference_check(probe.reason) for probe in probes):
         intro.append(
             "A native reference shader ran and failed a value or buffer check. Verify the input data, "
@@ -1425,6 +1443,22 @@ def _missing_checks(
     for (field, device), reason in missing.items():
         # Only an unambiguous native diagnostic can identify the original shader.
         failure = replace(probe, reason=reason, runtime=device, check=field)
+        if (
+            device == execution.webgl_from_gles.RUNTIME
+            or (probe.source == "gles" and probe.language == "webgl")
+        ) and _reference_check(reason):
+            if (
+                feature.get("validator", entry.get("validator")) == "glslangValidator"
+                and not feature.get("validation_timeout")
+                and not feature.get("withheld")
+                and not feature.get("rejected")
+                and not devices["runtime"]
+                and not blocked
+                and len(set(reasons)) == 1
+                and failure.webgl_component_mismatch()
+            ):
+                yield replace(failure, shared_reference=True)
+            continue
         if (probe.mesh_profile or probe.source in {"webgl", "opencl"}) and any(
             _stable(other) != reason and other.startswith(f"on {device},")
             for other in reasons

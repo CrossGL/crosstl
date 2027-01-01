@@ -69,20 +69,23 @@ function draw({ requests, positions }) {
   }
 
   const renderable = framebuffer();
-  function companion(name) {
+  function companion(name, fromGles) {
     const point = name === 'point-coordinate';
     const centroid = name === 'centroid-interpolation';
     const qualifier = name === 'flat-interpolation' ? 'flat ' : centroid ? 'centroid ' : '';
     const views = name === 'view-index' ? '#extension GL_OVR_multiview2 : require\nlayout(num_views=2) in;' : '';
     // The oversized triangle's last vertex supplies the flat input. For the
     // centroid test shrink the edge from x+y=8 to x+y=3.625 pixels instead.
+    // ESSL 300 names the location-zero input. Bind that interface on the
+    // vertex companion, leaving the translated fragment untouched.
+    const varying = fromGles ? 'cgl_location_0' : 'uv';
     return `#version 300 es
       ${views}
-      ${qualifier}out vec2 uv;
+      ${qualifier}out vec2 ${varying};
       void main() {
-        uv = ${point ? 'vec2(0.75, 0.25)' : 'vec2((gl_VertexID << 1) & 2, gl_VertexID & 2)'};
-        ${centroid ? "uv *= 0.453125;" : ""}
-        gl_Position = ${point ? 'vec4(0.0, 0.0, 0.0, 1.0)' : 'vec4(uv * 2.0 - 1.0, 0.0, 1.0)'};
+        ${varying} = ${point ? 'vec2(0.75, 0.25)' : 'vec2((gl_VertexID << 1) & 2, gl_VertexID & 2)'};
+        ${centroid ? `${varying} *= 0.453125;` : ""}
+        gl_Position = ${point ? 'vec4(0.0, 0.0, 0.0, 1.0)' : `vec4(${varying} * 2.0 - 1.0, 0.0, 1.0)`};
         gl_PointSize = 4.0;
       }`;
   }
@@ -414,7 +417,7 @@ function draw({ requests, positions }) {
     try {
       const fragment = '#version 300 es\nprecision highp float; out vec4 color; void main(){color=vec4(0.0);}';
       for (const [type, code] of [
-        [gl.VERTEX_SHADER, vertex ? source : companion(name)],
+        [gl.VERTEX_SHADER, vertex ? source : companion(name, request.fromGles)],
         [gl.FRAGMENT_SHADER, vertex ? fragment : source],
       ]) {
         const shader = gl.createShader(type);
@@ -438,7 +441,26 @@ function draw({ requests, positions }) {
       }
       gl.linkProgram(program);
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-        return { rejected: gl.getProgramInfoLog(program) || 'link failed' };
+        const log = gl.getProgramInfoLog(program) || 'link failed';
+        if (request.fromGles) {
+          // A mismatched varying is a target failure only if this same
+          // companion links with the expected location-zero interface.
+          const original = gl.getAttachedShaders(program).find(
+            shader => gl.getShaderParameter(shader, gl.SHADER_TYPE) === gl.FRAGMENT_SHADER);
+          gl.detachShader(program, original);
+          const control = gl.createShader(gl.FRAGMENT_SHADER);
+          const flat = name === 'flat-interpolation' ? 'flat ' : '';
+          gl.shaderSource(control, '#version 300 es\nprecision highp float; ' + flat +
+            'in vec2 cgl_location_0; out vec4 color; void main(){ color=vec4(cgl_location_0,0.0,1.0); }');
+          gl.compileShader(control);
+          gl.attachShader(program, control);
+          gl.deleteShader(control);
+          gl.linkProgram(program);
+          if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            return { unrun: 'WebGL companion failed the location-zero control' };
+          }
+        }
+        return { rejected: log };
       }
       gl.useProgram(program);
       if (texture && !bindTextures(program, texture, textures)) {
@@ -462,7 +484,7 @@ function draw({ requests, positions }) {
   // roundTrip affects only the translation, which always executes separately.
   const native = new Map();
   const results = requests.map(row => row.sources.map((source, i) => {
-    if (i) return read(row, source, i);
+    if (i || row.fromGles) return read(row, source, i);
     // JSON normally folds -0 to 0. Mark negative zeros in the numeric
     // payloads so the key preserves the sign of every uniform value.
     const key = JSON.stringify({ ...row, sources: [source], roundTrip: false },
