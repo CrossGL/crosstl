@@ -18,6 +18,7 @@ from . import (
     vulkan_control,
     vulkan_derivatives,
     vulkan_geometry,
+    vulkan_hits,
     vulkan_interpolants,
     vulkan_mesh,
     vulkan_misses,
@@ -185,7 +186,7 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
     ):
         return False
     if name == vulkan_misses.NAME or (
-        name in (vulkan_callables.NAME, vulkan_payloads.NAME) and language != "rust"
+        name in rustgpu.RAY_PROFILES and language != "rust"
     ):
         return language in vulkan_callables.LANGUAGES and not target
     if language == "rust":
@@ -234,6 +235,14 @@ def supports(
                     feature.name != vulkan_tessellation.PATCH_INPUT
                     or feature.group == "Decoration.Patch"
                 )
+            )
+            or (
+                feature.name in vulkan_hits.ROUTES
+                and feature.stage == vulkan_hits.STAGES[
+                    vulkan_hits.ROUTES[feature.name]
+                ]
+                and feature.category == "graphics"
+                and feature.group == vulkan_hits.GROUPS[feature.name]
             )
             or (
                 feature.stage == "miss"
@@ -862,6 +871,8 @@ def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONM
         ".rcall": "callable",
         ".rgen": "ray generation",
         ".rmiss": "miss",
+        ".rint": "intersection",
+        ".rchit": "closest hit",
         ".mesh": "mesh",
         ".vert": "vertex",
         ".geom": "geometry",
@@ -1713,6 +1724,7 @@ def run(items, selection, root: Path):
         vulkan_callables.NAME: "callable",
         vulkan_misses.NAME: "miss",
         vulkan_payloads.NAME: "payload",
+        **vulkan_hits.ROUTES,
     }
     rays = {stage: [] for stage in ray_stages.values()}
     for i, row in items:
