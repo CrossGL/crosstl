@@ -1,0 +1,1 @@
+- Vulkan GLSL keeps descriptor arrays unsized in shaders that use buffer references or EXT mesh shading. A Metal shader can sample textures behind an argument buffer pointer with two filters and bind other textures alongside them. Each filter uses a separate descriptor array.

@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.glsl_vulkan_extensions import vulkan_only_extension
 from crosstl.translator.codegen.resource_array_bounds import (
     ResourceArrayIndexUnboundedError,
 )
@@ -33,11 +34,11 @@ def _translate(tmp_path, source, suffix="cgl", target="opengl"):
     return crosstl.translate(str(path), target)
 
 
-def _check(tmp_path, code, opengl=True):
+def _check(tmp_path, code, opengl=True, *, stage="frag"):
     """Compile ``code`` for Vulkan, and for OpenGL unless it is a Vulkan program."""
     if not GLSLANG:
         return
-    path = tmp_path / "out.frag"
+    path = tmp_path / f"out.{stage}"
     path.write_text(code, encoding="utf-8")
     output = str(tmp_path / "out.spv")
     commands = [["-V", "--target-env", "vulkan1.2", "-o", output]]
@@ -171,6 +172,97 @@ def test_the_arrays_of_a_ray_query_program_stay_unsized(tmp_path):
     assert code.count("first[];") == code.count("second[];") == 1
     assert "#extension GL_EXT_nonuniform_qualifier : require" in code
     _check(tmp_path, code, opengl=False)
+
+
+def test_two_filters_on_a_metal_texture_heap(tmp_path):
+    # Each filter uses a separate descriptor array. Neither needs consecutive OpenGL units.
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Part { array<texture2d<float>, 2> maps; };
+struct Mesh { constant Part* parts; };
+constexpr sampler smoothFilter(coord::normalized, address::clamp_to_edge, filter::linear);
+constexpr sampler pointFilter(coord::normalized, address::clamp_to_edge, filter::nearest);
+float4 shade(texture2d<float> a, texture2d<float> b) {
+    return a.sample(smoothFilter, float2(0.375, 0.5), level(0)) +
+        4.0 * b.sample(pointFilter, float2(0.375, 0.5), level(0));
+}
+kernel void run(constant Mesh* meshes [[buffer(0)]], device float4* o [[buffer(2)]],
+                texture2d<float> fallback [[texture(7)]], uint i [[thread_position_in_grid]]) {
+    constant Part& part = meshes[i].parts[1];
+    o[i] = shade(part.maps[0], part.maps[1]) + fallback.read(uint2(0));
+}
+"""
+    code = _translate(tmp_path, source, "metal")
+
+    assert "#extension GL_EXT_buffer_reference : require" in code
+    assert code.count("#extension GL_EXT_nonuniform_qualifier : require") == 1
+    for name in (
+        "ResourceDescriptorHeap_texture2D",
+        "ResourceDescriptorHeap_texture2D_pointFilter",
+    ):
+        assert code.count(f"uniform sampler2D {name}[];") == 1
+        assert f"{name}[nonuniformEXT(" in code
+    assert "layout(binding = 7) uniform sampler2D fallback;" in code
+    assert "gl_Max" not in code
+    _check(tmp_path, code, opengl=False, stage="comp")
+
+
+def test_runtime_descriptors_with_pointer_arithmetic(tmp_path):
+    source = """#version 460
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_nonuniform_qualifier : require
+layout(buffer_reference, std430) readonly buffer Indices { uint value; };
+layout(push_constant) uniform Push { Indices ptr; } pc;
+layout(set = 0, binding = 0) uniform sampler2D linearMaps[];
+layout(set = 0, binding = 1) uniform sampler2D pointMaps[];
+layout(set = 0, binding = 2) uniform sampler2D base;
+layout(location = 0) out vec4 color;
+void main() {
+    uint i = pc.ptr[1].value;
+    color = texture(linearMaps[nonuniformEXT(i)], vec2(0.5))
+          + texture(pointMaps[nonuniformEXT(i)], vec2(0.5))
+          + texture(base, vec2(0.5));
+}
+"""
+    code = _translate(tmp_path, source, "frag")
+
+    assert "#extension GL_EXT_buffer_reference2 : require" in code
+    assert "linearMaps[];" in code and "pointMaps[];" in code
+    assert "uniform sampler2D base;" in code
+    _check(tmp_path, code, opengl=False)
+
+
+def test_runtime_descriptors_in_a_mesh_fragment_shader(tmp_path):
+    source = """#version 460
+#extension GL_EXT_mesh_shader : require
+#extension GL_EXT_nonuniform_qualifier : require
+layout(location = 0) perprimitiveEXT flat in uint i;
+layout(set = 0, binding = 0) uniform sampler2D first[];
+layout(set = 0, binding = 1) uniform sampler2D second[];
+layout(location = 0) out vec4 color;
+void main() {
+    color = texture(first[nonuniformEXT(i)], vec2(0.5))
+          + texture(second[nonuniformEXT(i)], vec2(0.5));
+}
+"""
+    code = _translate(tmp_path, source, "frag")
+
+    assert "perprimitiveEXT" in code
+    assert "first[];" in code and "second[];" in code
+    _check(tmp_path, code, opengl=False)
+
+
+def test_commented_and_disabled_extensions_do_not_change_the_resource_rules():
+    inactive = """// #extension GL_EXT_buffer_reference : enable
+/*
+#extension GL_EXT_mesh_shader : require
+*/
+#extension GL_EXT_ray_tracing : disable
+"""
+    assert vulkan_only_extension(inactive) is None
+    command = "#extension /* profile */ GL_EXT_buffer_reference2 : require"
+    match = vulkan_only_extension(inactive + command + "\n")
+    assert match and match.end() == len(inactive + command)
 
 
 @pytest.mark.parametrize("target", ["opengl", "metal", "hlsl"])
