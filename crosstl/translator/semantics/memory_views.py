@@ -604,10 +604,17 @@ class ViewWords:
 
     def functions(self):
         """The parsed helper functions, each with the root it reads."""
-        return [
-            (self.owners.get(key[0]) or key[0], _parse_helpers([text])[0])
-            for key, (_name, text) in self.helpers.items()
-        ]
+        # Share lexer and parser setup, keeping the temporary token stream
+        # bounded even for programs with thousands of specialized helpers.
+        batch_size = 32
+        items = list(self.helpers.items())
+        result = []
+        for start in range(0, len(items), batch_size):
+            batch = items[start : start + batch_size]
+            functions = _parse_helpers(text for _, (_, text) in batch)
+            for (key, _), function in zip(batch, functions, strict=True):
+                result.append((self.owners.get(key[0]) or key[0], function))
+        return result
 
     def _consists_of(self, shape, element):
         """Whether every scalar of ``shape`` is one like the narrow scalar ``element``."""
