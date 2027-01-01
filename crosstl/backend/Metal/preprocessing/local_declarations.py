@@ -984,28 +984,26 @@ class MetalLocalDeclarationMixin:
                 continue
             # Access specifiers (public:/private:/protected:) are labels, not
             # members; consume up to and including the colon.
-            label = re.match(r"(public|private|protected)\s*:", body[i:])
+            label = pattern(r"(?:public|private|protected)\s*:").match(body, i)
             if label:
-                i += label.end()
+                i = label.end()
                 continue
 
             # A `template <...>` member function: capture its definition so a
             # CALLED instance can be instantiated from its call-site argument
             # types. A bare prototype (no body) has nothing to lower and is
             # skipped; only definitions with a body are recorded.
-            if re.match(r"template\s*<", body[i:]):
-                angle_start = body.find("<", i)
+            template = pattern(r"template\s*<").match(body, i)
+            if template:
+                angle_start = template.end() - 1
                 angle_end = self._find_matching_template_param_angle(body, angle_start)
                 if angle_end is None:
                     layout_supported = False
                     break
                 method_body_start = self._find_next_top_level_char(
-                    body, angle_end + 1, "{"
+                    body, angle_end + 1, "{", stop_at=";"
                 )
-                semicolon = self._find_next_top_level_char(body, angle_end + 1, ";")
-                if method_body_start is not None and (
-                    semicolon is None or method_body_start < semicolon
-                ):
+                if method_body_start is not None:
                     method_body_start = constructor_body_start(
                         self, body, angle_end + 1, method_body_start
                     )
@@ -1059,33 +1057,24 @@ class MetalLocalDeclarationMixin:
                         i = n
                     else:
                         i = method_body_end
-                elif semicolon is not None:
-                    prototype_name = self._struct_member_prototype_name(
-                        body[i:semicolon]
-                    )
-                    if prototype_name is not None:
-                        member_prototype_names.add(prototype_name)
-                    i = semicolon + 1
-                else:
+                    continue
+                semicolon = self._find_next_top_level_char(body, angle_end + 1, ";")
+                if semicolon is None:
                     layout_supported = False
                     break
+                prototype_name = self._struct_member_prototype_name(body[i:semicolon])
+                if prototype_name is not None:
+                    member_prototype_names.add(prototype_name)
+                i = semicolon + 1
                 continue
 
             # Find the next statement boundary: either a `{` (method body or
             # in-struct initializer braces) or a `;` (data member / declaration).
+            # Searching past this member scans every later field once per declaration.
             brace = self._find_next_top_level_char(
-                body,
-                i,
-                "{",
-                track_angles=False,
+                body, i, "{", track_angles=False, stop_at=";"
             )
-            semicolon = self._find_next_top_level_char(
-                body,
-                i,
-                ";",
-                track_angles=False,
-            )
-            if brace is not None and (semicolon is None or brace < semicolon):
+            if brace is not None:
                 brace = constructor_body_start(self, body, i, brace)
                 method = self._parse_struct_method(struct_name, body, i, brace)
                 brace_end = self._find_matching_brace(body, brace)
@@ -1181,6 +1170,7 @@ class MetalLocalDeclarationMixin:
                     )
                 i = decl_semicolon + 1
                 continue
+            semicolon = self._find_next_top_level_char(body, i, ";", track_angles=False)
             if semicolon is None:
                 layout_supported = False
                 break
