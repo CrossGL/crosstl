@@ -177,6 +177,17 @@ def rename_function_shadows(program, target) -> None:
         rename_functions(program, _argument_names(program))
     if target in _KEEPING_TARGETS:
         return
+    # On these targets the generator handles function calls itself. Only
+    # declarations that can hide a structure or buffer type need a search.
+    types = None
+    if target in _TYPES_ONLY:
+        types = {struct.name for struct in iter_structs(program)}
+        if not types:
+            return
+    declared = declared_names(program)
+    candidates = declared if types is None else declared & types
+    if not candidates:
+        return
     functions = [
         function
         for function in iter_functions(program)
@@ -184,15 +195,13 @@ def rename_function_shadows(program, target) -> None:
     ]
     called = {id(function): _called(function, target) for function in functions}
     everywhere = set().union(_GENERATED.get(target, ()), *called.values())
-    everywhere &= declared_names(program)
-    if target in _TYPES_ONLY:
-        everywhere &= {struct.name for struct in iter_structs(program)}
+    everywhere &= candidates
     if not everywhere:
         return
     entries = {
         id(getattr(stage, "entry_point", None)) for stage in program_stages(program)
     }
-    taken = read_names(program) | declared_names(program) | everywhere
+    taken = read_names(program) | declared
     taken |= {str(function.name) for function in iter_functions(program)}
     if target in _MODULE_ARGUMENTS:
         _rename_module_variables(program, functions, everywhere, taken)

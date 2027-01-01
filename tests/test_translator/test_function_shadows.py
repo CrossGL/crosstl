@@ -112,3 +112,70 @@ def test_every_name_that_a_generator_gives_a_function_is_known(target):
         if function.isidentifier() and name not in written_names(function, target)
     }
     assert not missing
+
+
+@pytest.mark.parametrize("target", ["opengl", "webgl"])
+def test_glsl_skips_call_search_when_no_variable_can_hide_a_type(monkeypatch, target):
+    from crosstl.translator import parse
+    from crosstl.translator.semantics import function_shadows as shadows
+
+    def unexpected(*args):
+        pytest.fail("searched for calls without a type that could be hidden")
+
+    monkeypatch.setattr(shadows, "_called", unexpected)
+    for declaration in ("", "struct Light { float value; };"):
+        shader = parse(
+            "shader Example { "
+            + declaration
+            + " float f(float value) { return abs(value); } }"
+        )
+        shadows.rename_function_shadows(shader, target)
+
+
+@pytest.mark.parametrize("target", ["opengl", "webgl", "directx"])
+def test_shadow_renaming_reserves_names_with_one_declaration_scan(monkeypatch, target):
+    from crosstl.translator import parse
+    from crosstl.translator.semantics import function_shadows as shadows
+
+    shader = parse("""shader Example {
+        struct Light { float value; };
+        float f(float Light, float Light_1) {
+            Light s = Light(2.0);
+            return Light + Light_1 + s.value;
+        }
+    }""")
+    original = shadows.declared_names
+    scans = []
+
+    def counted(program):
+        scans.append(program)
+        return original(program)
+
+    monkeypatch.setattr(shadows, "declared_names", counted)
+    shadows.rename_function_shadows(shader, target)
+    function = shader.functions[0]
+    assert [p.name for p in function.parameters] == ["Light_2", "Light_1"]
+    assert function.body.statements[0].initial_value.function.name == "Light"
+    assert scans == [shader]
+
+
+@pytest.mark.parametrize("target", ["opengl", "webgl"])
+def test_glsl_without_types_still_reserves_kernel_arguments(monkeypatch, target):
+    from crosstl.translator import parse
+    from crosstl.translator.semantics import function_shadows as shadows
+
+    shader = parse("""shader Example {
+        float factor(float x) { return x + 1.0; }
+        compute { void main(float factor) { float value = factor(2.0); } }
+    }""")
+
+    def unexpected(*args):
+        pytest.fail("searched for variables without any structure or buffer types")
+
+    monkeypatch.setattr(shadows, "declared_names", unexpected)
+    shadows.rename_function_shadows(shader, target)
+    assert shader.functions[0].name != "factor"
+    entry = next(iter(shadows.program_stages(shader))).entry_point
+    assert entry.parameters[0].name == "factor"
+    call = entry.body.statements[0].initial_value
+    assert call.function.name == shader.functions[0].name
