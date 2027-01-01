@@ -219,19 +219,31 @@ class OpenGLStructuredBufferMixin:
                 }
         return unsupported_functions
 
-    def skipped_function_parameter_indices(self, func_name):
-        skipped = set(self.function_sampler_parameter_indices.get(func_name, set()))
+    def glsl_sampler_parameter_indices(self, parameter_infos, preserved=()):
+        return {
+            index
+            for index, (name, param_type, _) in enumerate(parameter_infos)
+            if self.is_sampler_type(param_type) and name not in preserved
+        }
+
+    def skipped_function_parameter_indices(self, func_name, parameter_infos=None):
         preserved = getattr(self, "preserved_sampler_parameters", {}).get(
             func_name, set()
         )
-        if preserved:
-            parameter_names = self.function_parameter_names.get(func_name, [])
-            skipped = {
-                index
-                for index in skipped
-                if index >= len(parameter_names)
-                or parameter_names[index] not in preserved
-            }
+        if parameter_infos is not None and self.function_sampler_parameter_indices:
+            # GLSL overloads can keep the same target name. Only the chosen
+            # signature identifies which arguments become part of a texture.
+            skipped = self.glsl_sampler_parameter_indices(parameter_infos, preserved)
+        else:
+            skipped = set(self.function_sampler_parameter_indices.get(func_name, ()))
+            if preserved:
+                parameter_names = self.function_parameter_names.get(func_name, [])
+                skipped = {
+                    index
+                    for index in skipped
+                    if index >= len(parameter_names)
+                    or parameter_names[index] not in preserved
+                }
         unsupported = self.unsupported_structured_buffer_array_functions.get(
             func_name, {}
         )

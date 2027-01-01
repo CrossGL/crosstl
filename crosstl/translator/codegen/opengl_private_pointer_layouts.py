@@ -297,8 +297,10 @@ class OpenGLPrivatePointerLayoutMixin:
                 f"{names}"
             )
 
-    def filter_sampler_arguments(self, func_name, args):
-        skipped_indices = self.skipped_function_parameter_indices(func_name)
+    def filter_sampler_arguments(self, func_name, args, parameter_infos=None):
+        skipped_indices = self.skipped_function_parameter_indices(
+            func_name, parameter_infos
+        )
         if not skipped_indices:
             return args
         return [arg for index, arg in enumerate(args) if index not in skipped_indices]

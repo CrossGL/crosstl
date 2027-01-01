@@ -185,7 +185,7 @@ class OpenGLCallResolutionMixin:
                     source_location=getattr(expr, "source_location", None),
                 )
             call_args = self.filter_sampler_arguments(
-                argument_func_name, resource_call_args
+                argument_func_name, resource_call_args, argument_parameter_infos
             )
         call_args = self.glsl_padded_array_constructor_arguments(
             original_func_name, call_args, expr
