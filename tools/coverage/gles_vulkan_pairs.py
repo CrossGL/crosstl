@@ -87,7 +87,11 @@ def runtime(source, target, name, category):
             # translation from ES declares a one-element OutputPatch.
             if target == "gles":
                 partners |= {"hlsl", "slang"}
-        elif name in {"tessellation-winding-cw", "tessellation-point-mode"}:
+        elif name in {
+            "tessellation-winding-cw",
+            "tessellation-point-mode",
+            *vulkan_tessellation.SPACING,
+        }:
             partners = partners - {"hlsl", "slang"}
     elif name in gles_vertex_pairs.GROUPS and category == vulkan_vertices.PROBES[name]:
         partners = _PARTNERS | {"wgsl"}
@@ -426,23 +430,27 @@ def _vulkan(items, root, input_points, visible=()):
             domain = vulkan_tessellation.domain(name)
             hull = language in {"hlsl", "slang"} or domain == "isolines"
             points_only = name == "tessellation-point-mode"
+            fractional = name in vulkan_tessellation.SPACING
             patch_input = name == vulkan_tessellation.PATCH_INPUT
             count = module.block_members
             stages = []
             for filename, text in (
                 ("patch.vert", vulkan_patches.VERTEX),
                 (
-                    f"control-{domain}-{hull}-{patch_input}.tesc",
+                    f"control-{domain}-{hull}-{patch_input}-{fractional}.tesc",
                     vulkan_patches.control(
                         hull_modes=hull,
                         patch_input=patch_input,
                         domain=domain,
                         single_first=domain == "isolines",
+                        fractional=fractional,
                     ),
                 ),
                 (
-                    f"reader-{domain}-{count}-{points_only}.geom",
-                    vulkan_patches.reader(count, domain=domain, points=points_only),
+                    f"reader-{domain}-{count}-{points_only}-{fractional}.geom",
+                    vulkan_patches.reader(
+                        count, domain=domain, points=points_only, fractional=fractional
+                    ),
                 ),
             ):
                 binary, reason = patch(filename, text)
@@ -689,6 +697,12 @@ def _compare(row, es, vk, *, input_points=3):
         detail = "four isoline patches with one, two, two and two lines"
     elif name == vulkan_tessellation.QUADS:
         detail = "four quad patches"
+    elif name in vulkan_tessellation.SPACING:
+        detail = (
+            "two six-triangle patches"
+            if name == vulkan_tessellation.EVEN
+            else "two seven-triangle patches"
+        )
     elif name in gles_evaluation_pairs.GROUPS or name in gles_control_pairs.GROUPS:
         detail = "four triangle patches"
     else:

@@ -1,4 +1,4 @@
-"""Require the same four guarded patches on raw ES and Vulkan."""
+"""Require the same guarded patches on raw ES and Vulkan."""
 
 import os
 import re
@@ -33,6 +33,7 @@ _NAMES = (
 )
 
 
+_FRACTIONAL = (vulkan_tessellation.EVEN, vulkan_tessellation.ODD)
 _PATCH = "tessellation-patch-input"
 _DOMAINS = ("tessellation-domain-quads", "tessellation-domain-isolines")
 
@@ -49,7 +50,7 @@ def _pair(name, source, target):
     )
 
 
-@pytest.mark.parametrize("name", _NAMES + _DOMAINS + (_PATCH,))
+@pytest.mark.parametrize("name", _NAMES + _DOMAINS + (_PATCH,) + _FRACTIONAL)
 def test_require_matching_evaluation_profiles(name):
     partners = ["glsl", "spirv"]
     if name == _PATCH:
@@ -109,6 +110,59 @@ def test_only_initialized_patch_elements_and_positions_are_read():
     ):
         assert old in source
         assert not gles_evaluation_pairs.shape(source.replace(old, new), feature.name)
+
+
+@pytest.mark.parametrize("name", _FRACTIONAL)
+def test_fractional_pairs_require_the_exact_es_layout(name):
+    source = probes.build(construct_feature("gles", name), "gles").source
+    assert gles_evaluation_pairs.shape(source, name)
+    mode = (
+        "fractional_even_spacing"
+        if name == vulkan_tessellation.EVEN
+        else "fractional_odd_spacing"
+    )
+    for before, after in (
+        (mode, "equal_spacing"),
+        ("position[2]", "position[3]"),
+        ("gl_TessCoord.x", "gl_TessCoord[3]"),
+        ("gl_TessCoord.z", "gl_TessLevelOuter[3]"),
+        ("ccw", "cw"),
+    ):
+        assert before in source
+        assert not gles_evaluation_pairs.shape(source.replace(before, after), name)
+
+
+@pytest.mark.parametrize(
+    "name,triangles", [(vulkan_tessellation.EVEN, 6), (vulkan_tessellation.ODD, 7)]
+)
+def test_fractional_pairs_calibrate_both_patches_before_feedback(
+    monkeypatch, name, triangles
+):
+    from tools.coverage import gles_feedback, gles_tessellation
+
+    size = triangles * 3 * 4
+    coordinates = gles_evaluation_pairs._values(name, coordinates=True)
+    assert coordinates.size == 2 * size + 4
+    words = coordinates.view("<f4")
+    assert (words[3:size:4] == 2).all()
+    assert (words[size + 3 : -4 : 4] == 8).all()
+    assert (words[-4:] == -99).all()
+    with pytest.raises(ValueError):
+        gles_evaluation_pairs.calibrate(None, name, input_points=32)
+
+    def read(driver, shader, feature, count, *, positions, patch):
+        assert shader == gles_tessellation.coordinates(name)
+        assert feature == name and count == len(coordinates)
+        assert len(positions) == 12 and patch[1] == 3
+        assert patch[0].startswith("#version 320 es")
+        return damaged.tobytes()
+
+    monkeypatch.setattr(gles_feedback, "_read", read)
+    for index in (0, size - 1, size, 2 * size - 1, -1):
+        damaged = coordinates.copy()
+        damaged[index] ^= 1
+        with pytest.raises(RuntimeError, match="coordinates"):
+            gles_evaluation_pairs.read(None, "probe", name)
 
 
 def test_independent_coordinate_pass_requires_all_ordered_patches(monkeypatch):
@@ -231,7 +285,7 @@ def test_evaluation_detects_wrong_w_y_levels_and_corner_index():
         pytest.skip("the pinned GLSL and SPIR-V compilers are required")
     jobs = [
         (construct_feature(a, name), PAIR, b, construct_feature(b, name))
-        for name in _NAMES + _DOMAINS + (_PATCH,)
+        for name in _NAMES + _DOMAINS + (_PATCH,) + _FRACTIONAL
         for a, b in (("gles", "glsl"), ("glsl", "gles"))
     ]
     cases = []
@@ -263,6 +317,21 @@ def test_evaluation_detects_wrong_w_y_levels_and_corner_index():
                         "gl_TessCoord.y", "(0.5 - gl_TessCoord.y)"
                     )
                     changes.append((exchanged, 56 if es else 8, 0))
+            elif row.feature.name in _FRACTIONAL:
+                # Keep patch zero and every boundary vertex exact. Damaging
+                # interior W alters six or twelve ES vertices. Each Vulkan
+                # triangle then hits the guard instead of its assigned pixel.
+                changed = (
+                    f"({value}) + (position[0] - vec4(2)) * vec4(0,0,0,1)"
+                    " * gl_TessCoord.x * gl_TessCoord.y * gl_TessCoord.z"
+                )
+                even = row.feature.name == vulkan_tessellation.EVEN
+                count, first = (
+                    ((6, 83) if even else (12, 87))
+                    if es
+                    else ((28, 32) if even else (32, 32))
+                )
+                changes = [(changed, count, first)]
             elif row.feature.name == _PATCH:
                 changes = [
                     (value.replace("extra", "position[0]"), 16, 0),
@@ -288,7 +357,8 @@ def test_evaluation_detects_wrong_w_y_levels_and_corner_index():
     results, devices = execution.run(
         [case for case, _, _ in cases], f"{_ES},{_VK}", workers=1
     )
-    assert sum(case.feature.name != _PATCH for case in results) == 56
+    assert sum(case.feature.name in _NAMES + _DOMAINS for case in results) == 56
+    assert sum(case.feature.name in _FRACTIONAL for case in results) == 12
     assert sum(case.feature.name == _PATCH for case in results) == 14
     assert set(devices) == {_ES, _VK}
     for result, (_, side, reason) in zip(results, cases, strict=True):
