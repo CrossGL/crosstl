@@ -415,6 +415,10 @@ jobs:
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes
           tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl
+          tests/coverage/test_hlsl_texels.py::test_vulkan_typed_texels_require_a_valid_native_readback
+          tests/coverage/test_hlsl_buffer_reads.py::test_read_every_typed_texel_on_lavapipe
+          tests/coverage/test_hlsl_byte_reads.py::test_hlsl_byte_loads_follow_the_supplied_address_on_lavapipe
+          tests/coverage/test_hlsl_dimensions.py::test_hlsl_buffer_dimensions_on_lavapipe
           tests/coverage/test_wgsl_output.py::test_specialization_matches_the_wgsl_result_and_detects_a_changed_sum
           tests/coverage/test_wgsl_output.py::test_rust_barrier_rejects_a_wgsl_read_of_the_writers_own_word
           tests/test_translator/test_private_view_writes.py
