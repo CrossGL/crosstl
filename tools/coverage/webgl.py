@@ -305,6 +305,12 @@ def _judge(result, identity, pair, *, device=RUNTIME):
     ):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
+    if name == "centroid-interpolation" and result.into:
+        from . import webgl_centroid
+
+        if reason := webgl_centroid.missing(result, pair):
+            return replace(result, unrun=f"on {device}, {reason}")
+        identity += " Both centroid inputs and a four-sample partial-pixel control were verified."
     if name in webgl_textures.NAMES:
         # A pair carrying a companion is the original zero-offset draw.
         # Direct rows and the companion itself use the nonzero literal.

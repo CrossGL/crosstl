@@ -616,3 +616,91 @@ def test_invariant_position_on_the_browser_and_both_egl_contexts(monkeypatch):
                 row.outcome == "wrong" and execution.failure(row.detail) == verdict
             ), row
             assert issues.device_check(row.detail) == ("runtime", row.runtime)
+
+
+def test_centroid_at_partial_pixels_on_the_browser_and_both_egl_contexts(monkeypatch):
+    from tools.coverage import webgl_pairs
+
+    name = "centroid-interpolation"
+    original = _catalog("webgl")[name]
+    cases, expected = [], []
+    qualifier = "centroid in vec2 uv;"
+
+    def altered(text):
+        assert "vec4(uv," in text
+        # Only the four partial pixels have u + v above 0.8.
+        return text.replace(
+            "vec4(uv,", "vec4(uv.x + (uv.x + uv.y > 0.8 ? 1.0 : 0.0), uv.y,"
+        )
+
+    def dropped(text):
+        assert qualifier in text
+        return text.replace(qualifier, "/* centroid in vec2 uv; */ in vec2 uv;")
+
+    def compensated(text):
+        # The pixel center plus this offset reproduces all 64 values on
+        # the reference and on both targets, even without the qualifier.
+        return dropped(text).replace(
+            "vec4(uv,",
+            "vec4(uv - (gl_FragCoord.x + gl_FragCoord.y == 4.0"
+            " ? vec2(0.03125, 0.09375) : vec2(0.0)),",
+        )
+
+    for target in ("glsl", "gles"):
+        row = pairs.run_pair(original, "webgl", target, _catalog(target)[name])
+        assert execution.executable(row), row
+        native, shader = row.sources
+        for a, b, verdict in (
+            (native, shader, "pass"),
+            (altered(native), shader, "native"),
+            (native, altered(shader), "wrong"),
+            (altered(native), altered(shader), "both"),
+            (dropped(native), shader, "reference qualifier"),
+            (native, dropped(shader), "translation qualifier"),
+            (native, compensated(shader), "compensated target qualifier"),
+            (compensated(native), shader, "compensated native qualifier"),
+        ):
+            cases.append(replace(row, sources=(a, b)))
+            expected.append((target, verdict))
+
+    judge = webgl._judge
+    records = {}
+
+    def observe(row, identity, pair, **kwargs):
+        records[row.into, row.sources] = pair
+        return judge(row, identity, pair, **kwargs)
+
+    monkeypatch.setattr(webgl, "_judge", observe)
+    results, used = execution.run(cases)
+    assert set(used) == {webgl.RUNTIME, *webgl_pairs.DEVICES.values()}
+    clean = list(webgl._pixels(name))
+    for row, (target, verdict) in zip(results, expected, strict=True):
+        source, translated = records[target, row.sources]
+        if verdict.endswith("qualifier"):
+            if verdict.startswith("compensated"):
+                assert source["values"] == translated["values"] == clean
+            assert (
+                not row.runtime and "cannot verify the centroid input" in row.unrun
+            ), row
+            continue
+        assert translated["centroid"] is True
+        for reply, damaged in (
+            (source, verdict in ("native", "both")),
+            (translated, verdict in ("wrong", "both")),
+        ):
+            changed = [
+                i
+                for i, (pixel, want) in enumerate(
+                    zip(reply["values"], clean, strict=True)
+                )
+                if pixel != want
+            ]
+            assert changed == ([12, 24, 36, 48] if damaged else []), row
+        if verdict in ("native", "both"):
+            assert not row.runtime and "native probe diverged" in row.unrun, row
+        else:
+            assert row.runtime == webgl_pairs.device(target), row
+            assert row.outcome == ("wrong" if verdict == "wrong" else "supported"), row
+            if verdict == "wrong":
+                assert execution.failure(row.detail) == execution.DIVERGED
+                assert "Component 12 " in row.detail

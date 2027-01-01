@@ -214,6 +214,22 @@ def _framebuffer(gl, colors, stack, clear=_SENTINEL, *, depth=False):
         gl("glClearBufferfv", None, _U, _I, _P)(0x1800, i, (ct.c_float * 4)(*clear))
 
 
+def _qualifier(feature):
+    return {"flat-interpolation": "flat ", "centroid-interpolation": "centroid "}.get(
+        feature, ""
+    )
+
+
+def _control(version, feature):
+    qualifier = _qualifier(feature)
+    return f"""{version}
+precision highp float;
+{qualifier}in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() {{ color = vec4(uv, 0.0, 1.0); }}
+"""
+
+
 def _vertex(version, feature):
     if feature == "point-coordinate":
         return version + """
@@ -224,11 +240,13 @@ void main() {
     gl_PointSize = 4.0;
 }
 """
-    qualifier = "flat " if feature == "flat-interpolation" else ""
+    qualifier = _qualifier(feature)
+    # Match the WebGL edge x + y = 3.625 in the four-pixel viewport.
+    shrink = "\n    uv *= 0.453125;" if feature == "centroid-interpolation" else ""
     return f"""{version}
 {qualifier}out vec2 uv;
 void main() {{
-    uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));{shrink}
     gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
 }}
 """
@@ -262,13 +280,7 @@ def _fragment(driver, context, source, feature, stack, own):
             raise
         # Prove this context can link the same vertex shader with the
         # expected interface before attributing a rejected link to the target.
-        qualifier = "flat " if feature == "flat-interpolation" else ""
-        control = f"""{source.splitlines()[0]}
-precision highp float;
-{qualifier}in vec2 uv;
-layout(location = 0) out vec4 color;
-void main() {{ color = vec4(uv, 0.0, 1.0); }}
-"""
+        control = _control(source.splitlines()[0], feature)
         own(context.program(vertex_shader=vertex, fragment_shader=control))
         return {"rejected": str(error)}
     count = _I()
@@ -287,6 +299,10 @@ void main() {{ color = vec4(uv, 0.0, 1.0); }}
     if outputs != expected:
         return {"rebound": f"expected {expected}, found {outputs}"}
     vao = own(context.vertex_array(program, []))
+    if feature == "centroid-interpolation":
+        from . import webgl_centroid
+
+        return webgl_centroid.draw(gl, context, vertex, vao, stack, own)
     # Keep (0, 0) as the origin for gl_FragCoord. Check two extra rows and
     # columns for stray writes in addition to every covered or discarded pixel.
     clear = (-1.0, -2.0, -3.0, -4.0)
@@ -454,6 +470,17 @@ def _version(es, feature):
     if feature in {"packUnorm2x16", "unpackUnorm2x16"}:
         return "#version 400 core\n"
     return "#version 330 core\n"
+
+
+def profiles(row):
+    """The browser must consume the original ESSL 300 shader, with no profile changes on Mesa."""
+    return (
+        row.into in ("gles", "glsl")
+        and len(row.sources) == 2
+        and all(isinstance(s, str) for s in row.sources)
+        and row.sources[0].startswith("#version 300 es\n")
+        and row.sources[1].startswith(_version(row.into == "gles", row.feature.name))
+    )
 
 
 def draw(driver, api, identity, job):

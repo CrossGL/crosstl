@@ -880,7 +880,7 @@ the native readback and independent host arithmetic. The target's surrounding
 pixels must remain clear. Missing readbacks leave the comparison unmeasured.
 
 The fragment stage and the probes for fragment coordinates, face orientation,
-flat interpolation, point coordinates, depth, multiple render targets and
+flat and centroid interpolation, point coordinates, depth, multiple render targets and
 discard already write colors. Both APIs execute the original programs
 without projections. The 4×4 viewport starts at the lower left, with two
 extra rows and columns of guard pixels in the translated framebuffer.
@@ -893,6 +893,14 @@ coordinates use a single four-pixel point and check the upper-left origin.
 For fragment depth, require the active depth output and run four depth-equality
 draws. Each draw must leave exactly one column colored. Check guard pixels on
 every attachment and pass.
+
+For centroid interpolation, both APIs resolve a four-sample floating-point image.
+Only the sample at (3/8, 1/8) is covered on each of the four diagonal edge
+pixels. Check Mesa's sample positions and draw a control to establish this
+coverage before comparing the 64 components. Also require glslang's trees
+for the original and translated fragments to retain the centroid qualifier on
+the active UV input. An unverified declaration or an inconclusive control leaves
+the comparison unmeasured, even if both images happen to agree.
 
 For vertex, vertex-index, instance-index, point-size and invariant-position pairs, both APIs
 capture the original programs' interleaved transform feedback. The GL target
