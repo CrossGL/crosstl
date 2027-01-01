@@ -31,6 +31,7 @@ from tools.coverage import (
     hlsl_texels,
     ir,
     linking,
+    optix,
     pairs,
     rounded_sums,
     rust_matrices,
@@ -115,12 +116,29 @@ def _reference_check(reason: str, *, output_only: bool = False) -> bool:
     )
 
 
-def validator_commands(language: str) -> tuple[str, ...]:
+def _slang_source(language: str, category: str, name: str) -> bool:
+    # OptiX also uses nvcc, but checks a PTX program under a different contract.
+    return (
+        language == "slang"
+        and category in ("function", "graphics")
+        and not optix.is_query(name)
+    )
+
+
+def validator_commands(
+    language: str, row_feature: dict | None = None
+) -> tuple[str, ...]:
     """Commands guaranteed to have passed when the primary checker accepts a shader."""
     # The SPIR-V validator always receives the assembler's output. Other
     # chains can skip a tool, e.g. WGSL extensions validated by Naga alone.
     if language == "spirv":
         return validators.toolchain(language)
+    if row_feature and _slang_source(
+        language, row_feature["category"], row_feature["name"]
+    ):
+        target = row_feature.get("validation_target")
+        if isinstance(target, str) and target in validators.SLANG_SOURCE_TARGETS:
+            return validators.toolchain(language, target)
     tool = validators.TOOLS.get(language)
     return (tool,) if tool else ()
 
@@ -347,9 +365,16 @@ class _Probe:
             device = f"validator/{self.missing_tool}/"
         return f"{device}{route}/{self.category}/{self.name}"
 
+    def possible_validators(self) -> tuple[str, ...]:
+        # A missing secondary compiler leaves no successful validation_target.
+        commands = validator_commands(self.language)
+        if not self.source and _slang_source(self.language, self.category, self.name):
+            return (*commands, *validators.SLANG_SOURCE_TARGETS.values())
+        return commands
+
     def validation_gap(self) -> _Probe:
         # Source uniform checks and optional dependencies have a different contract.
-        for tool in validator_commands(self.language):
+        for tool in self.possible_validators():
             if self.reason == f"{tool} is not installed":
                 return replace(self, missing_tool=tool)
         return self
@@ -366,11 +391,12 @@ class _Probe:
         )
         # A repeated identity cannot tell us which probe passed. A translator
         # refusal or compiler fallback can preempt the checker entirely.
-        for command in validator_commands(self.language):
+        confirmed = validator_commands(self.language, None if self.source else feature)
+        for command in self.possible_validators():
             item = f"validator/{command}/{self.item}"
             if item in seen:
                 observed.discard(item)
-            elif passed:
+            elif passed and command in confirmed:
                 observed.add(item)
             seen.add(item)
 
@@ -519,6 +545,12 @@ def _direction_commands(probes: list[_Probe]) -> list[str]:
     return commands
 
 
+def _listed_names(names: list[str], *, full: bool = False) -> str:
+    if full or len(names) <= 10:
+        return ", ".join(names)
+    return f"{', '.join(names[:10])} and {len(names) - 10} more"
+
+
 def _report(
     key: str,
     probes: list[_Probe],
@@ -578,9 +610,8 @@ def _report(
     for reason, names in sorted(
         groups.items(), key=lambda entry: (-len(entry[1]), entry[0])
     ):
-        shown = ", ".join(names if replay else names[:10])
-        more = f" and {len(names) - 10} more" if not replay and len(names) > 10 else ""
-        listed.append(f"{text.code(text.short(reason, 260))} — {shown}{more}")
+        shown = _listed_names(names, full=bool(replay))
+        listed.append(f"{text.code(text.short(reason, 260))} — {shown}")
     intro = [
         f"The coverage workflow could not verify {text.count(len(probes), 'probe')}. "
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
@@ -1127,15 +1158,58 @@ def _missing_checks(
         yield failure
 
 
+def _abbreviated_slang_checks(
+    checks: list[str], items: frozenset[str]
+) -> dict[str, str]:
+    """Match one abbreviated list only when the complete inventory reproduces it."""
+    abbreviated = [line for line in checks if line.endswith(" more")]
+    if len(abbreviated) != 1:
+        return {}
+    (short,) = abbreviated
+    names = {}
+    for item in sorted(items):
+        route = item.split("/", 2)[-1] if item.startswith("validator/") else item
+        parts = route.split("/", 3)
+        if (
+            len(parts) != 4
+            or parts[0] != "slang"
+            or parts[1] not in ("input", "output")
+        ):
+            return {}
+        language, direction, category, name = parts
+        label = _Probe(language, direction, name, category, "").description()
+        if label in names:
+            return {}
+        names[label] = item
+    for line in checks:
+        if line != short:
+            for label in line.partition(" — ")[2].split(", "):
+                if names.pop(label, None) is None:
+                    return {}
+    reason, _, shown = short.partition(" — ")
+    if shown != _listed_names(list(names)):
+        return {}
+    return dict.fromkeys(names.values(), reason)
+
+
 def previous_validator_items(
     key: str, body: str, items: frozenset[str]
 ) -> frozenset[str]:
     """An earlier missing-checker report recorded just the program, without the tool."""
-    if any(item.startswith("validator/") for item in items):
+    # Slang source checks used plain markers even alongside a tool-specific
+    # slangc outage. Only upgrade those when the listed secondary tool agrees.
+    mixed = any(item.startswith("validator/") for item in items)
+    if mixed and key != make_key("probe", "slang", "validator"):
         return items
     body = body.replace("\r\n", "\n")
     checks = (
         body.partition("### Affected checks\n\n")[2].partition("\n\n")[0].splitlines()
+    )
+
+    remainder = (
+        _abbreviated_slang_checks(checks, items)
+        if key == make_key("probe", "slang", "validator")
+        else {}
     )
 
     def previous(item: str) -> str:
@@ -1153,14 +1227,16 @@ def previous_validator_items(
             "",
             source="" if row else first,
         )
-        # A single outage can abbreviate a long list. In a mixed report only
-        # migrate programs explicitly listed under this compiler's diagnostic.
-        for tool in validator_commands(target):
+        # In a mixed report require an explicit entry or a unique reconstructed list.
+        for tool in probe.possible_validators():
+            if mixed and tool not in validators.SLANG_SOURCE_TARGETS.values():
+                continue
             if not row and key != make_key("pair-check", tool):
                 continue
-            if any(
-                line.startswith(f"- `{tool} is not installed` — ")
-                and (len(checks) == 1 or probe.description() in line)
+            reason = f"- `{tool} is not installed`"
+            if remainder.get(item) == reason or any(
+                line.startswith(reason + " — ")
+                and ((not mixed and len(checks) == 1) or probe.description() in line)
                 for line in checks
             ):
                 return replace(probe, missing_tool=tool).item
