@@ -1,0 +1,1 @@
+- Slang structured buffers with `bool2`, `bool3` or `bool4` elements now compile to valid SPIR-V. They keep the original strides, including 12 bytes for HLSL `bool3`.
