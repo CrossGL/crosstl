@@ -45,8 +45,8 @@
 //   A buffer lives in descriptor set 0 unless its binding names another set. `in`/`out`/`inout` buffers are
 //   storage buffers: for `in`/`inout` the file is uploaded, for `out`/`inout` the buffer is written back to the
 //   same path (an `out` buffer needs :<bytes>). A `uniform` buffer is a uniform buffer uploaded from the file.
-//   A storage-buffer array binds consecutive elements as separate files, e.g. `1.7[0]:in:a 1.7[1]:in:b`.
-//   Start at [0] and supply every element in order. No array binding can share a job with an address table.
+//   A storage or uniform buffer array binds consecutive elements as separate files, e.g. `1.7[0]:in:a 1.7[1]:in:b`.
+//   Start at [0] and supply every element of the same descriptor type in order. Arrays exclude address tables.
 //   An `addresses` buffer is a storage buffer that holds the 64-bit device address of every buffer, in the order of
 //   the arguments; its file is not read. `uniform-addresses` binds the same table as a uniform buffer.
 //   `spec0:<word>` overrides specialization ID 0 with eight hexadecimal digits (one 32-bit scalar).
@@ -1297,7 +1297,7 @@ int main(int argc, char **argv) {
   Buf *bufs = calloc((size_t)(argc - 6), sizeof(Buf));
   const char *push_path = NULL, *readback = NULL;
   Res *res = NULL;
-  int nr = 0, use_addresses = 0, specialize = 0, buffer_arrays = 0;
+  int nr = 0, use_addresses = 0, specialize = 0, storage_arrays = 0, uniform_arrays = 0;
   uint32_t word = 0;
   for (int a = 6; !callable && a < argc; a++) {
     if (!strncmp(argv[a], "spec0:", 6)) {
@@ -1354,7 +1354,8 @@ int main(int argc, char **argv) {
       return 1;
     }
     use_addresses |= buf->addresses;
-    buffer_arrays |= buf->array;
+    storage_arrays |= buf->array && !buf->uniform;
+    uniform_arrays |= buf->array && buf->uniform;
     buf->mode = buf->addresses ? 0 : !strcmp(m, "in") || buf->uniform ? 1 : !strcmp(m, "out") ? 2 : 3;
     strncpy(buf->path, p, sizeof buf->path - 1);
     if (buf->array) {
@@ -1376,7 +1377,7 @@ int main(int argc, char **argv) {
     printf("error readback needs one single-sample, single-level storage image binding or one texel buffer\n");
     return 1;
   }
-  if (buffer_arrays && use_addresses) {
+  if ((storage_arrays || uniform_arrays) && use_addresses) {
     printf("error buffer arrays cannot use address tables\n");
     return 1;
   }
@@ -1385,14 +1386,14 @@ int main(int argc, char **argv) {
     uint32_t set = i < nb ? bufs[i].set : res[i - nb].set;
     uint32_t binding = i < nb ? bufs[i].binding : res[i - nb].binding;
     if (i < nb && bufs[i].array) {
-      if (bufs[i].uniform) {
-        printf("error only storage buffers can use array elements\n");
-        return 1;
-      }
       if (bufs[i].element) {
         if (!i || !bufs[i - 1].array || bufs[i - 1].set != set || bufs[i - 1].binding != binding ||
             bufs[i - 1].element + 1 != bufs[i].element) {
           printf("error buffer array %u.%u must start at [0] and use consecutive elements\n", set, binding);
+          return 1;
+        }
+        if (bufs[i - 1].uniform != bufs[i].uniform) {
+          printf("error buffer array %u.%u mixes uniform and storage buffers\n", set, binding);
           return 1;
         }
         continue;
@@ -1700,9 +1701,9 @@ int main(int argc, char **argv) {
     printf("unavailable the device has no buffer device addresses\n");
     return VKRUN_UNAVAILABLE;
   }
-  // The array fixtures use both runtime-sized tables and non-uniform storage-buffer indices.
-  if (buffer_arrays && (!f12.runtimeDescriptorArray || !f12.shaderStorageBufferArrayNonUniformIndexing ||
-                        !features.features.shaderStorageBufferArrayDynamicIndexing)) {
+  // Storage fixtures index runtime-sized tables. Fixed uniform arrays with literal indices need neither feature.
+  if (storage_arrays && (!f12.runtimeDescriptorArray || !f12.shaderStorageBufferArrayNonUniformIndexing ||
+                         !features.features.shaderStorageBufferArrayDynamicIndexing)) {
     printf("unavailable the device lacks storage-buffer array indexing\n");
     return VKRUN_UNAVAILABLE;
   }
@@ -1779,8 +1780,14 @@ int main(int argc, char **argv) {
     pool[lb[i].descriptorType] += 1;
   }
   uint32_t storage_count = pool[VK_DESCRIPTOR_TYPE_STORAGE_BUFFER];
-  if (buffer_arrays && (storage_count > props.limits.maxPerStageDescriptorStorageBuffers ||
-                        storage_count > props.limits.maxDescriptorSetStorageBuffers)) {
+  uint32_t uniform_count = pool[VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER];
+  if (uniform_arrays && (uniform_count > props.limits.maxPerStageDescriptorUniformBuffers ||
+                         uniform_count > props.limits.maxDescriptorSetUniformBuffers)) {
+    printf("unavailable too many uniform-buffer descriptors\n");
+    return VKRUN_UNAVAILABLE;
+  }
+  if (storage_arrays && (storage_count > props.limits.maxPerStageDescriptorStorageBuffers ||
+                         storage_count > props.limits.maxDescriptorSetStorageBuffers)) {
     printf("unavailable too many storage-buffer descriptors\n");
     return VKRUN_UNAVAILABLE;
   }
