@@ -38,8 +38,9 @@
 //   4x4 RGBA32F image. The output contains the four tightly packed images in sample-index order.
 //   Use --draw-standard-samples instead for shaders which depend on Vulkan's standard sample locations.
 //
-// usage: vkrun --callable <raygen.spv> <callable.spv> <raygen-entry> <output> <audit> <seed> [--vulkan-memory-model]
-//   Launch one ray. Callable index zero selects the callable shader's main entry.
+// usage: vkrun --callable <raygen.spv> <callable.spv> <entry> <output> <audit> <seed> [--vulkan-memory-model] [--callee]
+//   Launch one ray. By default <entry> selects the ray generator and callable index zero uses main.
+//   With --callee, the ray generator uses main and <entry> selects the callable shader instead.
 //   Set zero binding zero holds eight result words. Binding one gives only the callable access to a 34-word
 //   log initialized with the seed (eight hexadecimal digits), a zero invocation count and 32 guard words.
 //
@@ -528,7 +529,28 @@ typedef struct {
   const char *task;
 } DrawPass;
 
-static VkShaderModule stage_module(VkDevice dev, const char *path, uint32_t i) {
+// The callee probe selects a symbol in a single-entry module. Check the
+// exact validated bytes used to create each stage, before pipeline creation.
+static int ray_entry(const VkShaderModuleCreateInfo *module, uint32_t model, const char *name) {
+  const uint32_t *code = module->pCode;
+  const size_t count = module->codeSize / sizeof(uint32_t);
+  if (count < 5 || code[0] != 0x07230203u) return 0;
+  int found = 0;
+  for (size_t i = 5; i < count;) {
+    const size_t words = code[i] >> 16;
+    if (!words || words > count - i) return 0;
+    if ((code[i] & 0xffffu) == 15) { // OpEntryPoint
+      if (found || words < 4 || code[i + 1] != model) return 0;
+      const char *entry = (const char *)(code + i + 3);
+      if (!memchr(entry, 0, (words - 3) * sizeof(uint32_t)) || strcmp(entry, name)) return 0;
+      found = 1;
+    }
+    i += words;
+  }
+  return found;
+}
+
+static VkShaderModule load_stage(VkDevice dev, const char *path, uint32_t i, uint32_t model, const char *entry) {
   VkShaderModule shader;
   VkShaderModuleCreateInfo module = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
   module.pCode = read_file(path, &module.codeSize);
@@ -536,9 +558,18 @@ static VkShaderModule stage_module(VkDevice dev, const char *path, uint32_t i) {
     printf("error invalid SPIR-V stage %u\n", i);
     exit(1);
   }
+  if (model && !ray_entry(&module, model, entry)) {
+    free((void *)module.pCode);
+    printf("error mismatched callable pipeline entry at stage %u\n", i);
+    exit(1);
+  }
   CHECK(vkCreateShaderModule(dev, &module, NULL, &shader));
   free((void *)module.pCode);
   return shader;
+}
+
+static VkShaderModule stage_module(VkDevice dev, const char *path, uint32_t i) {
+  return load_stage(dev, path, i, 0, NULL);
 }
 
 static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const char *fragment, const char *entry,
@@ -1178,6 +1209,7 @@ static int procedural_ray(RayRoute route) {
 typedef struct {
   int memory_model;
   int scene_first;
+  int callee;
   int query;
   const char *intersection, *closest;
 } RayOptions;
@@ -1311,11 +1343,14 @@ static int run_ray_stages(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   VkPipelineLayoutCreateInfo plci = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsLayout, 0, NULL};
   VkPipelineLayout layout;
   CHECK(vkCreatePipelineLayout(dev, &plci, NULL, &layout));
+  const char *caller_entry = miss || procedural || options.callee ? "main" : entry;
+  const char *other_entry = miss || options.callee ? entry : "main";
+  // SPIR-V execution models RayGenerationKHR and CallableKHR.
   VkPipelineShaderStageCreateInfo stages[4] = {
       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_RAYGEN_BIT_KHR,
-       stage_module(dev, caller, 0), miss || procedural ? "main" : entry, NULL},
-      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, secondary_stage, stage_module(dev, secondary, 1),
-       miss ? entry : "main", NULL}};
+       load_stage(dev, caller, 0, options.callee ? 5313 : 0, caller_entry), caller_entry, NULL},
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, secondary_stage,
+       load_stage(dev, secondary, 1, options.callee ? 5318 : 0, other_entry), other_entry, NULL}};
   VkRayTracingShaderGroupCreateInfoKHR groups[3];
   for (uint32_t j = 0; j < 2; j++) {
     groups[j] = (VkRayTracingShaderGroupCreateInfoKHR){VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
@@ -1539,6 +1574,10 @@ int main(int argc, char **argv) {
   }
   if (ray && next < argc && !strcmp(argv[next], "--vulkan-memory-model")) {
     ray_options.memory_model = 1;
+    next++;
+  }
+  if (ray == RAY_CALLABLE && next < argc && !strcmp(argv[next], "--callee")) {
+    ray_options.callee = 1;
     next++;
   }
   if (ray == RAY_PAYLOAD && next < argc && !strcmp(argv[next], "--scene-first")) {

@@ -350,6 +350,7 @@ def _ray_stages(job, stage):
     if type(job.get("vulkan_memory_model", False)) is not bool:
         raise ValueError("Expected a Boolean Vulkan memory model selection")
     options = {
+        "callee_entry": stage == "callable",
         "scene_first": stage == "payload",
         "ray_query": stage == "payload" or procedural,
     }
@@ -384,6 +385,8 @@ def _ray_stages(job, stage):
         args.extend([job["intersection"], job["closest"]])
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
+    if job.get("callee_entry"):
+        args.append("--callee")
     if job.get("scene_first"):
         args.append("--scene-first")
     if job.get("ray_query"):
