@@ -322,10 +322,19 @@ def check_values(program, report, entry_point=None, *, lowering=False):
     elif isinstance(program, A.ShaderNode):
         values = _CheckedValues(program, report.target, entry_point, lowering)
         values.run_program()
-        if lowering and values.shared_names and report.target not in {"cgl", "crossgl"}:
-            # A generator that looks up a call by name alone could otherwise
-            # pass three arguments to a user function declared with just one.
-            rename_functions(program, values.shared_names, by_arity=True)
+        names = values.shared_names
+        if lowering and names and report.target not in {"cgl", "crossgl"}:
+            # Separate calls to a user function from library calls that only
+            # match by name. WGSL already maps aliases like lerp to a distinct
+            # built-in (mix), and escapes a shadowing declaration with "_".
+            if report.target == "wgsl":
+                from ..codegen.wgsl_codegen import WGSLCodeGen
+
+                aliases = WGSLCodeGen.FUNCTION_NAME_MAP
+                names = {name for name in names if aliases.get(name, name) == name}
+                rename_functions(program, names, by_arity=True, suffix="_")
+            else:
+                rename_functions(program, names, by_arity=True)
 
 
 class _CheckedValues(ShapeWalker):
