@@ -76,3 +76,44 @@ def run_code(tmp_path, language, code, buffers, groups, dx_layout=False):
             reason = "\n".join(diagnostics) or "no compiler diagnostics"
             pytest.fail(f"{language} produced no SPIR-V: {reason}")
     return _run(tmp_path, env, assembly, buffers, groups)
+
+
+def implicit_tile_layout(assembly: str) -> str:
+    """Link Naga's fixed local float tiles for the Vulkan pointer test.
+
+    Naga 30 gives even workgroup arrays a buffer stride (gfx-rs/wgpu#7696).
+    Vulkan requires implicit layout there. A function-local array can share
+    the tile type, but a buffer or aggregate must keep its original layout.
+    """
+    if "SPV_KHR_workgroup_memory_explicit_layout" in assembly:
+        return assembly
+    lines = assembly.splitlines(keepends=True)
+    floats, arrays, pointers, tiles = set(), {}, {}, set()
+    shared, entries = set(), []
+    for line in lines:
+        words = line.split()
+        if words[:1] == ["OpEntryPoint"]:
+            entries.append(words[1])
+        if len(words) < 4 or words[1] != "=":
+            continue
+        result, _, opcode, *args = words
+        if opcode == "OpTypeFloat" and args == ["32"]:
+            floats.add(result)
+        elif opcode == "OpTypePointer" and args[0] in {"Function", "Workgroup"}:
+            if args[0] == "Workgroup":
+                pointers[result] = args[1]
+        elif opcode == "OpVariable" and args[1] == "Workgroup":
+            tiles.add(args[0])
+        elif opcode.startswith("OpType"):
+            if opcode == "OpTypeArray":
+                arrays[result] = args[0]
+            shared.update(args)
+    if entries != ["GLCompute"]:
+        return assembly
+    local = {
+        array
+        for pointer, array in pointers.items()
+        if pointer in tiles and array not in shared and arrays.get(array) in floats
+    }
+    strides = {("OpDecorate", array, "ArrayStride", "4") for array in local}
+    return "".join(line for line in lines if tuple(line.split()) not in strides)
