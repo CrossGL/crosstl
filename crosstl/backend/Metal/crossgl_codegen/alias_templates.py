@@ -853,6 +853,12 @@ class MetalAliasTemplateMixin:
         canonical_arguments = tuple(
             self.canonical_struct_template_argument(argument) for argument in arguments
         )
+        # The standard parser reads the owner literally before the first
+        # angle. A converter with other spellings must see every candidate.
+        literal_owner = (
+            getattr(self.alias_template_instance_parts, "__func__", None)
+            is MetalAliasTemplateMixin.alias_template_instance_parts
+        )
         for tier in self._alias_lookup_tiers(owner_name):
             exact = []
             primary = []
@@ -861,6 +867,8 @@ class MetalAliasTemplateMixin:
                     qualified_name,
                     nodes,
                 ) in self.alias_template_structs_by_qualified_name.items():
+                    if literal_owner and candidate_name not in qualified_name:
+                        continue
                     candidate_instance = self.alias_template_instance_parts(
                         qualified_name
                     )
