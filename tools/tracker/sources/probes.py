@@ -235,6 +235,8 @@ def validator_items(
 ) -> tuple[str, ...]:
     """List compiler evidence for this program, including earlier checker identities."""
     commands = validator_commands(language, None if source else feature)
+    if language == "wgsl" and feature.get("validation_target") == "tint":
+        commands += ("tint",)
     profile = feature.get("rust_profile")
     reasons = feature.get("unrun")
     blocked = isinstance(reasons, list) and _NATIVE_DRAW in reasons
@@ -499,6 +501,8 @@ class _Probe:
     def possible_validators(self) -> tuple[str, ...]:
         # A missing secondary compiler leaves no successful validation_target.
         commands = validator_commands(self.language)
+        if self.language == "wgsl":
+            return validators.toolchain("wgsl")
         if self.language == "rust":
             return (*commands, "spirv-val")
         if not self.source and _preview_probe(self.language, self.category):
@@ -779,6 +783,8 @@ def _report(
             cause += f" (slangc output checked as {probe.validation_target.upper()} by {compiler})"
         if probe.check == "timeout" and probe.validation_tool == "dxc-preview":
             cause = "DXC Preview for Shader Model 6.10 reported " + cause
+        elif probe.check == "timeout" and probe.validation_tool == "tint":
+            cause = "Tint check timed out. " + cause
         if probe.reason in (_NATIVE_DRAW, _RUST_DRAW):
             role = "native" if probe.reason == _NATIVE_DRAW else "translated"
             cause = f"Missing spirv-val for the {role} Rust derivative draw"
@@ -1488,6 +1494,8 @@ def previous_validator_items(
         "probe/slang/validator": tuple(validators.SLANG_SOURCE_TARGETS.values()),
         "probe/rust/validator": ("spirv-val",),
         "probe/hlsl/validator": ("dxc-preview",),
+        "probe/wgsl/validator": ("tint",),
+        "pair-check/tint": ("tint",),
         "pair-check/spirv-val": ("spirv-val",),
     }
     if mixed and key not in secondary:
@@ -1707,11 +1715,11 @@ def rows(
             probe.observe_validator(row, feature, observed, seen)
             if profile := missing_derivative_validator(row, feature):
                 gap = probe.missing_draw(profile)
-            elif timed_out(row, feature):
+            elif tool := timed_out(row, feature):
                 gap = replace(
                     probe,
                     check="timeout",
-                    validation_tool=_preview_checker(language, feature),
+                    validation_tool=_preview_checker(language, feature) or tool,
                 )
             elif feature["outcome"] == "untested" and (
                 detail.startswith(
@@ -2034,7 +2042,7 @@ def matrix(
                 continue
             if tool := timed_out(cell, feature):
                 groups[make_key("pair-check", tool)].append(
-                    replace(probe, check="timeout")
+                    replace(probe, check="timeout", validation_tool=tool)
                 )
                 continue
             if feature["outcome"] in _MEASURED:

@@ -132,10 +132,12 @@ def _score(group: list[Result]) -> dict:
 def timed_out(entry: dict, feature: dict) -> str:
     """The checker with no verdict, independent of the reported score and diagnostic text."""
     tool = feature.get("validation_timeout")
+    # A WGSL result keeps Naga as the family checker even when Tint timed out.
+    family = validators.TOOLS.get(entry.get("target") or entry.get("language"))
     if (
         tool
-        and tool == validators.TOOLS.get(entry.get("target") or entry.get("language"))
-        and feature.get("validator", entry.get("validator", tool)) == tool
+        and (tool == family or (family == "naga" and tool == "tint"))
+        and feature.get("validator", entry.get("validator", family)) == family
         and feature.get("outcome") in ("untested", "wrong")
         and not any(
             feature.get(key)
@@ -147,8 +149,16 @@ def timed_out(entry: dict, feature: dict) -> str:
 
 
 def _validation_target(result: Result) -> str:
-    """The compiler target of a direct probe, independent of its runtime."""
+    """The compiler target of the validated probe, independent of its runtime."""
     feature = result.feature
+    if (
+        (result.into or feature.language) == "wgsl"
+        and result.validator == "naga"
+        and result.outcome == "supported"
+        and result.tint_checked
+        and not result.validation_timeout
+    ):
+        return "tint"
     if result.into or result.direction not in DIRECTIONS:
         return ""
     if (
