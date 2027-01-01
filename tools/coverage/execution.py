@@ -144,7 +144,7 @@ from . import (
     wgsl_samples,
     workgroup_barrier,
 )
-from .model import PAIR, Feature, Param, Result, Signature, Type
+from .model import DEFAULT_WORKERS, PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .slang_heaps import SlangHeapProbe
 from .storage_probes import (
@@ -169,9 +169,6 @@ DIRECT_PAIRS = {
     ("gles", "opencl"): opencl_from_gles,
     **{(origin, "opencl"): vulkan_to_opencl for origin in vulkan_to_opencl.LANGUAGES},
 }
-
-# Runtime comparisons and driver links can both launch native compiler processes.
-DEFAULT_WORKERS = 4
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
