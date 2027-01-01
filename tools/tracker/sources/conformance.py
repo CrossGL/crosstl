@@ -404,6 +404,13 @@ def _measurement(
     if not inputs:
         return item, outcome
     if not expected or inputs == _inputs(expected):
+        if expected and outcome == "observed" and expected.get("outcome") != outcome:
+            from tests.conformance import scoreboard
+
+            # A negative control can demonstrate a repaired buffer guard.
+            # Dropping a required numerical check cannot demonstrate recovery.
+            if not scoreboard.improves(identity, expected.get("outcome"), outcome):
+                return item, outcome
         # Earlier reports used a cell marker without an input hash.
         observed.update((identity, item))
         if outcome == "refused" and expected.get("outcome") in _ACCEPTED:
