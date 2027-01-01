@@ -13,7 +13,9 @@ these scans treat strings exactly as the scans they replaced did.
 import re
 from bisect import bisect_left
 from functools import lru_cache
-from typing import Callable, Iterator, List, Optional, Sequence, Tuple
+from typing import Callable, Iterator, List, Optional, Sequence, Set, Tuple
+
+from .name_patterns import identifier_branches
 
 ReadString = Callable[[str, int], Tuple[str, int]]
 
@@ -406,28 +408,38 @@ def declaration_matches(
     yield from pattern.finditer(code, start)
 
 
-# ``<type> [const|volatile]... [*&] <name>`` before a declarator delimiter. ``type`` is a whole identifier, so a
-# declaration of one type name can never start inside a declaration of another (the name that ends a match is
-# followed by a delimiter, not by the identifier a declaration needs): one scan finds what a scan per type name
-# finds.
-_NAMED_TYPE_DECLARATION = re.compile(
-    r"\b(?P<type>[A-Za-z_]\w*)\b"
+# A declarator ends at punctuation, so its variable name cannot in turn
+# start a declaration. Only "const" or "volatile" can intervene as words
+# between the type and the variable name.
+_DECLARATOR = (
     r"(?:\s+(?:const|volatile)\b)*\s*"
     r"(?P<indirection>[*&]+)?\s*"
     r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
     r"(?=[;,)=\[{(])"
 )
+_NAMED_TYPE_DECLARATION = re.compile(r"\b(?P<type>[A-Za-z_]\w*)\b" + _DECLARATOR)
 _PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
 def _named_type_declaration_pattern(type_name: str) -> "re.Pattern[str]":
-    return re.compile(
-        rf"\b{re.escape(type_name)}\b"
-        r"(?:\s+(?:const|volatile)\b)*\s*"
-        r"(?P<indirection>[*&]+)?\s*"
-        r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
-        r"(?=[;,)=\[{(])"
-    )
+    return re.compile(rf"\b{re.escape(type_name)}\b" + _DECLARATOR)
+
+
+def _declarations_of(code: str, names: Set[str]) -> "re.Pattern[str]":
+    # A small set with a few initials lets the regex engine skip most
+    # of a large source before it needs to try the declarator pattern.
+    # Keep the first match of the general scan when a requested name
+    # could be a qualifier in an unrelated declaration.
+    if (
+        len(code) < 65_536
+        or len(names) > 64
+        or len({name[0] for name in names}) > 16
+        or "const" in names
+        or "volatile" in names
+        or sum(map(len, names)) > 1024
+    ):
+        return _NAMED_TYPE_DECLARATION
+    return re.compile(rf"(?P<type>{identifier_branches(sorted(names))})" + _DECLARATOR)
 
 
 def find_named_type_declarations(
@@ -446,7 +458,7 @@ def find_named_type_declarations(
         return [
             (match.group("type"), match)
             for match in declaration_matches(
-                _NAMED_TYPE_DECLARATION, code, excluded_spans
+                _declarations_of(code, names), code, excluded_spans
             )
             if match.group("type") in names
         ]
