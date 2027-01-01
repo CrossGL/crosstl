@@ -805,6 +805,7 @@ class VulkanSPIRVCodeGen(
         answers = getattr(self, "_inline_body_checks", None)
         if (
             answers is None
+            or type(self) is not VulkanSPIRVCodeGen
             or type(function_node) is not FunctionNode
             or function_node.generic_params
             or getattr(function_node, "_generic_substitutions", None)

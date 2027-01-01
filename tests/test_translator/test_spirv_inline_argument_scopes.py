@@ -206,3 +206,20 @@ def test_inline_answers_distinguish_overloads_and_generic_bindings():
     generator.current_generic_type_substitutions = {}
     generator.current_generic_function_substitutions = {"T": "int"}
     assert not reads(typed)
+
+
+def test_a_generator_extension_can_decide_reachability_per_call():
+    class Extension(VulkanSPIRVCodeGen):
+        reads_pointer = False
+
+        def function_parameter_has_reachable_use(self, function_node, parameter_name):
+            return self.reads_pointer
+
+    source = "shader Example { int fetch(int* p) { return p[0]; } }"
+    helper = Parser(Lexer(source).tokens).parse().functions[0]
+    generator = Extension()
+    generator._inline_body_checks = {}
+    check = generator.function_parameter_has_reachable_use
+    assert not generator.inline_body_check(check, helper, "p")
+    generator.reads_pointer = True
+    assert generator.inline_body_check(check, helper, "p")
