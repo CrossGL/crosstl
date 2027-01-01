@@ -146,6 +146,8 @@ class OpenGLGlobalInitializerMixin:
                 self.literal_int_constants[name] = literal_int_value
                 self.current_compile_time_int_constants[name] = literal_int_value
 
+        self.glsl_specialization_dependent_names = specialization_dependent_names
+
     def collect_glsl_specialization_dependent_constants(self, constants, dependent):
         pending = list(constants or [])
         changed = True
