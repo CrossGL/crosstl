@@ -457,3 +457,56 @@ def test_structural_container_cycle_is_not_a_shared_sibling():
     root.items = items
     with pytest.raises(RecursionError, match="cycle"):
         list(root.walk())
+
+
+def test_shared_declaration_walk_reuses_only_complete_matching_orders(monkeypatch):
+    program, helper = _program_with_dead_helper()
+    other, _ = _program_with_dead_helper()
+    whole = list(D._nodes(program))
+    skip = {id(helper)}
+    live = list(D._nodes(program, skip))
+    reads = []
+
+    def counted(node):
+        reads.append(node)
+        return id(node)
+
+    monkeypatch.setattr(D, "id", counted, raising=False)
+    with D.shared_child_lists():
+        partial = D._nodes(program)
+        assert next(partial) is program
+        partial.close()
+        assert list(D._nodes(program)) == whole
+        assert list(D._nodes(program, skip)) == live
+        reads.clear()
+        assert list(D._nodes(program)) == whole
+        assert list(D._nodes(program, skip.copy())) == live
+        assert not reads
+        skip.clear()
+        skip.add(id(program))
+        assert list(D._nodes(program, skip)) == []
+        assert list(D._nodes(program, {id(helper)})) == live
+        assert next(D._nodes(other)) is other
+        explicit = {}
+        assert list(D._nodes(program, children_of=explicit)) == whole
+        assert id(program) in explicit
+    program.functions.clear()
+    assert helper not in D._nodes(program)
+
+
+def test_removing_an_open_template_invalidates_program_walks():
+    from crosstl.translator import parse
+
+    program = parse("""shader S {
+        struct Unused<T> { T value; Missing scratch; }
+        void f() {}
+    }""")
+    template = program.structs[0]
+    skip = {id(program.functions[0])}
+    with D.shared_child_lists():
+        assert template in list(D._nodes(program))
+        assert template in list(D._nodes(program, skip))
+        D.refuse_undeclared_types(program, "rust")
+        assert template not in program.structs
+        assert template not in D._nodes(program)
+        assert template not in D._nodes(program, skip)
