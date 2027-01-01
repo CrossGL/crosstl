@@ -294,7 +294,10 @@ def _plan(
     """Return the actions, deferred findings and the scans under the keys selected for this run."""
     managed, copies = by_key(issues)
     scans = [
-        replace(scan, findings=[_keep_cell_key(f, managed) for f in scan.findings])
+        replace(
+            scan,
+            findings=[_keep_cell_key(f, managed) for f in scan.findings_for(managed)],
+        )
         for scan in scans
     ]
     wanted: dict[str, Finding] = {}

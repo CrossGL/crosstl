@@ -184,7 +184,10 @@ def verified_checks(data: dict, commit: str) -> dict[str, frozenset[str]]:
                 checked[scope].add(f"{prefix}/{item}")
                 checked[scope].update(
                     validator_items(
-                        language, f"{prefix}/{item}", feature, pair=route == "pair"
+                        language,
+                        f"{prefix}/{item}",
+                        feature,
+                        source=row["source"] if route == "pair" else "",
                     )
                 )
         # A merged HLSL probe can fail on one runtime and pass on another.
