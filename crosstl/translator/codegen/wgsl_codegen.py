@@ -1796,6 +1796,12 @@ class WGSLCodeGen(
         bit_function = self.BIT_FUNCTION_NAME_MAP.get(function_name)
         if bit_function is not None and not self.is_user_function_name(function_name):
             return self.generate_bit_function_call(node, function_name, bit_function)
+        if function_name in self.GEOMETRIC_CALLS and isinstance(
+            node.function, IdentifierNode
+        ):
+            geometric = self.generate_geometric_call(function_name, node.arguments)
+            if geometric is not None:
+                return geometric
         if (
             function_name == "faceforward"
             and node.arguments
