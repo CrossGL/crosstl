@@ -80,8 +80,12 @@ def resolve_instance_qualified_type_aliases(preprocessor: Any, code: str) -> str
         if not template.is_forward_declaration:
             owners.setdefault(template.name, []).append(template)
     replacements: list[tuple[int, int, str]] = []
+    # The spelling of an owner and its specializations belong to this source.
+    specializations = {}
+    key = preprocessor._struct_specialization_comparison_key
     for match in matches:
-        templates = owners.get(match.group("owner"), [])
+        owner = match.group("owner")
+        templates = owners.get(owner, [])
         if (
             len(templates) != 1
             or preprocessor._containing_span(match.start(), ignored) is not None
@@ -92,7 +96,10 @@ def resolve_instance_qualified_type_aliases(preprocessor: Any, code: str) -> str
         if member is None:
             continue
         arguments = preprocessor._split_top_level_commas(code[match.end() : close])
-        if _may_be_specialized(preprocessor, code, match.group("owner"), arguments):
+        if owner not in specializations:
+            specializations[owner] = _specialization_keys(preprocessor, code, owner)
+        keys = specializations[owner]
+        if keys is None or (keys and key(owner, arguments) in keys):
             continue
         target = _instance_alias_target(
             preprocessor, templates[0], arguments, member.group("member")
@@ -104,18 +111,17 @@ def resolve_instance_qualified_type_aliases(preprocessor: Any, code: str) -> str
     return preprocessor._apply_text_replacements(code, replacements)
 
 
-def _may_be_specialized(preprocessor, code, owner, arguments):
-    """Whether ``code`` has a specialization of ``owner`` for ``arguments``, or a partial one, which may match them."""
-    key = preprocessor._struct_specialization_comparison_key
+def _specialization_keys(preprocessor, code, owner):
+    """Explicit specializations in this source, or None if any arguments could match a partial declaration."""
+    keys = set()
     for match in re.finditer(rf"\b(?:struct|class)\s+{owner}\s*<", code):
         close = preprocessor._find_matching_angle(code, match.end() - 1)
         declared = code[max(0, match.start() - 80) : match.start()]
         if close is None or not _EXPLICIT_RE.search(declared):
-            return True
-        others = preprocessor._split_top_level_commas(code[match.end() : close])
-        if key(owner, others) == key(owner, arguments):
-            return True
-    return False
+            return None
+        arguments = preprocessor._split_top_level_commas(code[match.end() : close])
+        keys.add(preprocessor._struct_specialization_comparison_key(owner, arguments))
+    return keys
 
 
 def _instance_alias_target(preprocessor, template, arguments, member):
