@@ -1045,6 +1045,16 @@ class MetalFunctionDefinitionMixin:
                     return start, end
             return None
 
+        if cached.prefix_ends is not None:
+            # The first prefix to extend past position ends at the first
+            # possible match. Later spans can only start farther right.
+            index = bisect_right(cached.prefix_ends, position)
+            if index < len(spans):
+                start, end = spans[index]
+                if start <= position < end:
+                    return start, end
+            return None
+
         boundaries = cached.boundaries
         containing_spans = cached.containing_spans
         if boundaries is not None and containing_spans is not None:
@@ -1071,6 +1081,29 @@ class MetalFunctionDefinitionMixin:
                 starts=[start for start, _end in spans],
                 boundaries=None,
                 containing_spans=None,
+            )
+
+        # Nested declarations are still in source order. Prefix maxima
+        # preserve the first enclosing span, including ties at a start.
+        previous, furthest = spans[0]
+        prefix_ends = []
+        for start, end in spans:
+            if start < previous:
+                break
+            previous = start
+            if end > furthest:
+                furthest = end
+            prefix_ends.append(furthest)
+        else:
+            return _MetalContainingSpanLookup(
+                spans=spans,
+                span_count=len(spans),
+                first_span=spans[0],
+                last_span=spans[-1],
+                starts=None,
+                boundaries=None,
+                containing_spans=None,
+                prefix_ends=prefix_ends,
             )
 
         starts_by_position: Dict[int, List[int]] = {}
