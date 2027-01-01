@@ -105,6 +105,10 @@ class Scan:
     # Historical failures may identify new work, but never decide the state of an existing report.
     create_only: bool = False
 
+    def findings_for(self, managed: dict[str, Issue]) -> list[Finding]:
+        """Choose reports after the planner has resolved existing issue keys."""
+        return self.findings
+
     def owns(self, key: str) -> bool:
         return not self.create_only and any(
             key == name or (name.endswith("/") and key.startswith(name))
