@@ -248,6 +248,35 @@ def test_comment_tokens_are_skipped_as_trivia():
     assert ("COMPUTE", "compute") in tokens
 
 
+def test_plain_source_skips_directive_matching_but_keeps_line_breaks(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from crosstl.translator import lexer
+
+    def unexpected_match(line):
+        pytest.fail(f"scanned a line without directives or macros: {line!r}")
+
+    monkeypatch.setattr(
+        lexer,
+        "PREPROCESSOR_DIRECTIVE_RE",
+        SimpleNamespace(match=unexpected_match),
+    )
+    code = "\ufefffloat a;\r\nfloat b;\rfloat c;\u2028\n"
+    normalized = "float a;\nfloat b;\nfloat c;\n"
+    for options in ({"defines": {}}, {"file_path": tmp_path / "plain.cgl"}):
+        result = Lexer(code, **options)
+        assert result.code == normalized
+        assert result.get_tokens() == Lexer(normalized).get_tokens()
+
+
+def test_plain_source_still_expands_a_supplied_define():
+    assert (
+        Lexer("float x = VALUE;\n", defines={"VALUE": "2.5"}).code == "float x = 2.5;"
+    )
+
+
 def test_preprocessor_directives_are_preserved_without_defines():
     code = """
     #ifdef USE_RED
