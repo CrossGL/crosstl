@@ -10,6 +10,7 @@ from .model import Param, Signature, Type
 _IMAGE = "Image!(2D, type=f32, sampled)"
 _UV = Param(Type("float", (2,)))
 _XYZ = Param(Type("float", (3,)))
+_PROJECTIVE_DEPTH = Param(Type.other("ProjectiveDepth"))
 _RGBA = Type("float", (4,))
 _SEPARATE = (Param(Type.other(_IMAGE)), Param(Type.other("Sampler")))
 _DEPTH = (
@@ -40,11 +41,22 @@ class _Method(NamedTuple):
     def texture(self):
         return "textureProj" if self.projected else "texture"
 
+    @property
+    def route(self):
+        if self.shadow:
+            return "projected-shadow" if self.projected else "shadow"
+        return "texture"
+
     def matches(self, feature):
         if self.shadow:
             result = _FLOAT.type
-            inputs = (*self.resources, _UV, _FLOAT)
-            counterpart = (_SHADOW, _XYZ)
+            if self.projected:
+                # Rust receives (x, y, q) and a separate depth reference.
+                inputs = (*self.resources, _PROJECTIVE_DEPTH)
+                counterpart = (_SHADOW, Param(_RGBA))
+            else:
+                inputs = (*self.resources, _UV, _FLOAT)
+                counterpart = (_SHADOW, _XYZ)
         else:
             result = _RGBA
             position = _XYZ if self.projected else _UV
@@ -68,6 +80,15 @@ _METHODS = {
     "Image::sample_depth_reference": _Method(".sample_depth_reference", shadow=True),
     "Image::sample_depth_reference_with(bias)": _Method(
         ".sample_depth_reference_with", _PARAMS, shadow=True
+    ),
+    "Image::sample_depth_reference_with_project_coordinate": _Method(
+        ".sample_depth_reference_with_project_coordinate", projected=True, shadow=True
+    ),
+    "Image::sample_depth_reference_with_project_coordinate_with(bias)": _Method(
+        ".sample_depth_reference_with_project_coordinate_with",
+        _PARAMS,
+        projected=True,
+        shadow=True,
     ),
     "Image::sample_with(bias)": _Method(".sample_with", _PARAMS),
     "Image::sample_with_project_coordinate": _Method(
@@ -99,10 +120,10 @@ def gradient(dialects, feature, *, crossgl=False):
         raise ValueError("Expected a Rust 2D sample")
     method = _METHODS[feature.name]
     # CrossGL packs the reference into the third component. Rust takes it separately.
-    width = 3 if method.projected or method.shadow else 2
+    width = 2 + method.projected + method.shadow
     if crossgl:
         dialect = dialects["crossgl"]
-        extra = ", fin[i + 2u]" if width == 3 else ""
+        extra = "".join(f", fin[i + {i}u]" for i in range(2, width))
         bias = f", fin[i + {width}u]" if method.bias else ""
         result = "float" if method.shadow else "vec4"
         sampler = "sampler2DShadow" if method.shadow else "sampler2D"
@@ -119,7 +140,7 @@ def gradient(dialects, feature, *, crossgl=False):
     dialect = dialects["rust"]
     coord = "Vec3" if method.projected else "Vec2"
     result = "f32" if method.shadow else "Vec4"
-    divisor = ", fin[i + 2]" if method.projected else ""
+    divisor = f", fin[i + {width - 1}]" if method.projected else ""
     arguments = ["coord"] if method.combined else ["*u1", "coord"]
     if method.shadow:
         arguments.append("fin[i + 2]")
@@ -161,6 +182,12 @@ class _Draw(NamedTuple):
     @property
     def frames(self):
         if self.shadow:
+            if self.divisor is not None:
+                return (
+                    _PROJECTED_VARYING_DEPTH
+                    if self.texels_per_pixel
+                    else _PROJECTED_FIXED_DEPTH
+                )
             return _VARYING_DEPTH if self.texels_per_pixel else _FIXED_DEPTH
         return _FRAMES if self.divisor is None else _PROJECTED_FRAMES
 
@@ -187,8 +214,9 @@ _PROJECTED_BIAS = (
 
 def _schedule(method):
     if method.projected:
-        return _PROJECTED_BIAS if method.bias else _PROJECTED_DRAWS
-    schedule = _BIASED_DRAWS if method.bias else _DRAWS
+        schedule = _PROJECTED_BIAS if method.bias else _PROJECTED_DRAWS
+    else:
+        schedule = _BIASED_DRAWS if method.bias else _DRAWS
     if method.shadow:
         return tuple(draw._replace(shadow=True) for draw in schedule)
     return schedule
@@ -237,6 +265,23 @@ def _depth_frames(reference, wrapped):
 # varying coordinate, including the case where the gradient stays unchanged.
 _FIXED_DEPTH = _depth_frames(30 / 64, 30 / 64)
 _VARYING_DEPTH = _depth_frames(26 / 64, 16 / 64)
+
+
+def _projected_depth_frames(varying):
+    # At the first position the two q values select 14/64 and 7/64.
+    # With a varying, q=2 and bias +1 reach 19/64 at level one.
+    reference, step = (38 / 64, 2**-24) if varying else (14 / 64, 2**-26)
+    return (
+        (2, 0, 0, reference - step),
+        (2, 0, 0, reference),
+        (2, 0, 0, reference + step),
+        (-3, 11, 0, 38 / 64),
+        (-3, 11, 1, 38 / 64),
+    )
+
+
+_PROJECTED_FIXED_DEPTH = _projected_depth_frames(False)
+_PROJECTED_VARYING_DEPTH = _projected_depth_frames(True)
 _GUARD = struct.pack("<32I", *(0x7F000000 + i for i in range(32)))
 _CLEAR = struct.pack("<4f", -11, -12, -13, -14)
 _PIXELS = bytes(16) + 15 * _CLEAR
@@ -255,12 +300,16 @@ def layout(name, side):
 def _coordinates(frame, draw):
     x, y = frame[:2]
     if draw.shadow:
-        extra = (frame[3], 13 if draw.bias is None else draw.bias)
+        extra = (frame[3],)
+        if draw.divisor is not None:
+            extra += (draw.divisor,)
+        extra += (13 if draw.bias is None else draw.bias,)
     elif draw.divisor is None:
         extra = (-81 if draw.bias is None else draw.bias, 13)
     else:
         extra = (draw.divisor, 13 if draw.bias is None else draw.bias)
-    return struct.pack("<4f", (x + 0.5) / 4, (y + 0.5) / 4, *extra) + _GUARD
+    coords = ((x + 0.5) / 4, (y + 0.5) / 4, *extra)
+    return struct.pack(f"<{len(coords)}f", *coords) + _GUARD
 
 
 def _texel(frame, draw):
@@ -284,7 +333,8 @@ def _value(frame, draw):
         # Compute the depth independently of the uploaded bytes. The sampler
         # passes when the reference is less than or equal to that texel.
         depth = (7 * index + 29 * frame[2] + 5 * level) % 61 / 64
-        return struct.pack("<f", float(frame[3] <= depth)) + b"\xa5" * 12
+        reference = frame[3] / (draw.divisor or 1)
+        return struct.pack("<f", float(reference <= depth)) + b"\xa5" * 12
     image = {"dimension": "2D", "format": "rgba32f"}
     texels = glsl_resources.texels(image, frame[2], level)
     return texels[16 * index : 16 * (index + 1)]
@@ -478,7 +528,7 @@ def run(items, runtime, device, root, fixture):
                     binary,
                     symbol,
                     1,
-                    route="shadow" if method.shadow else "texture",
+                    route=method.route,
                     vulkan_memory_model=True,
                 )
                 _prepare(directory, resources, frame, draw)

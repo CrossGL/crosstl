@@ -819,6 +819,15 @@ values on either side. Repeat a wrapped coordinate with two sets of depth data. 
 all references fixed across the varying bias trials. Only the first scalar in the
 output buffer may change.
 
+For projected shadow comparisons the original buffer packs x, y, the depth reference
+and the divisor in that order. A fifth word holds the bias when present. Check a single
+`OpImageSampleProjDrefImplicitLod` whose coordinate ends with `fin[3]`, whose reference
+is `fin[2]` and whose optional bias is `fin[4]`. Apply [Vulkan projection](https://docs.vulkan.org/spec/latest/chapters/textures.html#textures-projection)
+to both coordinates and the reference. At the same input position the selected
+depths are 14/64 and 7/64 for divisors one and two. The reference 14/64 must pass
+at both, and the next binary32 value must fail. Repeat with a varying to test mip
+selection after projection and bias.
+
 GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
 samples separately. Check two explicit sample indices or two signed offsets per fragment,
 including the conversion from Slang's sixteenths of a pixel. Reject dynamic or out-of-range

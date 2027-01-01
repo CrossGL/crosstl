@@ -8,6 +8,7 @@ _SAMPLES = {
     "OpImageSampleImplicitLod",
     "OpImageSampleProjImplicitLod",
     "OpImageSampleDrefImplicitLod",
+    "OpImageSampleProjDrefImplicitLod",
 }
 
 # Restrict the guard to rust-gpu's ordinary slice checks and its optional
@@ -141,7 +142,9 @@ def _sample(
         if len(parameter) != 1 or returns != [parameter]:
             raise InterfaceChanged("Expected the sampled texel unchanged")
         op, args = definitions[args[2]]
-    if shadow:
+    if shadow and projected:
+        expected = "OpImageSampleProjDrefImplicitLod"
+    elif shadow:
         expected = "OpImageSampleDrefImplicitLod"
     elif projected:
         expected = "OpImageSampleProjImplicitLod"
@@ -157,7 +160,7 @@ def _sample(
         )
     if shadow and loads.get(args[3]) != ("0", "2"):
         raise InterfaceChanged("Expected the reference read from the third input word")
-    bias_slot = "3" if projected or shadow else "2"
+    bias_slot = str(2 + projected + shadow)
     if biased and (args[-2] != "Bias" or loads.get(args[-1]) != ("0", bias_slot)):
         raise InterfaceChanged("Expected the bias read from the final sampling input")
     # Bind the operation itself to the reflected resources. A read of an
@@ -176,8 +179,10 @@ def _sample(
     op, coordinates = definitions[args[2]]
     if op != "OpCompositeConstruct" or len(coordinates) != 3 + projected:
         raise InterfaceChanged("Unexpected sample coordinate width")
-    if projected and loads.get(coordinates[3]) != ("0", "2"):
-        raise InterfaceChanged("Expected the divisor read from the third input word")
+    if projected and loads.get(coordinates[3]) != ("0", "3" if shadow else "2"):
+        raise InterfaceChanged(
+            "Expected the divisor read from the last coordinate word"
+        )
     used = set()
     for key in coordinates[1:3]:
         inputs = [key]
@@ -187,7 +192,7 @@ def _sample(
                 raise InterfaceChanged("Expected a varying sample coordinate")
             inputs = args[1:]
         # Let a swapped axis reach the device and fail the independent texel check.
-        if any(loads.get(k) in (("0", "2"), ("0", "3")) for k in inputs):
+        if any(loads.get(k) in (("0", "2"), ("0", "3"), ("0", "4")) for k in inputs):
             raise InterfaceChanged(
                 "Unexpected divisor, depth reference or bias in the sample numerators"
             )
@@ -258,7 +263,7 @@ def entry(
         raise InterfaceChanged("Unexpected sampling initializer")
     decorations = _unique(lines, "OpDecorate", "OpMemberDecorate")
     if shadow:
-        if projected or (image, sampler) not in ((8, 9), (2, 3)):
+        if (image, sampler) not in ((8, 9), (2, 3)):
             raise InterfaceChanged("Unexpected shadow sampler layout")
         images = [args for op, args in definitions.values() if op == "OpTypeImage"]
         if (
