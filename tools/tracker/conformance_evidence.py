@@ -43,6 +43,8 @@ def _execution_error(row: dict) -> str:
         return "invalid comparison counts"
     if row.get("numericalMatch") is not (wrong == 0):
         return "comparison contradicts numericalMatch"
+    if row["outcome"] == "diverged":
+        return "" if wrong and any(readings.values()) else "no measured mismatch"
     if row["outcome"] == "observed":
         return (
             "an observation has a required source rule"
@@ -186,6 +188,55 @@ def _error(row: dict) -> str:
     if outcome == "compiled-only":
         return "device profile has no execution"
     return _execution_error(row)
+
+
+def confirmed_translation(row: dict) -> bool:
+    """Require complete evidence before separating a regression from a driver limit."""
+    if (
+        row["route"] != "translated"
+        or row["target"] not in {"glsl", "metal", "hlsl", "spirv"}
+        or row["runtime"].startswith("compile-only@")
+    ):
+        return False
+    outcome = row["outcome"]
+    if outcome in {"preserved", "diverged"}:
+        return not _error(row)
+    steps = row.get("validation")
+    if not (
+        row.get("translation", {}).get("status") == "translated"
+        and _digest(row.get("artifactSHA256"))
+        and steps
+        and _compiler_checks(row, steps)
+        and "outputSHA256" not in row
+        and "numericalMatch" not in row
+    ):
+        return False
+    if outcome == "invalid":
+        failed = steps[-1]
+        if not (
+            "execution" not in row
+            and failed.get("status") == "rejected"
+            and type(failed.get("returncode")) is int
+            and failed["returncode"] > 0
+            and failed.get("log", "").strip()
+        ):
+            return False
+        steps = steps[:-1]
+    else:
+        execution = row.get("execution", {})
+        if (
+            outcome != "driver-rejected"
+            or execution.get("status") != outcome
+            or execution.get("runtime", row["runtime"]) != row["runtime"]
+            or not execution.get("message", "").strip()
+        ):
+            return False
+    return all(
+        step.get("status") == "accepted"
+        and type(step.get("returncode")) is int
+        and step["returncode"] == 0
+        for step in steps
+    )
 
 
 def _valid_failure_details(row: dict) -> bool:
