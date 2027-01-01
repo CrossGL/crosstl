@@ -26,7 +26,6 @@ from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..literal_arguments import type_literal_arguments
-from ..logical_wave_operations import write_logical_wave_operations
 from ..lower import Lowerer
 from ..metal_double_calls import drop_unused_double_overloads
 from ..metal_double_copies import copy_double_words
@@ -37,7 +36,6 @@ from ..narrow_arithmetic import wrap_narrow_arithmetic
 from ..overload_arguments import convert_overload_arguments
 from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import rename_small_overloads, rename_wide_overloads
-from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
 from ..resource_shadows import rename_resource_shadows
@@ -47,7 +45,6 @@ from ..slang_wide_comparisons import compare_wide_constants
 from ..small_float_conversions import write_small_float_conversions
 from ..software_doubles import compute_doubles_in_integers
 from ..spirv_instructions import refuse_spirv_instructions
-from ..subgroup_rotations import lower_wave_rotations
 from ..threadgroup_memory import place_threadgroup_memory
 from ..transposed_products import multiply_before_transposing
 from ..unroll_sizes import limit_unrolling
@@ -55,10 +52,10 @@ from ..unsigned_promotion import promote_unsigned_operands
 from ..unwritten_references import pass_unwritten_references_by_value
 from ..warp import WARP_INTRINSICS, legalize_cuda_warp_intrinsics
 from ..warp_barrier_checks import check_warp_barriers
+from ..wave_operation_helpers import lower_wave_helpers
 from ..webgl_bit_functions import lower_webgl_bit_functions
 from ..webgl_nested_arrays import wrap_nested_arrays
 from ..wide_integers import legalize_wide_integers
-from ..wide_lane_moves import move_wide_lanes_as_words
 from ..wide_switches import lower_wide_switches
 
 __all__ = ["run"]
@@ -77,11 +74,7 @@ def run(program, report, entry_point=None) -> None:
             # The emulation's arrays are workgroup memory, which rust-gpu takes as arguments of the entry point.
             place_threadgroup_memory(program, report.target)
     if report.may_use_part(*WAVE_WORDS):
-        lower_partitioned_wave_operations(program, report.target)
-        lower_wave_rotations(program, report.target)
-        write_logical_wave_operations(program, report.target)
-        # These helpers read other lanes' values, including 64-bit values.
-        move_wide_lanes_as_words(program, report.target)
+        lower_wave_helpers(program, report.target)
     widen_mixed_operands(program)
     write_compound_conversions(program, report.source, report.target)
     promote_unsigned_operands(program, report.source, report.target)

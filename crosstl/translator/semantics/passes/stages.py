@@ -81,7 +81,6 @@ from ..nested_stage_interfaces import flatten_nested_stage_interfaces
 from ..object_pointers import resolve_object_pointers
 from ..output_parameter_results import return_output_parameters
 from ..packed_components import pack_shared_locations
-from ..partitioned_waves import lower_partitioned_wave_operations
 from ..per_vertex_inputs import receive_metal_vertex_values
 from ..point_sprites import draw_point_sprites
 from ..pointer_members import split_pointer_members
@@ -114,7 +113,6 @@ from ..storage_buffer_objects import (
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
 from ..struct_copies import unwrap_struct_copies
 from ..struct_scalar_splats import expand_struct_scalar_splats
-from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
 from ..threadgroup_memory import (
@@ -130,14 +128,13 @@ from ..unread_control_points import declare_unread_control_points
 from ..untyped_buffers import declare_untyped_buffers
 from ..vertex_input_positions import attribute_vertex_input_positions
 from ..warp import GROUP_SHUFFLE, WARP_INTRINSICS
-from ..wave_operation_helpers import lower_missing_wave_operations
+from ..wave_operation_helpers import lower_missing_wave_operations, lower_wave_helpers
 from ..webgl_interface_blocks import split_webgl_interface_blocks
 from ..wgsl_mesh_stages import lower_wgsl_mesh_stages
 from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
 from ..wgsl_ray_stages import lower_wgsl_ray_stages
 from ..wgsl_read_only_blocks import mark_unwritten_blocks
-from ..wide_lane_moves import move_wide_lanes_as_words
 from ..wide_wave_reductions import lower_wide_waves
 from ..workgroup_pointer_outputs import pass_workgroup_arrays
 
@@ -189,9 +186,7 @@ def run(program, report, entry_point=None) -> None:
         lower_missing_wave_operations(program, report.target)
         if report.target == "wgsl":
             # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
-            lower_partitioned_wave_operations(program, report.target)
-            lower_wave_rotations(program, report.target)
-            move_wide_lanes_as_words(program, report.target)
+            lower_wave_helpers(program, report.target)
     pass_builtin_inputs(
         program,
         report.target,

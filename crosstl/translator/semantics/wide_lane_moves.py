@@ -25,6 +25,7 @@ from .lane_reads import (
     parse_helper_function,
     type_spelling,
     wave_operand_type,
+    wave_operation_names,
 )
 from .rewrite import call, child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker
@@ -153,15 +154,14 @@ class _WideLaneMoves(ScopedWalker):
         return self.functions[key].name
 
 
-def move_wide_lanes_as_words(program, target) -> int:
+def move_wide_lanes_as_words(program, target, *, operations=None) -> int:
     """Write the reads of other lanes' 64-bit numbers in ``program`` as helper calls; returns how many it added."""
     target = str(target or "").lower()
     if target not in WIDE_KINDS or not isinstance(program, A.ShaderNode):
         return 0
-    if not any(
-        isinstance(node, A.WaveOpNode) and node.operation in _MOVES
-        for node in program.walk()
-    ):
+    if operations is None:
+        operations = wave_operation_names(program)
+    if _MOVES.keys().isdisjoint(operations):
         return 0
     lowering = _WideLaneMoves(program, target)
     lowering.run_program()
