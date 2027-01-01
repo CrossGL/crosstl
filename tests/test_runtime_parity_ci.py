@@ -486,6 +486,7 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/conformance/test_glsl_resources.py::test_llvmpipe_compares_storage_writes",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_every_pixel",
         "tests/coverage/test_vulkan_clip.py::test_clip_checks_both_components_and_depth_on_lavapipe",
+        "tests/coverage/test_vulkan_helper_lane.py::test_slang_helper_call_exposes_each_axis_on_lavapipe",
         "tests/coverage/test_vulkan_fragments.py::test_storing_the_clear_color_cannot_pass_as_discard",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_point_coordinates",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_keeps_each_sample",

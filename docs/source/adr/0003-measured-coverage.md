@@ -773,6 +773,17 @@ before comparing the translation. The six surviving pixels write their coordinat
 and the raster depth. Returning the clear color at a discarded pixel would still write
 depth and fail this check.
 
+The direct Slang `IsHelperLane()` rows keep their storage probes and draw an
+explicit function call on the same two strips as the helper-invocation graphics
+probe. Each strip covers three pixels. A visible invocation selects −1 and a
+helper selects 2. At each midpoint the absolute derivative across the strip
+must be 3 and the derivative along it must be 0. Separate color channels check
+the two axes. All invocations evaluate both derivatives before weighting the
+endpoints by zero. Only the two midpoints have covered neighbors on both sides
+along the strip. Both modules must retain the Boolean query and the two
+unconditional derivative instructions. The HLSL function probe runs in compute,
+so neither it nor the translation pairs use this fragment draw.
+
 Derivative rows and pairs keep their ordinary compiler and IR probes. Uniform input would give
 zero gradients and drawing them would race on a single output buffer element. The Vulkan check
 uses a separate fragment shader for the same overload. Four adjacent 2×2 quads have different
