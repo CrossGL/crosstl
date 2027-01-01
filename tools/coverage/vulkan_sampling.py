@@ -9,43 +9,66 @@ from .model import Param, Signature, Type
 
 _IMAGE = "Image!(2D, type=f32, sampled)"
 _UV = Param(Type("float", (2,)))
+_UVQ = Param(Type("float", (3,)))
 _RGBA = Type("float", (4,))
-_INPUTS = (Param(Type.other(_IMAGE)), Param(Type.other("Sampler")), _UV)
+_SEPARATE = (Param(Type.other(_IMAGE)), Param(Type.other("Sampler")))
+_COMBINED = (Param(Type.other(f"SampledImage<{_IMAGE}>")),)
 _SAMPLER = Param(Type.other("sampler2D"))
 _BIAS = Param(Type("float"))
-_BIASED = {
-    "Image::sample_bias": (".sample_bias", _BIAS),
-    "Image::sample_with(bias)": (
-        ".sample_with",
-        Param(Type.other("SampleParams(bias)")),
+_PARAMS = Param(Type.other("SampleParams(bias)"))
+
+
+class _Method(NamedTuple):
+    spelling: str
+    bias: Optional[Param] = None
+    projected: bool = False
+    combined: bool = False
+
+    @property
+    def resources(self):
+        return _COMBINED if self.combined else _SEPARATE
+
+    @property
+    def texture(self):
+        return "textureProj" if self.projected else "texture"
+
+    def matches(self, feature):
+        position = _UVQ if self.projected else _UV
+        inputs = (*self.resources, position)
+        counterpart = (_SAMPLER, position)
+        if self.bias:
+            inputs += (self.bias,)
+            counterpart += (_BIAS,)
+        return (
+            feature.spelling == self.spelling
+            and feature.signature == Signature(_RGBA, inputs)
+            and feature.crossgl == self.texture
+            and feature.counterpart == Signature(_RGBA, counterpart)
+        )
+
+
+_METHODS = {
+    "Image::sample": _Method(".sample"),
+    "SampledImage::sample": _Method(".sample", combined=True),
+    "Image::sample_bias": _Method(".sample_bias", _BIAS),
+    "Image::sample_with(bias)": _Method(".sample_with", _PARAMS),
+    "Image::sample_with_project_coordinate": _Method(
+        ".sample_with_project_coordinate", projected=True
     ),
-}
-_COUNTERPART = Signature(_RGBA, (_SAMPLER, _UV))
-_WITH_BIAS = Signature(_RGBA, (_SAMPLER, _UV, _BIAS))
-_SIGNATURES = {
-    "Image::sample": Signature(_RGBA, _INPUTS),
-    "SampledImage::sample": Signature(
-        _RGBA, (Param(Type.other(f"SampledImage<{_IMAGE}>")), _UV)
+    "Image::sample_with_project_coordinate_with(bias)": _Method(
+        ".sample_with_project_coordinate_with", _PARAMS, projected=True
     ),
-    **{
-        name: Signature(_RGBA, (*_INPUTS, extra))
-        for name, (_, extra) in _BIASED.items()
-    },
 }
 
 
 def supports(feature, *, draw=False):
-    form = _BIASED.get(feature.name)
     return (
         feature.language == "rust"
         and feature.stage == "fragment"
         and feature.category == "function"
         and feature.group == "image"
-        and feature.name in _SIGNATURES
-        and feature.signature == _SIGNATURES[feature.name]
-        and feature.spelling == (form[0] if form else ".sample")
-        and feature.crossgl == "texture"
-        and feature.counterpart == (_WITH_BIAS if form else _COUNTERPART)
+        and feature.name in _METHODS
+        and _METHODS[feature.name].matches(feature)
         and not feature.extension
         and not feature.note
         and feature.target == (rustgpu.FRAGMENT_CORE if draw else "")
@@ -53,41 +76,43 @@ def supports(feature, *, draw=False):
 
 
 def gradient(dialects, feature, *, crossgl=False):
-    """Add a smooth varying while preserving all original coordinate and bias reads."""
+    """Vary only the two numerators. The divisor and bias stay uniform."""
     if not supports(feature):
         raise ValueError("Expected a Rust 2D sample")
-    biased = feature.name in _BIASED
+    method = _METHODS[feature.name]
+    width = 3 if method.projected else 2
     if crossgl:
         dialect = dialects["crossgl"]
-        extra = ", fin[i + 2u]" if biased else ""
+        divisor = ", fin[i + 2u]" if method.projected else ""
+        bias = f", fin[i + {width}u]" if method.bias else ""
         return dialect.fragment(
             [("float", "fin"), ("vec4", "outp")],
             [
-                "vec2 coord = vec2(fin[i] + input.uv.x, fin[i + 1u] + input.uv.y);",
-                f"vec4 r = texture(u0, coord{extra});",
+                f"vec{width} coord = vec{width}(fin[i] + input.uv.x, fin[i + 1u] + input.uv.y{divisor});",
+                f"vec4 r = {method.texture}(u0, coord{bias});",
                 "outp[i] = r;",
             ],
             declarations=[dialect.uniform("sampler2D", "u0", 8, "")],
             inputs=[("vec2", "uv")],
         )
     dialect = dialects["rust"]
-    images = feature.signature.params[:-2] if biased else feature.signature.params[:-1]
-    if feature.name == "Image::sample_with(bias)":
-        sample = "u0.sample_with(*u1, coord, spirv_std::image::sample_with::bias(fin[i + 2]))"
-    elif biased:
-        sample = "u0.sample_bias(*u1, coord, fin[i + 2])"
-    else:
-        sample = "u0.sample(*u1, coord)" if len(images) == 2 else "u0.sample(coord)"
+    divisor = ", fin[i + 2]" if method.projected else ""
+    arguments = ["coord"] if method.combined else ["*u1", "coord"]
+    if method.bias:
+        value = f"fin[i + {width}]"
+        if method.bias == _PARAMS:
+            value = f"spirv_std::image::sample_with::bias({value})"
+        arguments.append(value)
     return dialect.fragment(
         [("f32", "fin"), ("Vec4", "outp")],
         [
-            "let coord: Vec2 = Vec2::new(fin[i] + uv.x, fin[i + 1] + uv.y);",
-            f"let r: Vec4 = {sample};",
+            f"let coord: Vec{width} = Vec{width}::new(fin[i] + uv.x, fin[i + 1] + uv.y{divisor});",
+            f"let r: Vec4 = u0{method.spelling}({', '.join(arguments)});",
             "outp[i] = r;",
         ],
         declarations=[
             dialect.uniform(param.type.opaque, f"u{i}", 8 + i, "")
-            for i, param in enumerate(images)
+            for i, param in enumerate(method.resources)
         ],
         params=["uv: Vec2"],
     )
@@ -96,19 +121,46 @@ def gradient(dialects, feature, *, crossgl=False):
 class _Draw(NamedTuple):
     texels_per_pixel: int
     bias: Optional[int] = None
+    divisor: Optional[int] = None
 
     @property
     def level(self):
-        # Constant UVs select the base level. Slopes of one and two texels
-        # per pixel give exact levels zero and one before adding the bias.
+        # For a uniform positive divisor, projection scales both derivatives
+        # by 1/q. Each companion advances one or two texels after division.
         if not self.texels_per_pixel:
             return 0
-        return self.texels_per_pixel - 1 + (self.bias or 0)
+        rate = self.texels_per_pixel // (self.divisor or 1)
+        return {1: 0, 2: 1}[rate] + (self.bias or 0)
+
+    @property
+    def frames(self):
+        return _FRAMES if self.divisor is None else _PROJECTED_FRAMES
 
 
 _DRAWS = (_Draw(0), _Draw(2))
 # For each slope, change only the loaded bias to cross the mip boundary.
 _BIASED_DRAWS = (_Draw(0, 1), _Draw(1, 0), _Draw(1, 1), _Draw(2, 0), _Draw(2, -1))
+# Hold both numerator coordinates and the vertex shader fixed while doubling q.
+_PROJECTED_DRAWS = (
+    _Draw(0, None, 1),
+    _Draw(0, None, 2),
+    _Draw(2, None, 1),
+    _Draw(2, None, 2),
+)
+_PROJECTED_BIAS = (
+    _Draw(0, 1, 1),
+    _Draw(0, 1, 2),
+    _Draw(2, 0, 1),
+    _Draw(2, 0, 2),
+    _Draw(2, -1, 1),
+    _Draw(2, 1, 2),
+)
+
+
+def _schedule(method):
+    if method.projected:
+        return _PROJECTED_BIAS if method.bias else _PROJECTED_DRAWS
+    return _BIASED_DRAWS if method.bias else _DRAWS
 
 
 def vertex(texels_per_pixel):
@@ -131,6 +183,8 @@ void main() {{
 
 # The last position repeats on both axes and uses two texture uploads.
 _FRAMES = ((3, 0, 0), (-3, 7, 0), (-3, 7, 1))
+# Each projected coordinate distinguishes swapped axes before and after division.
+_PROJECTED_FRAMES = ((3, 1, 0), (-6, 4, 0), (-6, 4, 1))
 _GUARD = struct.pack("<32I", *(0x7F000000 + i for i in range(32)))
 _CLEAR = struct.pack("<4f", -11, -12, -13, -14)
 _PIXELS = bytes(16) + 15 * _CLEAR
@@ -148,14 +202,21 @@ def layout(name, side):
 
 def _coordinates(frame, draw):
     x, y, _ = frame
-    bias = -81 if draw.bias is None else draw.bias
-    return struct.pack("<4f", (x + 0.5) / 4, (y + 0.5) / 4, bias, 13) + _GUARD
+    if draw.divisor is None:
+        extra = (-81 if draw.bias is None else draw.bias, 13)
+    else:
+        extra = (draw.divisor, 13 if draw.bias is None else draw.bias)
+    return struct.pack("<4f", (x + 0.5) / 4, (y + 0.5) / 4, *extra) + _GUARD
 
 
 def _texel(frame, draw):
     x, y, _ = frame
     if draw.texels_per_pixel:
         x, y = x + 1, y - 1
+    if draw.divisor is not None:
+        # For positive integral q, floor((x + 0.5) / q) equals x // q.
+        # Apply repeat addressing only after the projective division.
+        x, y = x // draw.divisor, y // draw.divisor
     return (x % 4) >> draw.level, (y % 4) >> draw.level
 
 
@@ -184,7 +245,7 @@ def _failure(message):
     return {"outcome": "unavailable", "message": message}
 
 
-def _compile(folder, source, bindings, varying, biased):
+def _compile(folder, source, bindings, varying, biased, projected):
     from tests.conformance.interface import InterfaceChanged
 
     from . import vulkan_sample_interface
@@ -209,7 +270,11 @@ def _compile(folder, source, bindings, varying, biased):
         return None, _failure(f"Cannot inspect Rust sample\n{result.log[:400]}")
     try:
         records = vulkan_sample_interface.entry(
-            assembly.read_text(), *bindings, varying=varying, biased=biased
+            assembly.read_text(),
+            *bindings,
+            varying=varying,
+            biased=biased,
+            projected=projected,
         )
     except InterfaceChanged as error:
         return None, _failure(str(error))
@@ -224,7 +289,7 @@ def _difference(draw, frame, name, expected, actual):
     word = slice(4 * offset, 4 * offset + 4)
     reason = (
         f"Mip {draw.level}, texel {_texel(frame, draw)}, seed {frame[2]}, "
-        f"slope {draw.texels_per_pixel}, bias {draw.bias}, "
+        f"slope {draw.texels_per_pixel}, bias {draw.bias}, divisor {draw.divisor}, "
         f"{name} word {offset} expected {int.from_bytes(expected[word], 'little'):#010x}, "
         f"observed {int.from_bytes(actual[word], 'little'):#010x}"
     )
@@ -243,7 +308,7 @@ def _readback(runtime, launches, results, *, schedule=_DRAWS):
     """Require all storage and color readbacks on one device before judging a mismatch."""
     import numpy as np
 
-    frames = [(draw, frame) for draw in schedule for frame in _FRAMES]
+    frames = [(draw, frame) for draw in schedule for frame in draw.frames]
     if [(draw, frame) for draw, frame, _ in launches] != frames or len(
         {path.parent for _, _, path in launches}
     ) != len(frames):
@@ -320,12 +385,12 @@ def run(items, runtime, device, root, fixture):
             return _failure("Missing a validated original or gradient program")
         bindings = layout(row.feature.name, row.direction if side else "native")
         draws = []
-        biased = row.feature.name in _BIASED
-        schedule = _BIASED_DRAWS if biased else _DRAWS
+        method = _METHODS[row.feature.name]
+        schedule = _schedule(method)
         for draw in schedule:
             varying = bool(draw.texels_per_pixel)
             source = row.companion_sources if varying else row.sources
-            key = (source[side], bindings, varying, biased)
+            key = (source[side], bindings, varying, bool(method.bias), method.projected)
             if key not in modules:
                 modules[key] = _compile(root / f"module-{len(modules)}", *key)
             assembled, problem = modules[key]
@@ -335,7 +400,7 @@ def run(items, runtime, device, root, fixture):
             if not fixed:
                 return _failure(reason)
             binary, symbol, resources = assembled
-            for frame in _FRAMES:
+            for frame in draw.frames:
                 directory = root / f"{label}-{len(draws)}"
                 job = vulkan_draw.stage(
                     directory,

@@ -777,6 +777,14 @@ changing only the bias from zero to one must select level one. At two texels per
 changing only the bias from zero to minus one must select level zero. Check both directions
 at each coordinate and texture upload, in addition to the original uniform-coordinate draw.
 
+The two Rust projected texture probes keep `sample_with_project_coordinate` and
+`sample_with_project_coordinate_with` on the native side. Check for exactly one
+`OpImageSampleProjImplicitLod` using the divisor from `fin[2]` and, for the biased
+form, `Bias` from `fin[3]`. Hold the numerator fixed while changing the divisor from
+one to two. Divide before applying repeat addressing. In the varying companion the same
+change halves the gradient from two texels per pixel to one. Check the corresponding
+mip transition, then use opposite biases at the two divisors to reverse it.
+
 GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
 samples separately. Check two explicit sample indices or two signed offsets per fragment,
 including the conversion from Slang's sixteenths of a pixel. Reject dynamic or out-of-range

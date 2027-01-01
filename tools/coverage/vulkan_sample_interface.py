@@ -4,6 +4,8 @@ from collections import Counter
 
 from . import vulkan_vertices as vertices
 
+_SAMPLES = {"OpImageSampleImplicitLod", "OpImageSampleProjImplicitLod"}
+
 # Restrict the guard to rust-gpu's ordinary slice checks and its optional
 # identity helper. No indirect pointer, further sample or extra memory operation
 # can be inferred safe from a valid shader interface alone.
@@ -14,9 +16,9 @@ _INSTRUCTIONS = frozenset("""
     OpTypeInt OpConstant OpConstantComposite OpTypeBool OpTypeSampler
     OpTypeImage OpTypeSampledImage OpFunction OpLabel OpInBoundsAccessChain
     OpArrayLength OpULessThan OpSelectionMerge OpBranchConditional OpBranch
-    OpReturn OpLoad OpFAdd OpCompositeConstruct OpSampledImage OpImageSampleImplicitLod
+    OpReturn OpLoad OpFAdd OpCompositeConstruct OpSampledImage
     OpFunctionCall OpStore OpFunctionEnd OpFunctionParameter OpReturnValue
-    """.split())
+    """.split()) | _SAMPLES
 
 
 def _buffers(definitions, decorations):
@@ -63,13 +65,11 @@ def _buffers(definitions, decorations):
     return buffers
 
 
-def _accesses(lines, definitions, buffers, resources, color, uv, biased):
+def _accesses(lines, definitions, buffers, resources, color, uv, biased, projected):
     from tests.conformance.interface import InterfaceChanged
 
     image_loads = {r["name"] for r in resources}
-    reads = {("0", "0"), ("0", "1")}
-    if biased:
-        reads.add(("0", "2"))
+    reads = {("0", str(i)) for i in range(2 + projected + biased)}
     if uv:
         reads.update({("uv", "0"), ("uv", "1")})
     arrays, elements, loads, stores = {}, {}, {}, {}
@@ -118,7 +118,7 @@ def _accesses(lines, definitions, buffers, resources, color, uv, biased):
     return result, loads
 
 
-def _sample(lines, definitions, result, loads, records, varying, biased):
+def _sample(lines, definitions, result, loads, records, varying, biased, projected):
     from tests.conformance import vulkan_resources as vk
     from tests.conformance.interface import InterfaceChanged
 
@@ -132,16 +132,22 @@ def _sample(lines, definitions, result, loads, records, varying, biased):
         if len(parameter) != 1 or returns != [parameter]:
             raise InterfaceChanged("Expected the sampled texel unchanged")
         op, args = definitions[args[2]]
+    expected = (
+        "OpImageSampleProjImplicitLod" if projected else "OpImageSampleImplicitLod"
+    )
     if (
-        op != "OpImageSampleImplicitLod"
+        op != expected
         or len(args) != (5 if biased else 3)
-        or sum(kind == op for kind, _ in definitions.values()) != 1
+        or sum(kind in _SAMPLES for kind, _ in definitions.values()) != 1
     ):
         raise InterfaceChanged(
             "Expected one implicit-LOD texture sample with the requested operands"
         )
-    if biased and (args[3] != "Bias" or loads.get(args[4]) != ("0", "2")):
-        raise InterfaceChanged("Expected the bias read from the third input word")
+    bias_slot = "3" if projected else "2"
+    if biased and (args[3] != "Bias" or loads.get(args[4]) != ("0", bias_slot)):
+        raise InterfaceChanged(
+            "Expected the bias read from the word after the coordinates"
+        )
     # Bind the operation itself to the reflected resources. A read of an
     # otherwise unused descriptor is not evidence that the sample used it.
     names = {item["type"]: item["name"] for item in records}
@@ -156,9 +162,11 @@ def _sample(lines, definitions, result, loads, records, varying, biased):
         ]:
             raise InterfaceChanged("Expected the separate image and sampler")
     op, coordinates = definitions[args[2]]
-    if op != "OpCompositeConstruct" or len(coordinates) != 3:
-        raise InterfaceChanged("Expected a two-component sample coordinate")
-    for key in coordinates[1:]:
+    if op != "OpCompositeConstruct" or len(coordinates) != 3 + projected:
+        raise InterfaceChanged("Unexpected sample coordinate width")
+    if projected and loads.get(coordinates[3]) != ("0", "2"):
+        raise InterfaceChanged("Expected the divisor read from the third input word")
+    for key in coordinates[1:3]:
         inputs = [key]
         if varying:
             op, args = definitions[key]
@@ -166,8 +174,10 @@ def _sample(lines, definitions, result, loads, records, varying, biased):
                 raise InterfaceChanged("Expected a varying sample coordinate")
             inputs = args[1:]
         # Let a swapped axis reach the device and fail the independent texel check.
-        if any(loads.get(k) == ("0", "2") for k in inputs):
-            raise InterfaceChanged("Unexpected bias in the sample coordinates")
+        if any(loads.get(k) in (("0", "2"), ("0", "3")) for k in inputs):
+            raise InterfaceChanged(
+                "Unexpected divisor or bias in the sample numerators"
+            )
         sources = {loads[k][0] for k in inputs if k in loads}
         if sources != ({"0", "uv"} if varying else {"0"}):
             raise InterfaceChanged("Unexpected sampling coordinate source")
@@ -183,7 +193,7 @@ def _unique(lines, *kinds):
     return distinct
 
 
-def entry(text, symbol, image, sampler, *, varying, biased=False):
+def entry(text, symbol, image, sampler, *, varying, biased=False, projected=False):
     """Validate the exact spirv-val-checked module before granting access to resources."""
     from tests.conformance import vulkan_resources as resources
     from tests.conformance.interface import InterfaceChanged
@@ -267,6 +277,8 @@ def entry(text, symbol, image, sampler, *, varying, biased=False):
                 uv = slot
     if not color or bool(uv) != varying:
         raise InterfaceChanged("Expected one vec4 color and the requested coordinates")
-    result, loads = _accesses(lines, definitions, buffers, records, color, uv, biased)
-    _sample(lines, definitions, result, loads, records, varying, biased)
+    result, loads = _accesses(
+        lines, definitions, buffers, records, color, uv, biased, projected
+    )
+    _sample(lines, definitions, result, loads, records, varying, biased, projected)
     return records

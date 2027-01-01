@@ -165,7 +165,7 @@ def test_single_writer_draw_uses_both_storage_files_and_the_texture_manifest(
 
 def _results(directory):
     jobs, results = [], {}
-    assert sampling._DRAWS == ((0, None), (2, None))
+    assert sampling._DRAWS == ((0, None, None), (2, None, None))
     for level, draw in enumerate(sampling._DRAWS):
         for frame in sampling._FRAMES:
             path = directory / str(len(jobs)) / "execute.json"
