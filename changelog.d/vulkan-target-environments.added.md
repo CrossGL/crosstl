@@ -1,0 +1,1 @@
+Use the `vulkan1.2` or `vulkan1.3` backend to generate SPIR-V assembly for the matching `spirv-as --target-env`. The profiles emit storage buffers and entry point interfaces compatible with SPIR-V 1.5 and 1.6 respectively.

@@ -49,13 +49,14 @@ class SpirvTypeConstantMixin:
         normalized = str(target_profile).strip().lower().replace("_", "-")
         if normalized in {"", "vulkan", "spirv", "spv"}:
             return None
-        if normalized in (
+        if normalized in self.ENVIRONMENT_VERSIONS or normalized in (
             self.COOPERATIVE_MATRIX_KHR_PROFILE,
             self.COOPERATIVE_MATRIX_PROFILE,
         ):
             return normalized
         raise VulkanRefusal(
-            f"Vulkan target profile must be '{self.COOPERATIVE_MATRIX_KHR_PROFILE}' or '{self.COOPERATIVE_MATRIX_PROFILE}'"
+            f"Vulkan target profile must be '{self.COOPERATIVE_MATRIX_KHR_PROFILE}', "
+            f"'{self.COOPERATIVE_MATRIX_PROFILE}', 'vulkan1.2' or 'vulkan1.3'"
         )
 
     def reset_generation_state(self):

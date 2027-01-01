@@ -84,7 +84,7 @@ class Cell:
     expected_storage: bytes | None = None
 
 
-def translate(case, target, route, root):
+def translate(case, target, route, root, *, environment="vulkan1.1"):
     directory = root / case.id / target / route
     directory.mkdir(parents=True, exist_ok=False)
     artifact = directory / ("shader" + TARGETS[target])
@@ -98,6 +98,8 @@ def translate(case, target, route, root):
         target=target,
         artifact=str(artifact),
     )
+    if target == "spirv":
+        job["environment"] = environment
     options = dict(case.source_options)
     if case.lang in HOST_SIZED_LANGUAGES:
         # The harness dispatches the source with case.group threads per threadgroup and says so.
@@ -476,7 +478,9 @@ def run_suite(
             route = "reference" if reference else "translated"
             if reference and target != case.lang:
                 continue
-            artifact, translation = translate(case, target, route, root)
+            artifact, translation = translate(
+                case, target, route, root, environment=environment
+            )
             for config in configs:
                 cells.append(
                     prepare(

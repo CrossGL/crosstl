@@ -342,6 +342,8 @@ def test_vulkan_cooperative_matrix_target_profile_is_advertised_and_enabled():
     assert codegen.target_profiles("vulkan") == (
         target_profile,
         "vulkan-cooperative-matrix",
+        "vulkan1.2",
+        "vulkan1.3",
     )
     assert codegen.normalize_backend_name(target_profile) == "vulkan"
 

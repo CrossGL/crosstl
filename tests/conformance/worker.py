@@ -19,9 +19,13 @@ def translate_job(job):
 
     started = time.perf_counter()
     try:
+        backend = BACKENDS[job["target"]]
+        # Match the version spirv-as will use, including its interface rules.
+        if backend == "vulkan" and job.get("environment") in ("vulkan1.2", "vulkan1.3"):
+            backend = job["environment"]
         result = translate(
             job["source"],
-            backend=BACKENDS[job["target"]],
+            backend=backend,
             source_backend=SOURCE_BACKENDS.get(job["language"], job["language"]),
             format_output=False,
             source_options=job.get("source_options"),

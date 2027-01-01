@@ -148,6 +148,8 @@ class VulkanSPIRVCodeGen(
     POINTER_OFFSET_RESET_MARKER_PREFIX = "; __crosstl_pointer_offset_reset_"
     COOPERATIVE_MATRIX_KHR_PROFILE = "vulkan-khr-cooperative-matrix"
     COOPERATIVE_MATRIX_PROFILE = "vulkan-cooperative-matrix"
+    # spirv-as --target-env selects the module version regardless of the text header.
+    ENVIRONMENT_VERSIONS = {"vulkan1.2": "1.5", "vulkan1.3": "1.6"}
     # Execution models whose extensions (SPV_EXT_mesh_shader, SPV_KHR_ray_tracing) need a SPIR-V 1.4 module.
     SPIRV_1_4_EXECUTION_MODELS = frozenset(
         {
@@ -242,8 +244,11 @@ class VulkanSPIRVCodeGen(
         target_profile: Optional[str] = None,
     ):
         """Initialize an empty SPIR-V module-generation state."""
-        self.include_resource_interface_variables = include_resource_interface_variables
         self.target_profile = self.normalize_target_profile(target_profile)
+        self.include_resource_interface_variables = (
+            include_resource_interface_variables
+            or self.target_profile in self.ENVIRONMENT_VERSIONS
+        )
         self.cooperative_matrix_khr_enabled = self.target_profile in (
             self.COOPERATIVE_MATRIX_KHR_PROFILE,
             self.COOPERATIVE_MATRIX_PROFILE,

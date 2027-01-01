@@ -180,7 +180,7 @@ class SpirvModuleAssemblyMixin:
 
     def spirv_module_version(self) -> str:
         if self.include_resource_interface_variables:
-            return "1.4"
+            return self.ENVIRONMENT_VERSIONS.get(self.target_profile, "1.4")
         if (
             set(getattr(self, "program_execution_models", ()) or ())
             & self.SPIRV_1_4_EXECUTION_MODELS
@@ -262,7 +262,7 @@ class SpirvModuleAssemblyMixin:
             else:
                 body.append(line)
 
-        if self.spirv_module_version() == "1.4":
+        if self.spirv_module_version() in {"1.4", "1.5", "1.6"}:
             entry_points = complete_entry_point_interfaces(
                 [
                     self.append_spirv_1_4_workgroup_interfaces(line)
