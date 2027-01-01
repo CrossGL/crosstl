@@ -15,7 +15,7 @@ from .vulkan_control import _require
 _POINTS = frozenset((i, 0) for i in range(3))
 
 
-def _fields(target, definitions, *, patch):
+def _fields(target, definitions, *, patch, indexed_inner=False):
     """Scalar invocation ID, control point or patch constant leaves."""
     shape = definitions[target]
     if shape in vertices._INT:
@@ -32,6 +32,13 @@ def _fields(target, definitions, *, patch):
     _require(
         len(fields) in (2, 3) and control._shape(fields[0], definitions) == "float[3]"
     )
+    if indexed_inner:
+        # Rust exports one inner level as an array. Keep the scalar ABI
+        # separate and require all four initialized leaves on either path.
+        _require(
+            len(fields) == 2 and control._shape(fields[1], definitions) == "float[1]"
+        )
+        return {(0, 0), (0, 1), (0, 2), (1, 0)}
     _require(definitions[fields[1]] == ("OpTypeFloat", ["32"]))
     leaves = {(0, 0), (0, 1), (0, 2), (1,)}
     if len(fields) == 3:
@@ -79,7 +86,10 @@ def _functions(text, entry, *, language, wrapped):
 class _Lane:
     """Trace one invocation. Each helper runs at most once, so its SSA IDs stay unique."""
 
-    def __init__(self, lane, ids, definitions, language, *, wrapped):
+    def __init__(
+        self, lane, ids, definitions, language, *, wrapped, indexed_inner=False
+    ):
+        self.indexed_inner = indexed_inner
         self.language = language
         self.wrapped = wrapped
         self.typed_patch = language in ("hlsl", "slang") or wrapped
@@ -120,7 +130,9 @@ class _Lane:
             args[1:] == ["Function"] and op == "OpTypePointer" and storage == "Function"
         )
         self.local[key] = (key, ())
-        self.fields[key] = _fields(target, self.defs, patch=self.typed_patch)
+        self.fields[key] = _fields(
+            target, self.defs, patch=self.typed_patch, indexed_inner=self.indexed_inner
+        )
         self.memory[key] = {}
 
     def access(self, key, args):
@@ -167,7 +179,10 @@ class _Lane:
             "float[2]",
         ):
             return values
-        _require(values.keys() == _fields(args[0], self.defs, patch=True))
+        _require(
+            values.keys()
+            == _fields(args[0], self.defs, patch=True, indexed_inner=self.indexed_inner)
+        )
         return values
 
     def write_levels(self, role, src):
@@ -178,10 +193,10 @@ class _Lane:
         _require(isinstance(levels, dict))
         count = control._LEVELS[role]
         _require(levels.keys() == {(i,) for i in range(count + 1)})
-        if role == "TessLevelInner":
+        if role == "TessLevelInner" and not self.indexed_inner:
             _require(levels[(1,)] == levels[(0,)])
         else:
-            kind, value = self.defs[levels[(3,)]]
+            kind, value = self.defs[levels[(count,)]]
             _require(kind == "OpConstant" and value[1] == "0")
         for index in range(count):
             control._store(
@@ -340,13 +355,20 @@ class _Lane:
         _require(False)
 
 
-def check(text, entry, ids, definitions, *, language, wrapped=False):
+def check(
+    text, entry, ids, definitions, *, language, wrapped=False, indexed_inner=False
+):
     """Require bounded accesses, one uniform barrier and unique output writers."""
     try:
         functions = _functions(text, entry, language=language, wrapped=wrapped)
         for lane in range(3):
-            _Lane(lane, ids, definitions, language, wrapped=wrapped).run(
-                functions, entry, True, []
-            )
+            _Lane(
+                lane,
+                ids,
+                definitions,
+                language,
+                wrapped=wrapped,
+                indexed_inner=indexed_inner,
+            ).run(functions, entry, True, [])
     except (ValueError, KeyError, TypeError, IndexError) as exc:
         raise vertices.IndirectOutput("Unrecognized triangle patch helper") from exc

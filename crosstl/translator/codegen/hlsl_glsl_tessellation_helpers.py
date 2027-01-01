@@ -14,9 +14,15 @@ import copy
 from .. import ast as A
 from ..semantics.declaration_scopes import ScopedRenamer
 from ..semantics.hub_types import call_name
-from ..semantics.stage_varyings import slots
+from ..semantics.stage_varyings import literal_int, slots
+from .hlsl_glsl_invocation_ids import is_invocation_id
 
-__all__ = ["identifier_names", "pass_stage_values", "separate_shadowing_names"]
+__all__ = [
+    "identifier_names",
+    "pass_stage_values",
+    "separate_shadowing_names",
+    "split_literal_levels",
+]
 
 
 def identifier_names(*bodies):
@@ -93,3 +99,102 @@ def pass_stage_values(entry, functions, values):
             function.parameters = [
                 copy.deepcopy(value) for value in values if value.name in needed[name]
             ] + list(function.parameters or [])
+
+
+def _assignment(statement):
+    if isinstance(statement, A.ExpressionStatementNode):
+        statement = statement.expression
+    return statement if isinstance(statement, A.AssignmentNode) else None
+
+
+def _invocation_zero(guard, prefix, invocation, copies):
+    """The guard must select exactly lane zero, even when the ID was copied."""
+    condition = guard.condition
+    if (
+        guard.else_branch is not None
+        or guard.else_if_conditions
+        or not isinstance(guard.then_branch, A.BlockNode)
+        or not isinstance(condition, A.BinaryOpNode)
+        or condition.operator != "=="
+    ):
+        return False
+    lane, zero = condition.left, condition.right
+    if isinstance(lane, A.LiteralNode):
+        lane, zero = zero, lane
+    if not (
+        isinstance(lane, A.IdentifierNode)
+        and isinstance(zero, A.LiteralNode)
+        and literal_int(zero) == 0
+    ):
+        return False
+    if lane.name == invocation:
+        return True
+    # Only a declared, initialized copy that reaches this statement is safe.
+    return lane.name in copies and any(
+        isinstance(statement, A.VariableNode)
+        and statement.name == lane.name
+        and is_invocation_id(statement.initial_value, {invocation})
+        for statement in prefix
+    )
+
+
+def split_literal_levels(body, names, levels, copies):
+    """Separate a straight-line control point computation from complete, literal factors.
+
+    Use the already checked stage variables. Any read of a level, extra write, early
+    exit or dynamic assignment keeps the original per-invocation replay.
+    """
+    statements = body.statements
+    if (
+        statements
+        and isinstance(statements[-1], A.ReturnNode)
+        and statements[-1].value is None
+    ):
+        statements = statements[:-1]
+    if not statements:
+        return None
+    required = {(member, i) for member, width in levels.values() for i in range(width)}
+    if isinstance(statements[-1], A.IfNode):
+        guard = statements[-1]
+        prefix = statements[:-1]
+        if not _invocation_zero(guard, prefix, names["invocation"], copies):
+            return None
+        writes = guard.then_branch.statements
+    else:
+        prefix, writes = statements[: -len(required)], statements[-len(required) :]
+    if len(writes) != len(required):
+        return None
+    for statement in writes:
+        assignment = _assignment(statement)
+        if (
+            assignment is None
+            or assignment.operator != "="
+            or not isinstance(assignment.value, A.LiteralNode)
+            or type(assignment.value.value) not in (int, float)
+        ):
+            return None
+        target = assignment.target
+        if not isinstance(target, A.ArrayAccessNode) or not isinstance(
+            target.index_expr, A.LiteralNode
+        ):
+            return None
+        field = target.array_expr
+        if not (
+            isinstance(field, A.MemberAccessNode)
+            and isinstance(field.object_expr, A.IdentifierNode)
+            and field.object_expr.name == names["state"]
+        ):
+            return None
+        slot = (field.member, literal_int(target.index_expr))
+        if slot not in required:
+            return None
+        required.remove(slot)
+    if any(
+        not isinstance(stmt, A.VariableNode) and _assignment(stmt) is None
+        for stmt in prefix
+    ):
+        return None
+    point = A.BlockNode(prefix)
+    if names["state"] in identifier_names(point):
+        return None
+    return point, A.BlockNode(writes)

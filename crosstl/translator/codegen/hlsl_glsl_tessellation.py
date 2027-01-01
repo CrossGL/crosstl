@@ -21,7 +21,10 @@ Control stage:
   member carrying ``gl_Position``. Patch outputs become members of the patch-constant structure ``HullPatchConstants``,
   after ``SV_TessFactor`` and ``SV_InsideTessFactor`` members sized to the domain (D3D11 functional specification
   section 10.3);
-* the body of ``main`` moves into a helper that takes the input patch, the invocation index, the control point it
+* when the stage ends by assigning every active tessellation level a literal, either unconditionally or in lane
+  zero, and the control point calculation is independent of them, the patch-constant function returns the literals
+  directly. The hull entry computes its own control point once.
+* otherwise the body of ``main`` moves into a helper that takes the input patch, the invocation index, the control point it
   writes and a ``HullPatchState`` structure that holds every per-patch value with GLSL's sizes (``float[4]`` and
   ``float[2]`` levels). The entry point keeps its name, takes ``InputPatch<HullInput, M>`` and
   ``SV_OutputControlPointID``, calls the helper and returns the control point. The new patch-constant function calls the
@@ -81,7 +84,11 @@ from ..semantics.stage_varyings import stage_name as _stage_name
 from ..semantics.stage_varyings import stages as _stages
 from .hlsl_glsl_invocation_ids import invocation_id_copies, is_invocation_id
 from .hlsl_glsl_tessellation_helpers import identifier_names as _identifier_names
-from .hlsl_glsl_tessellation_helpers import pass_stage_values, separate_shadowing_names
+from .hlsl_glsl_tessellation_helpers import (
+    pass_stage_values,
+    separate_shadowing_names,
+    split_literal_levels,
+)
 
 __all__ = ["HlslTessellationStageError", "raise_glsl_tessellation_stages"]
 
@@ -845,11 +852,38 @@ class _HullRaising(_Raising):
         )
         structs = self.structures()
         helper = self.invocation_function()
-        constants = self.constants_function()
-        self.rebuild_entry(partitioning, topology)
-        self.stage.local_functions = list(
-            getattr(self.stage, "local_functions", None) or []
-        ) + [helper, constants]
+        split = None
+        if not (self.helpers or self.state or self.primitive):
+            split = split_literal_levels(
+                helper.body, self.names, self.levels, self.own_indices
+            )
+        if split is None:
+            point = None
+            functions = [helper, self.constants_function()]
+        else:
+            point, writes = split
+            names = self.names
+            # Preserve the source ID type. SV_OutputControlPointID itself is unsigned.
+            self.replace_identifiers(
+                point,
+                {
+                    names["invocation"]: lambda: _convert(
+                        self.builtin_type("gl_InvocationID"),
+                        A.IdentifierNode(names["invocation"]),
+                    )
+                },
+            )
+            self.replace_identifiers(
+                writes, {names["state"]: lambda: A.IdentifierNode(names["result"])}
+            )
+            structs = [
+                struct for struct in structs if struct.name != names["state_struct"]
+            ]
+            functions = [self.constants_function(writes)]
+        self.rebuild_entry(partitioning, topology, point)
+        self.stage.local_functions = (
+            list(getattr(self.stage, "local_functions", None) or []) + functions
+        )
         self.program.structs = (
             list(getattr(self.program, "structs", None) or []) + structs
         )
@@ -1026,8 +1060,8 @@ class _HullRaising(_Raising):
             )
         )
 
-    def constants_function(self):
-        """The patch-constant function: every invocation in order, then the per-patch values HLSL returns."""
+    def replay_patch(self):
+        """Run each invocation in order, then copy the active patch values."""
         names = self.names
         loop = A.IdentifierNode(names["loop"])
         copies = []
@@ -1073,14 +1107,26 @@ class _HullRaising(_Raising):
                 ]
             ),
         )
-        parameters = [
-            A.ParameterNode(names["patch"], self.input_patch_type()),
-            A.ParameterNode(
-                names["points"],
-                _patch_type("OutputPatch", names["output_struct"], self.count),
-                qualifiers=["const"],
-            ),
+        return [
+            A.VariableNode(names["state"], A.NamedType(names["state_struct"])),
+            each_invocation,
+            *copies,
         ]
+
+    def constants_function(self, writes=None):
+        names = self.names
+        parameters = [A.ParameterNode(names["patch"], self.input_patch_type())]
+        if writes is None:
+            parameters.append(
+                A.ParameterNode(
+                    names["points"],
+                    _patch_type("OutputPatch", names["output_struct"], self.count),
+                    qualifiers=["const"],
+                )
+            )
+            statements = self.replay_patch()
+        else:
+            statements = writes.statements
         if self.primitive is not None:
             parameters.append(_system_value(self.primitive, "gl_PrimitiveID"))
         return A.FunctionNode(
@@ -1092,15 +1138,13 @@ class _HullRaising(_Raising):
                     A.VariableNode(
                         names["result"], A.NamedType(names["constants_struct"])
                     ),
-                    A.VariableNode(names["state"], A.NamedType(names["state_struct"])),
-                    each_invocation,
-                    *copies,
+                    *statements,
                     A.ReturnNode(A.IdentifierNode(names["result"])),
                 ]
             ),
         )
 
-    def rebuild_entry(self, partitioning, topology):
+    def rebuild_entry(self, partitioning, topology, point):
         names, entry = self.names, self.entry
         entry.parameters = [
             A.ParameterNode(names["patch"], self.input_patch_type()),
@@ -1109,11 +1153,18 @@ class _HullRaising(_Raising):
         if self.primitive is not None:
             entry.parameters.append(_system_value(self.primitive, "gl_PrimitiveID"))
         entry.return_type = A.NamedType(names["output_struct"])
+        statements = (
+            [
+                A.VariableNode(names["state"], A.NamedType(names["state_struct"])),
+                self.invoke(A.IdentifierNode(names["invocation"])),
+            ]
+            if point is None
+            else point.statements
+        )
         entry.body = A.BlockNode(
             [
                 A.VariableNode(names["point"], A.NamedType(names["output_struct"])),
-                A.VariableNode(names["state"], A.NamedType(names["state_struct"])),
-                self.invoke(A.IdentifierNode(names["invocation"])),
+                *statements,
                 A.ReturnNode(A.IdentifierNode(names["point"])),
             ]
         )

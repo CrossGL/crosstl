@@ -296,11 +296,10 @@ def accepts(result: Result) -> bool:
     ):
         return False
     if result.feature.name in vulkan_control.MODES:
-        # HLSL and Slang exports from these inputs use additional,
-        # unproven helper calls.
+        # SPIR-V exports retain the general patch replay and extra helper calls.
         if (
             result.direction == PAIR
-            and result.feature.language in ("rust", "spirv")
+            and result.feature.language == "spirv"
             and result.into in ("hlsl", "slang")
         ):
             return False
@@ -1270,7 +1269,10 @@ def _module(
         code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
     if dxc_patch or vulkan_control.direct_hull(language, name):
         if not vulkan_control.semantics(
-            code, signature, domain=dxc_patch and origin == "crossgl"
+            code,
+            signature,
+            domain=dxc_patch and origin == "crossgl",
+            rust_export=origin == "rust" and name in vulkan_control.MODES,
         ):
             return None, {
                 "outcome": "interface-changed",
