@@ -21,6 +21,7 @@ __all__ = [
     "SOURCE_NAME",
     "entry_name",
     "entry_source_name",
+    "has_source_entry_names",
     "output_entry_name",
     "restore_entry_names",
     "stage_entry_attribute",
@@ -62,6 +63,11 @@ def _entries(program):
         if isinstance(function, FunctionNode)
         and (function.annotations or {}).get(SOURCE_NAME)
     ]
+
+
+def has_source_entry_names(program):
+    """Whether selecting an entry can require a lookup by its source name."""
+    return bool(_entries(program))
 
 
 def _names(program, entries):
