@@ -144,6 +144,24 @@ def validator_commands(
     return (tool,) if tool else ()
 
 
+def _rust_validator(profile: object) -> str:
+    if isinstance(profile, str) and "spirv-val" in validators.toolchain(
+        "rust", profile
+    ):
+        return f"spirv-val:{profile}"
+    return ""
+
+
+def validator_items(
+    language: str, item: str, feature: dict, *, pair: bool
+) -> tuple[str, ...]:
+    """Preserve the profile of a Rust check and recognize older reports without it."""
+    commands = validator_commands(language, None if pair else feature)
+    if language == "rust" and (checker := _rust_validator(feature.get("rust_profile"))):
+        commands += ("spirv-val", checker)
+    return tuple(f"validator/{command}/{item}" for command in commands)
+
+
 @dataclass(frozen=True)
 class _Probe:
     language: str
@@ -370,20 +388,34 @@ class _Probe:
     def possible_validators(self) -> tuple[str, ...]:
         # A missing secondary compiler leaves no successful validation_target.
         commands = validator_commands(self.language)
+        if self.language == "rust":
+            return (*commands, "spirv-val")
         if not self.source and _slang_source(self.language, self.category, self.name):
             return (*commands, *validators.SLANG_SOURCE_TARGETS.values())
         return commands
 
-    def validation_gap(self) -> _Probe:
+    def validation_gap(self, feature: dict) -> _Probe:
         # Source uniform checks and optional dependencies have a different contract.
         for tool in self.possible_validators():
             if self.reason == f"{tool} is not installed":
+                if self.language == "rust" and tool == "spirv-val":
+                    tool = _rust_validator(feature.get("rust_profile")) or tool
                 return replace(self, missing_tool=tool)
         return self
 
     def observe_validator(
-        self, entry: dict, feature: dict, observed: set[str], seen: set[str]
+        self,
+        entry: dict,
+        feature: dict,
+        observed: set[str],
+        seen: dict[str, tuple[str, ...]],
     ) -> None:
+        # An ambiguous program cannot prove either profile, even when only
+        # one result mentions a secondary compiler.
+        item = self.item
+        if item in seen:
+            observed.difference_update(seen[item])
+            return
         tool = validators.TOOLS.get(self.language)
         passed = (
             feature["outcome"] == "supported"
@@ -391,16 +423,12 @@ class _Probe:
             and not feature.get("validation_timeout")
             and not feature.get("rejected")
         )
-        # A repeated identity cannot tell us which probe passed. A translator
-        # refusal or compiler fallback can preempt the checker entirely.
-        confirmed = validator_commands(self.language, None if self.source else feature)
-        for command in self.possible_validators():
-            item = f"validator/{command}/{self.item}"
-            if item in seen:
-                observed.discard(item)
-            elif passed and command in confirmed:
-                observed.add(item)
-            seen.add(item)
+        seen[item] = (
+            validator_items(self.language, item, feature, pair=bool(self.source))
+            if passed
+            else ()
+        )
+        observed.update(seen[item])
 
     def command(self, *, prefix: str = "", others: tuple[str, ...] = ()) -> str:
         route = (
@@ -1253,8 +1281,8 @@ def _missing_checks(
         yield failure
 
 
-def _abbreviated_slang_checks(
-    checks: list[str], items: frozenset[str]
+def _abbreviated_checks(
+    language: str, checks: list[str], items: frozenset[str]
 ) -> dict[str, str]:
     """Match one abbreviated list only when the complete inventory reproduces it."""
     abbreviated = [line for line in checks if line.endswith(" more")]
@@ -1267,7 +1295,7 @@ def _abbreviated_slang_checks(
         parts = route.split("/", 3)
         if (
             len(parts) != 4
-            or parts[0] != "slang"
+            or parts[0] != language
             or parts[1] not in ("input", "output")
         ):
             return {}
@@ -1291,10 +1319,15 @@ def previous_validator_items(
     key: str, body: str, items: frozenset[str]
 ) -> frozenset[str]:
     """An earlier missing-checker report recorded just the program, without the tool."""
-    # Slang source checks used plain markers even alongside a tool-specific
-    # slangc outage. Only upgrade those when the listed secondary tool agrees.
+    # Secondary checks used plain markers even alongside a tool-specific
+    # outage. Only upgrade those when the listed secondary tool agrees.
     mixed = any(item.startswith("validator/") for item in items)
-    if mixed and key != make_key("probe", "slang", "validator"):
+    secondary = {
+        "probe/slang/validator": tuple(validators.SLANG_SOURCE_TARGETS.values()),
+        "probe/rust/validator": ("spirv-val",),
+        "pair-check/spirv-val": ("spirv-val",),
+    }
+    if mixed and key not in secondary:
         return items
     body = body.replace("\r\n", "\n")
     checks = (
@@ -1302,8 +1335,8 @@ def previous_validator_items(
     )
 
     remainder = (
-        _abbreviated_slang_checks(checks, items)
-        if key == make_key("probe", "slang", "validator")
+        _abbreviated_checks(key.split("/")[1], checks, items)
+        if key in secondary and key.startswith("probe/")
         else {}
     )
 
@@ -1324,14 +1357,19 @@ def previous_validator_items(
         )
         # In a mixed report require an explicit entry or a unique reconstructed list.
         for tool in probe.possible_validators():
-            if mixed and tool not in validators.SLANG_SOURCE_TARGETS.values():
+            if mixed and tool not in secondary[key]:
+                continue
+            if key == "pair-check/spirv-val" and mixed and target != "rust":
                 continue
             if not row and key != make_key("pair-check", tool):
                 continue
             reason = f"- `{tool} is not installed`"
             if remainder.get(item) == reason or any(
                 line.startswith(reason + " — ")
-                and ((not mixed and len(checks) == 1) or probe.description() in line)
+                and (
+                    (len(checks) == 1 and (not mixed or key == "pair-check/spirv-val"))
+                    or probe.description() in line
+                )
                 for line in checks
             ):
                 return replace(probe, missing_tool=tool).item
@@ -1353,7 +1391,7 @@ def rows(
     """One issue per language for native probe validation and one per language and runtime for missing verdicts."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
     observed = set()
-    seen = set()
+    seen = {}
     missing_ir = set()
     for row in report["backends"]:
         language, direction = row["language"], row["direction"]
@@ -1435,7 +1473,7 @@ def rows(
                     )
                 ):
                     groups[make_key("probe", language, "validator")].append(
-                        probe.validation_gap()
+                        probe.validation_gap(feature)
                     )
                 continue
             if feature["outcome"] in _MEASURED:
@@ -1628,7 +1666,7 @@ def matrix(
     groups: dict[str, list[_Probe]] = defaultdict(list)
     blocked = []
     observed = set()
-    seen = set()
+    seen = {}
     for cell in report.get("pairs", ()):
         source, target = cell["source"], cell["target"]
         for feature, device in execution_verdicts(cell):
@@ -1686,7 +1724,7 @@ def matrix(
                 missing := _MISSING.match(reason)
             ):
                 groups[make_key("pair-check", missing[1])].append(
-                    probe.validation_gap()
+                    probe.validation_gap(feature)
                 )
             elif feature["outcome"] == "untested" and probe.uniform_failure():
                 groups[make_key("pair-check", source, "uniform")].append(

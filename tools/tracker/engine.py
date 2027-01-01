@@ -136,6 +136,14 @@ def _retain(finding: Finding, missing: frozenset[str]) -> Finding | None:
         return finding
     current = items_of(finding.body)
     pending = missing - current
+    if pending and finding.key in ("probe/rust/validator", "pair-check/spirv-val"):
+        # A repeated outage can now supply the profile the earlier marker lacked.
+        # Retain distinct profiles, without listing the same missing checker twice.
+        pending -= {
+            "validator/spirv-val/" + item.split("/", 2)[2]
+            for item in current
+            if item.startswith("validator/spirv-val:")
+        }
     if not pending:
         return finding
     marker = items_marker(current)
