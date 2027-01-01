@@ -43,6 +43,11 @@ _HLSL_OVERLAP = re.compile(
     r"Conflicting HLSL resource binding for '([^']+)': register ([btsu]) ([0-9]{1,10}) "
     r"overlaps '([^']+)' register \2 ([0-9]{1,10})-([0-9]{1,10})"
 )
+_DIRECTX_OVERLAP = re.compile(
+    r"Conflicting DirectX resource binding for '([A-Za-z_]\w*)': ([btsu])([0-9]{1,10}) "
+    r"overlaps '([A-Za-z_]\w*)' \2([0-9]{1,10})-\2([0-9]{1,10}) "
+    r"\(\1: @register\(\2\3\) on resource \1; \4: @register\(\2\5\) on resource \4\)"
+)
 _WRONG = {
     "degraded": "loses a construct",
     "invalid": "is rejected by the target's checker",
@@ -99,22 +104,28 @@ def _said(record: dict) -> str:
     return re.sub(rf"\S*{name}[\w.]*", "probe.out", (errors or lines)[0].strip())
 
 
+def _register_overlap(record: dict, message: str) -> re.Match | None:
+    if record["language"] != "hlsl" or record["outcome"] != "refused":
+        return None
+    code = record.get("diagnosticCode")
+    if record["target"] == "glsl" and code == "project.translate.hlsl-register-overlap":
+        return _HLSL_OVERLAP.fullmatch(message)
+    if record["target"] == "hlsl" and code == "project.translate.directx-refused":
+        # The generic DirectX code covers other failures too. Require both original
+        # resource names and their explicit, unqualified register declarations.
+        return _DIRECTX_OVERLAP.fullmatch(record.get("message") or "")
+    return None
+
+
 def _cause(record: dict) -> tuple[str, ...]:
     if record["target"] == _WEBGL:
         return (_WEBGL, record.get("diagnosticCode") or record["outcome"])
     message = _said(record)
-    if (
-        record["target"] == "glsl"
-        and record["language"] == "hlsl"
-        and record["outcome"] == "refused"
-        and record.get("diagnosticCode") == "project.translate.hlsl-register-overlap"
-        and (conflict := _HLSL_OVERLAP.fullmatch(message))
-    ):
+    if conflict := _register_overlap(record, message):
         from tests.conformance.corpus import checks
 
-        # On these Vulkan stages GLSL reports the array range, while SPIR-V
-        # reports the overlapping register. Preserve the SPIR-V issue key even
-        # if this run measured only GLSL. Unqualified HLSL registers use space 0.
+        # On these Vulkan stages GLSL and HLSL report the array range. Preserve the
+        # SPIR-V key even on a partial run. Unqualified HLSL registers use space 0.
         name, bank, slot, array, start, end = conflict.groups()
         stages = record.get("stages")
         if (
@@ -255,11 +266,29 @@ def _members(
     return marker
 
 
-def _finding(records: list[dict], projects: dict[str, dict], repository: str):
+def _finding(
+    records: list[dict],
+    projects: dict[str, dict],
+    repository: str,
+    *,
+    prior_key: str = "",
+):
     records = sorted(records, key=lambda r: (r["slice"], r["unit"], r["target"]))
     first = records[0]
     cause = _cause(first)
-    key = make_key("corpus", text.digest(*cause))
+    key = prior_key or make_key("corpus", text.digest(*cause))
+    previous = defaultdict(list)
+    if not prior_key:
+        for row in records:
+            # Reconstruct the earlier DirectX-only issue only for these repeated
+            # collisions. The planner checks its original body and ownership.
+            if row["target"] == "hlsl" and _register_overlap(row, _said(row)):
+                legacy = make_key(
+                    "corpus",
+                    text.digest(row["outcome"], text.pattern(text.message(_said(row)))),
+                )
+                if legacy != key:
+                    previous[legacy].append(row)
     programs: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for record in records:
         programs[(record["slice"], record["unit"])].append(record)
@@ -360,6 +389,10 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
         parent=make_key("corpus", "webgl" if webgl else main),
         milestone=MILESTONE,
         weight=len(programs),
+        previous=tuple(
+            _finding(previous[old], projects, repository, prior_key=old)
+            for old in sorted(previous)
+        ),
         previous_cell_key=(
             make_key("corpus", text.digest(*cause[:2])) if len(cause) == 3 else ""
         ),

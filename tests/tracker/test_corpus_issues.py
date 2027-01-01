@@ -29,6 +29,18 @@ def changes(scans, issues, kind):
     return {a.key for a in engine.plan(scans, issues)[0] if a.kind == kind}
 
 
+def _directx_overlap():
+    return cell(
+        "closesthit.rchit.hlsl",
+        "hlsl",
+        language="hlsl",
+        stages=["ray_closest_hit"],
+        diagnosticCode="project.translate.directx-refused",
+        message="Conflicting DirectX resource binding for 'vertices': t8 overlaps 'textures' t7-t32 "
+        "(vertices: @register(t8) on resource vertices; textures: @register(t7) on resource textures)",
+    )
+
+
 def test_vulkan_glsl_reuses_the_same_hlsl_register_overlap_issue_as_spirv():
     fields = {
         "language": "hlsl",
@@ -59,6 +71,23 @@ def test_vulkan_glsl_reuses_the_same_hlsl_register_overlap_issue_as_spirv():
         assert items_of(issue.body) == {row["cell"] for row in rows}
         assert glsl["message"] in issue.body
     assert "--targets glsl,spirv" in issue.body
+    directx = _directx_overlap()
+    all_targets = [glsl, directx, spirv]
+    for rows in ([directx], [directx, spirv], all_targets):
+        (merged,) = causes(*rows)
+        assert merged.key == original.key
+        assert items_of(merged.body) == {r["cell"] for r in rows}
+        assert causes(*reversed(rows)) == [merged]
+    assert "--targets glsl,hlsl,spirv" in merged.body
+    initial = issued(findings(all_targets))
+    assert engine.plan(findings(list(reversed(all_targets))), initial) == ([], 0)
+    repaired = [
+        dict(r, outcome="usable", message="", diagnosticCode=None) for r in all_targets
+    ]
+    for i in range(len(repaired)):
+        partial = repaired[:i] + repaired[i + 1 :]
+        assert original.key not in changes(findings(partial), initial, "close")
+    assert original.key in changes(findings(repaired), initial, "close")
     issues = issued(findings([spirv, glsl]))
     clean = [
         dict(r, outcome="usable", message="", diagnosticCode=None)
@@ -80,6 +109,91 @@ def test_vulkan_glsl_reuses_the_same_hlsl_register_overlap_issue_as_spirv():
         dict(glsl, message=glsl["message"].replace("7-32", "9-32")),
     ):
         assert len(causes(spirv, other)) == 2
+
+
+def test_only_verified_directx_ranges_share_a_spirv_conflict():
+    directx = _directx_overlap()
+    (shared,) = (f for f in findings([directx])[0].findings if not f.structural)
+
+    def separate(other):
+        (report,) = (f for f in findings([other])[0].findings if not f.structural)
+        assert report.key != shared.key and not report.previous
+
+    for change in (
+        {"language": "slang"},
+        {"target": "glsl"},
+        {"stages": ["fragment"]},
+        {"diagnosticCode": "project.translate.hlsl-register-overlap"},
+        {"message": directx["message"].split(" (")[0]},
+    ):
+        separate(directx | change)
+    for before, after in (
+        ("t7-t32", "s7-s32"),
+        ("t7-t32", "t9-t32"),
+        ("t7-t32", "t7-t7"),
+        ("t7-t32", "t7-t32, space1"),
+        ("t8 overlaps", "t8, space0 overlaps"),
+        ("register(t8)", "register(t9)"),
+        ("register(t7)", "register(t6)"),
+        ("resource vertices", "resource normals"),
+        ("textures:", "lights:"),
+        ("resource textures)", "resource textures) unrelated diagnostic"),
+    ):
+        other = dict(directx, message=directx["message"].replace(before, after))
+        separate(other)
+
+
+def test_a_directx_report_moves_once_and_never_closes_on_a_repeated_failure():
+    directx = _directx_overlap()
+    rows = [
+        directx,
+        dict(
+            directx,
+            target="spirv",
+            cell=directx["cell"].replace("|hlsl", "|spirv"),
+            diagnosticCode="project.translate.hlsl-register-overlap",
+            message="HLSL resources 'textures' and 'vertices' both claim register t8 in space0",
+        ),
+    ]
+    (merged,) = (f for f in findings(rows)[0].findings if not f.structural)
+    # The old DirectX-specific diagnostic may have had its own report.
+    (old,) = merged.previous
+    assert items_of(old.body) == {directx["cell"]}
+    legacy = [
+        replace(i, unclaimed=True)
+        for i in issued(findings([directx | {"diagnosticCode": "legacy"}]))
+    ]
+    previous = next(i for i in legacy if i.key == old.key)
+    actions, wait = engine.plan(findings(rows), legacy)
+    changes_for_issue = [
+        (a.kind, a.key) for a in actions if a.number == previous.number
+    ]
+    assert not wait and changes_for_issue == [("edit", merged.key)]
+    assert not any(a.kind == "create" for a in actions)
+    for held in (
+        replace(previous, unclaimed=False),
+        replace(previous, body=previous.body + " changes"),
+    ):
+        assert not any(
+            a.number == held.number for a in engine.plan(findings(rows), [held])[0]
+        )
+    migrated = engine.applied(legacy, [(a, a.number, 0) for a in actions])
+    assert engine.plan(findings(rows), migrated) == ([], 0)
+    extra = replace(previous, number=99, id=99)
+    (duplicate,), wait = engine.plan(findings(rows), migrated + [extra])
+    assert not wait and (duplicate.kind, duplicate.reason, duplicate.number) == (
+        "close",
+        "duplicate",
+        99,
+    )
+
+    # A different, healthy program with the same old diagnostic can still recover.
+    other = dict(
+        directx, unit="other.hlsl", cell="ours:other.hlsl|hlsl", diagnosticCode="legacy"
+    )
+    prior = issued(findings([other]))
+    healthy = other | {"outcome": "usable", "message": "", "diagnosticCode": None}
+    assert old.key in changes(findings(rows + [healthy]), prior, "close")
 
 
 @pytest.mark.parametrize(
