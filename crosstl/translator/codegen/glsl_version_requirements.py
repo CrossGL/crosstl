@@ -476,6 +476,8 @@ def declares_array_of_arrays(stripped, struct_names=()):
     A subscript chain such as ``a[1][1]`` only counts after a type name, since GLSL ES 3.00 indexes a matrix or
     an array of vectors that way.
     """
+    if stripped.count("[") < 2:
+        return False
     if _BLOCK_INSTANCE_ARRAY.match(stripped):
         return True
     return any(
@@ -713,10 +715,11 @@ def generated_program_requirements(code, stage_names=(), guard_macros=None):
                     found.setdefault(requirement, None)
         elif _PLAIN_INTERFACE.match(stripped):
             found.setdefault(_LAYOUT_REQUIREMENTS["interface"], None)
-        elif _PLAIN_BUFFER_BLOCK.match(stripped):
+        elif "buffer" in stripped and _PLAIN_BUFFER_BLOCK.match(stripped):
             found.setdefault(_LAYOUT_REQUIREMENTS["buffer"], None)
-        for match in _BUILTIN_CALL.finditer(stripped):
-            found.setdefault(BUILTIN_FUNCTION_REQUIREMENTS[match.group(1)], None)
+        if "(" in stripped:
+            for match in _BUILTIN_CALL.finditer(stripped):
+                found.setdefault(BUILTIN_FUNCTION_REQUIREMENTS[match.group(1)], None)
         for match in _TYPE_USE.finditer(stripped):
             found.setdefault(TYPE_REQUIREMENTS[match.group(1)], None)
         if ids is not None and "push_constant" in ids:
@@ -728,7 +731,7 @@ def generated_program_requirements(code, stage_names=(), guard_macros=None):
             stripped, stage, member_ids, sampler_arrays, constants, block_arrays
         ):
             found.setdefault(requirement, None)
-        if _NOPERSPECTIVE_DECLARATION.match(stripped):
+        if "noperspective" in stripped and _NOPERSPECTIVE_DECLARATION.match(stripped):
             found.setdefault(NOPERSPECTIVE_QUALIFIER, None)
     for requirement in stage_requirements(stage_names):
         found.setdefault(requirement, None)
