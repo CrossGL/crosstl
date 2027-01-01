@@ -507,10 +507,10 @@ class _ReturnAnalysis:
                 return None
             name = generator.function_call_name(expression)
             arguments = list(expression.arguments or ())
-            values = [
-                self.argument(argument, bindings, active) for argument in arguments
-            ]
-            if any(value is None for value in values):
+            values = self.call_arguments(
+                arguments, bindings, active, hidden_handles=True
+            )
+            if values is None:
                 return None
             if (
                 self.component_type(name) is not None or self.aggregate_fields(name)
@@ -525,22 +525,27 @@ class _ReturnAnalysis:
             return self.call(expression, values, active)
         return None
 
-    def argument(self, argument, bindings, active):
-        """Evaluate a call argument; an untyped caller name may still bind a handle parameter.
+    def call_arguments(self, arguments, bindings, active, *, hidden_handles=False):
+        """A call needs every argument. Stop the proof at the first unknown value.
 
-        Resource specialization can leave a caller's hidden buffer argument without a source
-        type. Such a name can only bind a pointer or resource parameter (see ``score``), and
-        every read through that parameter is unknown, so no value is invented for it.
+        A resource specialization can hide the source type of a caller's buffer.
+        Only return-value analysis can bind such a name to a handle parameter.
+        Its contents remain unknown, and score() rejects a non-handle parameter.
         """
-        value = self.expression(argument, bindings, active)
-        if (
-            value is None
-            and bindings is None
-            and isinstance(argument, IdentifierNode)
-            and self.generator.glsl_source_expression_type(argument) is None
-        ):
-            return _Handle(None)
-        return value
+        values = []
+        for argument in arguments:
+            value = self.expression(argument, bindings, active)
+            if value is None:
+                if not (
+                    hidden_handles
+                    and bindings is None
+                    and isinstance(argument, IdentifierNode)
+                    and self.generator.glsl_source_expression_type(argument) is None
+                ):
+                    return None
+                value = _Handle(None)
+            values.append(value)
+        return values
 
     def score(self, value, parameter):
         if isinstance(value, _Handle):
@@ -1007,8 +1012,8 @@ class _ReturnAnalysis:
 
     def apply_call(self, expression, bindings, readonly, active):
         arguments = list(expression.arguments or ())
-        values = [self.expression(argument, bindings, active) for argument in arguments]
-        if any(value is None for value in values):
+        values = self.call_arguments(arguments, bindings, active)
+        if values is None:
             return False
         result = self.invoke(expression, values, active, allow_updates=True)
         if result is None:
@@ -1109,8 +1114,8 @@ def aggregate_call_intervals(
     try:
         analysis = _ReturnAnalysis(generator, intervals, constants)
         arguments = list(expression.arguments or ())
-        values = [analysis.expression(argument) for argument in arguments]
-        if any(value is None for value in values):
+        values = analysis.call_arguments(arguments, None, ())
+        if values is None:
             return None
         result = analysis.invoke(expression, values, (), allow_updates=True)
         if result is None:
