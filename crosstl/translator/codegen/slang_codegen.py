@@ -631,9 +631,7 @@ class SlangCodeGen(
                 for node in self.walk_ast(ast)
                 if isinstance(node, (VariableNode, ParameterNode))
             ]
-            self.slang_variable_names = {
-                node.name for node in variables if isinstance(node, VariableNode)
-            }
+            self.slang_variable_names = {node.name for node in variables}
             self.slang_scalar_buffer_names = {
                 node.name for node in variables if is_scalar_buffer(node)
             }

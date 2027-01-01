@@ -167,7 +167,11 @@ class SlangTextureQueriesMixin:
         used_helper_names = set(self.helper_functions) | set(
             self.helper_name_aliases.values()
         )
-        while candidate in self.user_symbol_names or candidate in used_helper_names:
+        while (
+            candidate in self.user_symbol_names
+            or candidate in self.slang_variable_names
+            or candidate in used_helper_names
+        ):
             candidate = f"{base_name}_{suffix}"
             suffix += 1
 

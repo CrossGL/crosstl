@@ -116,6 +116,65 @@ class SlangStructuredBuffersMixin:
             return self.structured_buffer_atomic_target_resource_type(object_expr)
         return self.structured_buffer_resource_type(target)
 
+    def slang_boolean_buffer_writer(self, node):
+        """Store a Boolean swizzle without taking a Boolean pointer into integer storage.
+
+        Slang lowers Boolean vectors in structured buffers to integer vectors for SPIR-V. A multi-lane store
+        can still use OpAccessChain with a pointer to bool for each component. Passing the vector by reference
+        evaluates its address once, and single-component stores use the actual storage type. Capture the entire
+        right side by value before writing a lane, including for a swap of two lanes in the same vector.
+        """
+        target = node.left
+        if not isinstance(target, MemberAccessNode) or node.operator not in (
+            "=",
+            "&=",
+            "|=",
+            "^=",
+        ):
+            return None
+        mask = str(target.member)
+        if not re.fullmatch(r"[xyzw]{2,4}|[rgba]{2,4}", mask) or len(set(mask)) != len(
+            mask
+        ):
+            return None
+        vector = self.convert_type(self.expression_result_type(target.object))
+        if vector not in ("bool2", "bool3", "bool4"):
+            return None
+        mask = mask.translate(str.maketrans("rgba", "xyzw"))
+        lanes = "xyzw"[: int(vector[-1])]
+        if not set(mask) <= set(lanes):
+            return None
+        resource = self.structured_buffer_atomic_target_resource_type(target.object)
+        if not self.is_writable_structured_buffer_resource_type(resource):
+            return None
+        # A bare Boolean buffer element has no field with integer storage.
+        if self.structured_buffer_element_type(resource) == vector:
+            return None
+
+        value = f"bool{len(mask)}"
+        if node.operator != "=" and self.convert_type(
+            self.expression_result_type(node.right)
+        ) not in ("bool", value):
+            return None
+        op = {"=": "store", "&=": "and", "|=": "or", "^=": "xor"}[node.operator]
+        name = self.helper_function_name(f"__crossgl_{op}_{vector}_{mask}")
+        if name not in self.helper_functions:
+            if len(mask) == len(lanes):
+                order = "".join(lanes[mask.index(c)] for c in lanes)
+                source = "value" if order == lanes else f"value.{order}"
+                stores = f"    dest = {source};"
+            else:
+                stores = "\n".join(
+                    f"    dest.{dst} = value.{src};" for dst, src in zip(mask, lanes)
+                )
+            if node.operator != "=":
+                stores = f"    value = dest.{mask} {node.operator[0]} value;\n{stores}"
+            self.register_helper_function(
+                name,
+                f"{value} {name}(__ref {vector} dest, {value} value) {{\n{stores}\n    return value;\n}}",
+            )
+        return name
+
     def unique_expression_temp_name(self, base_name):
         candidate = base_name
         suffix = 1
