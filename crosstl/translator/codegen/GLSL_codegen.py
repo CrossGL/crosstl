@@ -624,7 +624,6 @@ class GLSLCodeGen(
         self.glsl_constant_expression_values = {}
         self.glsl_constant_types = {}
         self.glsl_specialization_constant_names = set()
-        self.glsl_specialization_dependent_names = set()
         self.glsl_global_specialization_constants = []
         self.glsl_specialization_constant_declarations = []
         self.glsl_runtime_specialization_dependent_ids = set()

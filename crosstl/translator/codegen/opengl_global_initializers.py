@@ -71,6 +71,9 @@ _INTERPOLATION_SPELLINGS = {
 class OpenGLGlobalInitializerMixin:
     """Global initializer members of ``GLSLCodeGen``."""
 
+    # A standalone statement has no specialization-dependent globals.
+    glsl_specialization_dependent_names = frozenset()
+
     def prepare_glsl_compile_time_globals(self, ast, global_vars):
         specialization_dependent_names = set(self.glsl_specialization_constant_names)
         known_constant_names = {
