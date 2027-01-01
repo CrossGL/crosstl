@@ -131,12 +131,11 @@ def test_incomplete_readbacks_never_retain_a_prior_match(monkeypatch, missing):
 
 
 @pytest.mark.parametrize("name", sorted(host.NAMES))
-def test_reverse_pairs_keep_exactly_the_two_compiler_checked_fragments(
-    monkeypatch, name
-):
+def test_reverse_pairs_keep_exactly_the_two_compiler_checked_shaders(monkeypatch, name):
     from tools.coverage import pairs, runner, validators
 
-    feature = Feature("gles", webgl_pairs.FRAGMENTS[name], name, None, stage="fragment")
+    stage = "vertex" if name in webgl_pairs.VERTICES else "fragment"
+    feature = Feature("gles", webgl_pairs.ORIGINALS[name], name, None, stage=stage)
     partner = replace(feature, language="webgl")
     checked, saved = [], {}
     monkeypatch.setattr(validators, "available", lambda *_: True)
@@ -149,9 +148,10 @@ def test_reverse_pairs_keep_exactly_the_two_compiler_checked_fragments(
     monkeypatch.setattr(runner, "_validated", validate)
     row = pairs.run_pair(feature, "gles", "webgl", partner)
     assert execution.executable(row)
-    assert row.sources == (saved["probe.frag"], saved["translated.frag"])
-    assert ("gles", row.sources[0], "fragment") in checked
-    assert ("webgl", row.sources[1], "fragment") in checked
+    suffix = stage[:4]
+    assert row.sources == (saved[f"probe.{suffix}"], saved[f"translated.{suffix}"])
+    assert ("gles", row.sources[0], stage) in checked
+    assert ("webgl", row.sources[1], stage) in checked
 
     def reject_original(language, source, stage, *args):
         return validators.Verdict(language != "gles", "native failure")
@@ -160,3 +160,61 @@ def test_reverse_pairs_keep_exactly_the_two_compiler_checked_fragments(
     blocked = pairs.run_pair(feature, "gles", "webgl", partner)
     assert not execution.executable(blocked)
     assert "native failure" in blocked.unrun
+
+
+def test_es_vertex_and_browser_target_evidence_cannot_substitute_for_one_another(
+    monkeypatch,
+):
+    from tools.coverage import gles_qualifiers, webgl_invariant
+
+    row = replace(
+        _row(),
+        feature=Feature("gles", "graphics", "invariant-position", None, stage="vertex"),
+    )
+    assert execution.executable(row)
+    assert not execution.executable(
+        replace(row, feature=replace(row.feature, stage="fragment"))
+    )
+    assert not execution.executable(replace(row, sources=row.sources[::-1]))
+    values = list(webgl._positions(row.feature.name))
+    typed = "highp 4-component vector of float"
+    tree = (
+        "Shader version: 320\n"
+        "0:6  Function Definition: main( ( global void)\n"
+        f"0:7      move second child to first child ( temp {typed})\n"
+        f"0:7        gl_Position: direct index for structure ( invariant gl_Position {typed} Position)\n"
+        "0:?   Linker Objects\n"
+        f"0:?     'position' (layout( location=0) in {typed})\n"
+    )
+
+    def glslang(source, stage):
+        assert source == row.sources[0] and stage == "vert"
+        return output
+
+    monkeypatch.setattr(gles_qualifiers, "intermediate_tree", glslang)
+    monkeypatch.setattr(
+        webgl_invariant, "position", lambda text: True if text == "ANGLE" else None
+    )
+    native = {"values": values, "module": "ANGLE"}
+
+    def judge(module):
+        translated = {"values": values, "module": module}
+        return webgl._judge(
+            row, "Mesa and Chromium", [native, translated], device=host.RUNTIME
+        )
+
+    output = tree
+    assert judge("ANGLE").runtime == host.RUNTIME
+    assert "translation has no verified" in judge(None).unrun
+    for output in (
+        "",
+        tree.replace("main(", "helper("),
+        tree.replace("highp ", ""),
+        tree.replace("invariant ", ""),
+    ):
+        result = judge("ANGLE")
+        assert not result.runtime and "native probe has no verified" in result.unrun
+    native_source, target = row.sources
+    for directive in ("#ifdef GL_VENDOR", "#pragma STDGL invariant(all)"):
+        other = replace(row, sources=(native_source + "\n" + directive, target))
+        assert webgl_invariant.native_position(other) is None

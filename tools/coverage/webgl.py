@@ -385,9 +385,12 @@ def _judge(result, identity, pair, *, device=RUNTIME):
                     continue
                 # Equal position values alone cannot establish invariance.
                 if index and result.into:
+                    identity += " Checked gl_Position in the ANGLE module and glslang vertex tree."
+                if not index and result.into == "webgl":
+                    invariant = webgl_invariant.native_position(result)
+                elif index and result.into in ("gles", "glsl"):
                     invariant = webgl_invariant.translated_position(result)
                     missing = "The glslang vertex tree for the translation lacks invariant gl_Position."
-                    identity += " Checked gl_Position in the ANGLE module and glslang vertex tree."
                 else:
                     invariant = webgl_invariant.position(record.get("module"))
                     missing = "The compiled gl_Position output lacks Invariant."

@@ -1,4 +1,4 @@
-"""Run ESSL 320 fragments on Mesa and the unchanged ESSL 300 translations on ANGLE."""
+"""Run ESSL 320 graphics probes on Mesa and the unchanged ESSL 300 translations on ANGLE."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ RUNTIME = "-to-".join(DEVICES)
 NOT_SELECTED = "OpenGL ES and the translated WebGL 2 context were not both selected"
 
 # Only single-sample, single-layer fragments with the same draw state on both hosts.
-NAMES = frozenset(
+FRAGMENTS = frozenset(
     {
         "discard",
         "flat-interpolation",
@@ -24,6 +24,10 @@ NAMES = frozenset(
         "point-coordinate",
     }
 )
+VERTICES = frozenset(
+    {"vertex", "vertex-index", "instance-index", "point-size", "invariant-position"}
+)
+NAMES = VERTICES | FRAGMENTS
 
 
 def matches(feature, partner):
@@ -98,5 +102,5 @@ def run(items, root):
                     row, unrun=f"on {RUNTIME}, incomplete WebGL 2 readback"
                 )
                 continue
-            identity = f"Unmodified fragment readback. {device} {version}. {browser}"
+            identity = f"Unmodified {row.feature.stage} readback. {device} {version}. {browser}"
             yield index, webgl._judge(row, identity, [native, reply[0]], device=RUNTIME)
