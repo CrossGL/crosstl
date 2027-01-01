@@ -47,6 +47,9 @@ runs:
         fi
         if [ -f "$measured/coverage/coverage.json" ]; then
           sources+=(--coverage "$measured/coverage/coverage.json")
+          if [ -f "$measured/coverage-inputs.json" ]; then
+            sources+=(--coverage-inputs "$measured/coverage-inputs.json")
+          fi
           if [ -f "$measured/matrix-replay.json" ]; then
             sources+=(--matrix-replay "$measured/matrix-replay.json")
           fi

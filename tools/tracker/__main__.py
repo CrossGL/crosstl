@@ -13,7 +13,15 @@ from pathlib import Path
 
 from tools.coverage.github import GitHubError
 
-from . import coverage_revisions, engine, organise, replay_coverage, roadmap, triage
+from . import (
+    coverage_bundle,
+    coverage_revisions,
+    engine,
+    organise,
+    replay_coverage,
+    roadmap,
+    triage,
+)
 from .client import GitHub
 from .model import Scan
 from .sources import (
@@ -134,7 +142,15 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
         from tools.coverage import report
 
         with _read("coverage", args.allow_partial):
-            data = report.load(args.coverage)
+            partial = False
+            if args.coverage_inputs:
+                data, partial = coverage_bundle.load(
+                    args.coverage,
+                    args.coverage_inputs,
+                    allow_partial=args.allow_partial,
+                )
+            else:
+                data = report.load(args.coverage)
             revision = os.environ.get("GITHUB_SHA", "")
             replayed = None
             if args.matrix_replay:
@@ -147,7 +163,12 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
             measurements = coverage.scan(
                 data, args.repository, published=True, replayed=replayed
             )
-            found += coverage_revisions.for_checkout(measurements, github, revision)
+            measurements = coverage_revisions.for_checkout(
+                measurements, github, revision
+            )
+            if partial:
+                measurements = coverage_bundle.independent(measurements)
+            found += measurements
     if args.corpus:
         with _read("corpus", args.allow_partial):
             manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
@@ -269,6 +290,9 @@ def main(argv: list[str] | None = None) -> int:
 
     file = commands.add_parser("file", help="file, update and close issues for gaps")
     file.add_argument("--coverage", type=Path, help="a merged coverage.json")
+    file.add_argument(
+        "--coverage-inputs", type=Path, help="the collecting run's coverage file hashes"
+    )
     file.add_argument(
         "--matrix-replay",
         type=Path,
