@@ -320,10 +320,12 @@ class PointerLowering:
         for info in self.functions:
             self.by_name.setdefault(info.function.name, []).append(info)
         self.instances, self._by_key, self._region = [], {}, {}
+        self._instantiated = set()
+        self._entry_count = sum(info.entry for info in self.functions)
         self.most_instances = max(
             _MAX_INSTANCES,
             _MAX_INSTANCES_PER_FUNCTION * len(self.functions),
-            _MAX_INSTANCES_PER_ENTRY * sum(info.entry for info in self.functions),
+            _MAX_INSTANCES_PER_ENTRY * self._entry_count,
         )
         self.index_definitions = {}  # Slot -> the terms each definition gives it.
         self.moved = set()  # Slots a step changes.
@@ -381,11 +383,11 @@ class PointerLowering:
         if refused:
             raise refused
         for info in self.functions:
-            if any(instance.info is info for instance in self.instances):
+            if id(info) in self._instantiated:
                 continue
             if not {"pointer", "handle"} & set(info.kinds.values()):
                 self.settle(self.instance(info, {}, {}))
-            elif not any(other.entry for other in self.functions):
+            elif not self._entry_count:
                 # Nothing says what a library function's pointers point into.
                 raise _Unlowerable(info.function.name)
         self._find_zero_slots()
@@ -453,6 +455,9 @@ class PointerLowering:
             found = Instance(len(self.instances), info, bindings, types)
             self._by_key[key] = found
             self.instances.append(found)
+            # Settling a fallback instance can discover more callees. Record
+            # the function as soon as any binding for it is instantiated.
+            self._instantiated.add(id(info))
         return found
 
     def settle(self, instance):
