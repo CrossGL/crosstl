@@ -29,6 +29,18 @@ def shader(body, helpers=""):
 @pytest.mark.parametrize(
     "expression,position,expected",
     [
+        ("length(mat2(1.0))", 1, "a scalar or vector"),
+        ("normalize(transpose(mat3(1.0)))", 1, "a scalar or vector"),
+        ("dot(mat2(1.0), mat2(1.0))", 1, "a scalar or vector"),
+        ("dot(v, mat3(1.0))", 2, "3 components"),
+        ("distance(v.x, mat2(1.0))", 2, "a scalar or vector"),
+        ("reflect(v, 0.5)", 2, "3 components"),
+        ("reflect(v.x, v)", 2, "a scalar"),
+        ("refract(v, v.x, 0.5)", 2, "3 components"),
+        ("reflect(mat2(1.0), v)", 1, "a scalar or vector"),
+        ("refract(v, mat3(1.0), 0.5)", 2, "3 components"),
+        ("refract(v, v, mat2(1.0))", 3, "a scalar"),
+        ("faceforward(v, v, mat3(1.0) * mat3(1.0))", 3, "3 components"),
         ("dot(vec2(2.0), vec3(3.0))", 2, "2 components"),
         ("distance(u, v)", 2, "2 components"),
         ("cross(v, v.xy)", 2, "3 components"),
@@ -82,6 +94,15 @@ def test_builtins_reject_lost_components_before_codegen(
 @pytest.mark.parametrize(
     "body,helpers",
     [
+        ("results[i] = length(normalize(mat3(1.0) * v));", ""),
+        ("results[i] = length(mat3(1.0)[0]);", ""),
+        ("let f = faceforward(v, -1.0, 1.0);", ""),
+        ("results[i] = reflect(v.x, v.y) + refract(v.y, v.z, 0.5);", ""),
+        ("results[i] = dot(v, 0.5) + distance(v.x, v);", ""),
+        (
+            "results[i] = length(mat2(1.0));",
+            "float length(mat2 m) { return m[0].x; }",
+        ),
         ("results[i] = dot(u, v.xy) + distance(v, inputVectors[i]);", ""),
         (
             "let c = cross(v,v); let r = reflect(v,c); let t = refract(v,c,0.5); let f = faceforward(v,r,t);",
