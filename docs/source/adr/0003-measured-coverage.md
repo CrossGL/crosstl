@@ -883,12 +883,17 @@ For fragment depth, require the active depth output and run four depth-equality
 draws. Each draw must leave exactly one column colored. Check guard pixels on
 every attachment and pass.
 
-For vertex, vertex-index, instance-index and point-size pairs, both APIs
+For vertex, vertex-index, instance-index, point-size and invariant-position pairs, both APIs
 capture the original programs' interleaved transform feedback. The GL target
 must accept the vec4 position at location zero and expose the expected position
 and optional point-size fields. Compare all three vertices of both instances
 and the untouched tail against the corresponding WebGL records and independent
-host arithmetic. Position invariance needs separate evidence.
+host arithmetic. Equal values alone do not prove invariance. For invariant-position
+pairs the ANGLE module must mark the live position member as invariant. Check the
+assignment to `gl_Position` in glslang's vertex tree for the exact translated source
+submitted to Mesa, using its GLSL 3.30 core or GLSL ES 3.00 profile. A missing
+qualifier on that assignment is a translation failure. An unavailable compiler
+tree or an unverified browser reference leaves the pair unmeasured.
 
 Both APIs check the complete layout of the optional `Params` block before
 assigning it binding 1. On Mesa, `Uniforms` keeps binding 0. The target

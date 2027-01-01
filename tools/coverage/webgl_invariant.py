@@ -1,4 +1,4 @@
-"""Verify the position decoration in the vertex program actually compiled by ANGLE."""
+"""Verify the position guarantee in the ANGLE module or the translated GL vertex tree."""
 
 import re
 import struct
@@ -66,3 +66,57 @@ def position(text: str | None) -> bool | None:
     if proc.returncode:
         return None
     return _member(proc.stdout.decode("utf-8", errors="replace"))
+
+
+def profiles(row):
+    """The browser must consume the original ESSL 300 shader, with no profile changes on Mesa."""
+    from .webgl_pair_draw import _version
+
+    return (
+        row.into in ("gles", "glsl")
+        and len(row.sources) == 2
+        and all(isinstance(s, str) for s in row.sources)
+        and row.sources[0].startswith("#version 300 es\n")
+        and row.sources[1].startswith(_version(row.into == "gles", row.feature.name))
+    )
+
+
+def translated_position(row) -> bool | None:
+    """Check the exact GL source submitted to Mesa after receiving complete transform feedback."""
+    from . import gles_qualifiers
+
+    if not profiles(row):
+        return None
+    source = row.sources[1]
+    # A driver-specific macro or pragma could give glslang a different program.
+    if any(
+        "#" in line and not re.fullmatch(r"\s*#\s*(?:if\s+[01]|else|endif)\s*", line)
+        for line in source.splitlines()[1:]
+    ):
+        return None
+    try:
+        tree = gles_qualifiers.intermediate_tree(source, "vert")
+    except RuntimeError:
+        return None
+    # Only the assignment to the Position builtin in this straight-line entry
+    # establishes the guarantee. Ignore qualifiers on other outputs or in helpers.
+    body, end, interface = tree.partition("\n0:?   Linker Objects\n")
+    if not end or "'position'" not in interface or tree.count("Shader version:") != 1:
+        return None
+    functions = re.split(r"(?m)^\d+:\d+  Function Definition: ", body)
+    mains = [f for f in functions[1:] if f.startswith("main( ( global void)\n")]
+    if len(mains) != 1:
+        return None
+    if row.into == "gles":
+        field = "'gl_Position'"
+        precision = "highp "
+    else:
+        field = "gl_Position: direct index for structure"
+        precision = ""
+    vector = precision + "4-component vector of float"
+    positions = re.findall(
+        rf"(?m)^\d+:\d+      move second child to first child \( temp {vector}\)\n"
+        rf"\d+:\d+        {field} \( (invariant )?gl_Position {vector} Position\)$",
+        mains[0],
+    )
+    return bool(positions[0]) if len(positions) == 1 else None

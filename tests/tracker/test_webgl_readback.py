@@ -127,8 +127,15 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
     assert items_of(feedback.body) == {
         f"runtime/{runtime}/webgl/gles/graphics/instance-index"
     }
-    assert not matrix(
+    (invariant,) = matrix(
         replace(vertex, feature=replace(vertex.feature, name="invariant-position"))
+    ).findings
+    assert invariant.key == f"pair-check/webgl/runtime/{runtime}"
+    assert items_of(invariant.body) == {
+        f"runtime/{runtime}/webgl/gles/graphics/invariant-position"
+    }
+    assert not matrix(
+        replace(vertex, feature=replace(vertex.feature, name="clip-distance"))
     ).findings
     (math,) = matrix(function("acos")).findings
     assert items_of(math.body) == {f"runtime/{runtime}/webgl/gles/function/acos"}

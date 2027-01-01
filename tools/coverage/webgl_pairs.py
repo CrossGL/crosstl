@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from . import webgl, webgl_math, webgl_textures, webgl_uniforms, webgl_vectors
+from . import (
+    webgl,
+    webgl_invariant,
+    webgl_math,
+    webgl_textures,
+    webgl_uniforms,
+    webgl_vectors,
+)
 from .model import PAIR
 
 DEVICES = {"gles": "opengles-llvmpipe", "glsl": "opengl-llvmpipe"}
@@ -37,6 +44,7 @@ VERTICES = {
     "vertex-index": "graphics",
     "instance-index": "graphics",
     "point-size": "graphics",
+    "invariant-position": "graphics",
 }
 ORIGINALS = {**FRAGMENTS, **VERTICES}
 
@@ -158,6 +166,8 @@ def accepts(row):
             return False
     elif row.companion_sources:
         return False
+    if row.feature.name == "invariant-position":
+        return _construct(row.feature) and webgl_invariant.profiles(row)
     if row.feature.name in ORIGINALS:
         return _construct(row.feature) and all(row.sources)
     names = webgl._uniform_inputs(row)

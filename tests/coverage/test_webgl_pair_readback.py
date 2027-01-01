@@ -540,3 +540,79 @@ def _assert_draws(cases, expected):
         else:
             assert row.outcome == "wrong" and expect in row.detail, row
             assert issues.device_check(row.detail) == ("runtime", row.runtime)
+
+
+def test_invariant_position_on_the_browser_and_both_egl_contexts(monkeypatch):
+    from tools.coverage import issues, webgl_pairs
+
+    name = "invariant-position"
+    original = _catalog("webgl")[name]
+    qualifier = "invariant gl_Position;"
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        row = pairs.run_pair(original, "webgl", target, _catalog(target)[name])
+        assert execution.executable(row), row
+        native, shader = row.sources
+        assert qualifier in native and qualifier in shader
+        reference = native.replace(qualifier, "")
+        dropped = shader.replace(qualifier, "")
+        assert "position * 2.0" in native and "position * 2.0" in shader
+        for source, translated, verdict in (
+            (native, shader, "pass"),
+            (native, dropped, execution.LOST_INVARIANCE),
+            (
+                native,
+                shader.replace(qualifier, f"/* {qualifier} */"),
+                execution.LOST_INVARIANCE,
+            ),
+            (
+                native,
+                shader.replace(qualifier, f"#if 0\n{qualifier}\n#endif"),
+                execution.LOST_INVARIANCE,
+            ),
+            (
+                native,
+                shader.replace(qualifier, "invariant out vec4 decoy;"),
+                execution.LOST_INVARIANCE,
+            ),
+            (reference, shader, "native"),
+            (reference, dropped, "native"),
+            (
+                native,
+                shader.replace("position * 2.0", "position * 1.0"),
+                execution.DIVERGED,
+            ),
+            (native, shader.replace("location = 0", "location = 1"), execution.REBOUND),
+        ):
+            cases.append(replace(row, sources=(source, translated)))
+            expected.append((target, verdict))
+    # Prove dropping only the guarantee is numerically invisible on both drivers.
+    judge = webgl._judge
+    records = {}
+
+    def observe(row, identity, pair, **kwargs):
+        records[row.into, row.sources] = pair
+        return judge(row, identity, pair, **kwargs)
+
+    monkeypatch.setattr(webgl, "_judge", observe)
+    results, used = execution.run(cases)
+    assert set(used) == {webgl.RUNTIME, *webgl_pairs.DEVICES.values()}
+    for row, (target, verdict) in zip(results, expected, strict=True):
+        if verdict not in (execution.DIVERGED, execution.REBOUND):
+            before, after = records[target, row.sources]
+            assert before["values"] == after["values"] == list(webgl._positions(name))
+        if verdict == "native":
+            assert (
+                not row.runtime
+                and "native probe has no verified invariant position" in row.unrun
+            ), row
+            continue
+        assert row.runtime == webgl_pairs.device(target) and not row.linked, row
+        assert "SwiftShader" in row.detail and "Mesa" in row.detail
+        if verdict == "pass":
+            assert row.outcome == "supported", row
+        else:
+            assert (
+                row.outcome == "wrong" and execution.failure(row.detail) == verdict
+            ), row
+            assert issues.device_check(row.detail) == ("runtime", row.runtime)
