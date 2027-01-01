@@ -8,6 +8,7 @@ STAGE = "vertex"
 PROBES = vulkan_vertices.PROBES
 GROUPS = {
     "vertex": "ExecutionModel.Vertex",
+    "invariant-position": "Decoration.Invariant",
     "point-size": "BuiltIn.PointSize",
     "clip-distance": "BuiltIn.ClipDistance Capability.ClipDistance",
     "cull-distance": "BuiltIn.CullDistance Capability.CullDistance",
@@ -44,6 +45,10 @@ def shape(source, name):
         "layout(location = 0) in vec4 position;",
     ]
     allowed = {""}
+    if name == "invariant-position":
+        # An omitted qualifier still has a safe layout. Check the compiler's
+        # tree for the guarantee after obtaining the complete readback.
+        allowed.add("invariant gl_Position;")
     if name in ("clip-distance", "cull-distance"):
         declarations.append("#extension GL_EXT_clip_cull_distance : require")
         allowed.add(f"out float {gles_feedback._EXTRA[name].removesuffix('[0]')}[1];")

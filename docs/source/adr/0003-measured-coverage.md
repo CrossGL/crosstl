@@ -989,6 +989,13 @@ expose both indices, all four position components, point size and signed clip or
 Four guard words catch extra writes. Each extension still requires its independent driver
 validation. Position values alone cannot verify an invariant declaration.
 
+For invariant position across ES and Vulkan, both stages receive the same four
+vertices. Transform feedback on ES and the geometry reader on Vulkan capture all
+sixteen clip coordinates and check the guards. Verify the qualifier on the actual
+position output in the ES compiler tree and the Vulkan module. A bad native
+reference, an unreadable tree or a module rejected before a draw receives no
+execution credit.
+
 Geometry stages receive two primitives with distinct positions, including adjacency vertices
 where required. The worker checks the linked input and output topology, maximum vertices and
 invocation count before drawing. It compares every emitted position in order and the four
