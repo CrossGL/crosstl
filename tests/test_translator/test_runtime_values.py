@@ -5,6 +5,7 @@ import math
 import random
 import struct
 from collections.abc import Sequence
+from types import SimpleNamespace
 
 import pytest
 
@@ -344,3 +345,38 @@ def test_typed_runtime_values_check_their_values_through_one_scan():
                 path="$.inputValues.x",
             )
         assert error.value.path == "$.inputValues.x.values" + field
+
+
+@pytest.mark.parametrize(
+    "dtype,encoding,code",
+    [
+        ("float16", "ieee754-binary16", "H"),
+        ("bfloat16", "bfloat16-bits", "H"),
+        ("float32", "ieee754-binary32", "I"),
+    ],
+)
+def test_encoded_upload_keeps_one_format_code_for_a_large_buffer(
+    dtype, encoding, code, monkeypatch
+):
+    # A code for every word leaves a compiled format proportional to the
+    # upload in struct's cache, even after the dispatch releases its data.
+    formats = []
+    pack = struct.pack
+
+    def record(fmt, *args):
+        formats.append(fmt)
+        return pack(fmt, *args)
+
+    limit = (1 << (8 * struct.calcsize(code))) - 1
+    words = [0, 1, limit, limit >> 1] * 2048
+    with monkeypatch.context() as patch:
+        patch.setattr(native_runtime_drivers, "struct", SimpleNamespace(pack=record))
+        payload = native_runtime_drivers._pack_values(
+            words, dtype, expected_count=len(words), encoding=encoding
+        )
+    assert payload == b"".join(pack("<" + code, word) for word in words)
+    assert formats and all(len(fmt) <= len(str(len(words))) + 2 for fmt in formats)
+    assert (
+        native_runtime_drivers._unpack_values(payload, dtype, encoding=encoding)
+        == words
+    )
