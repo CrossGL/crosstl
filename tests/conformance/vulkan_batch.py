@@ -35,7 +35,7 @@ def _serve(channel):
         job = json.loads(Path(os.fsdecode(path)).read_text())
         if (
             job["operation"] != "execute"
-            or job["adapter"] not in ("vulkan", "vulkan_draw")
+            or job["adapter"] not in ("vulkan", "vulkan_draw", "vulkan_callable")
             or job["runtime"] != "vulkan-lavapipe"
         ):
             raise ValueError("Expected a host lavapipe execution")
