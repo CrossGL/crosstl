@@ -10,7 +10,7 @@ from __future__ import annotations
 from .. import ast as A
 from .hub_types import call_name, iter_functions
 from .overloaded_functions import fitting_overloads
-from .rewrite import child_slot_list, get_child, set_child
+from .rewrite import get_child, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["lower_null_resource_tests"]
@@ -69,8 +69,8 @@ class _Tests(ScopedWalker):
             overloads, call, self.scope
         )
 
-    def visit(self, node):
-        for field, key in child_slot_list(node):
+    def visit_slots(self, node, slots):
+        for field, key in slots:
             child = get_child(node, field, key)
             if (
                 isinstance(child, A.FunctionCallNode)
@@ -79,6 +79,3 @@ class _Tests(ScopedWalker):
             ):
                 answer = A.LiteralNode(False, A.PrimitiveType("bool"))
                 set_child(node, field, key, answer)
-
-    def visit_declaration(self, node):
-        self.visit(node)
