@@ -573,8 +573,14 @@ class SpirvCooperativeMatrixMixin:
 
     def current_generic_literal_int_constants(self) -> dict:
         """Return concrete integer value bindings for the current specialization."""
+        return self.generic_literal_int_constants(
+            self.current_generic_function_substitutions
+        )
+
+    def generic_literal_int_constants(self, substitutions) -> dict:
+        """Resolve the integer arguments of one generic specialization in declaration order."""
         resolved = {}
-        for name, value in (self.current_generic_function_substitutions or {}).items():
+        for name, value in (substitutions or {}).items():
             literal_value = evaluate_literal_int_expression(
                 value,
                 {**self.literal_int_constants, **resolved},

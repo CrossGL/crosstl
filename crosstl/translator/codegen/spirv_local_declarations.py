@@ -482,7 +482,9 @@ class SpirvLocalDeclarationMixin:
         storage_class = self.local_variable_storage_class(node)
         self.current_function_literal_int_constant_shadows.add(node.name)
         self.current_function_literal_int_constants.pop(node.name, None)
-        self.register_function_local_int_constant(node, var_type_source)
+        literal = self.function_local_int_constant(node, var_type_source)
+        if literal is not None:
+            self.current_function_literal_int_constants[node.name] = literal
         if self.type_name_from_value(var_type_source) == "auto":
             var_type_source = None
         var_type_name = self.type_name_from_value(var_type_source)
@@ -591,8 +593,8 @@ class SpirvLocalDeclarationMixin:
                 if rhs_value is not None:
                     self.store_to_variable(var_id, rhs_value)
 
-    def register_function_local_int_constant(self, node, var_type_source):
-        """Register a visible local integer constant at its declaration point."""
+    def function_local_int_constant(self, node, var_type_source, constants=None):
+        """Value of a local integer constant under the names in scope at its declaration."""
         qualifiers = {
             str(qualifier).lower()
             for qualifier in getattr(node, "qualifiers", []) or []
@@ -608,10 +610,9 @@ class SpirvLocalDeclarationMixin:
 
         value = evaluate_literal_int_expression(
             getattr(node, "initial_value", None),
-            self.active_literal_int_constants(),
+            self.active_literal_int_constants() if constants is None else constants,
         )
-        if value is not None:
-            self.current_function_literal_int_constants[node.name] = int(value)
+        return int(value) if value is not None else None
 
     def local_variable_storage_class(self, node: VariableNode) -> str:
         metadata = self.declaration_metadata_names(node)
