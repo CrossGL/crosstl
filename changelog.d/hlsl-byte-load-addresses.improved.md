@@ -1,0 +1,1 @@
+- On Vulkan, HLSL byte-address buffer checks now catch translations that always load from the same byte or drop address bits. Both read-only and writable buffers are checked for one through four returned words.

@@ -151,6 +151,7 @@ from .storage_probes import (
     CounterProbe,
     RepeatedProbe,
     SlangWordProbe,
+    alternate_byte_load,
     buffer_probe,
 )
 from .storage_writes import expected as expected_storage_write
@@ -2070,7 +2071,8 @@ def _execute(
                     else None
                 ),
             )
-        extra = None
+        byte_read = alternate_byte_load(result, runtime) if via_spirv else None
+        extra = (byte_read.inputs(), None) if byte_read else None
         if typed:
             readbacks = hlsl_texels.readbacks(
                 result, names, data, THREADS, WORDS, _UNWRITTEN, texts[0]
@@ -2312,20 +2314,20 @@ def _execute(
             elif extra is not None:
                 # Reuse the exact modules and bindings, retaining the entire
                 # first dispatch. Only the native shader supplies a reference.
-                prefix = "texels" if typed else "halfway"
-                second = supplemental[identity] = f"{prefix}-{identity}"
+                prefix = "bytes" if byte_read else "texels" if typed else "halfway"
+                length = byte_read.out_count if byte_read else THREADS * WORDS
+                second = f"{prefix}-{identity}"
+                supplemental.setdefault(length, {})[identity] = second
                 payload, reference = extra
-                if typed:
-                    # Both submissions must use the same compiled source, with
-                    # the actual indices of the corresponding dispatch.
-                    assembly = hashlib.sha256(text.encode()).hexdigest()
-                    for key, (indices,) in ((identity, data), (second, payload)):
+                if typed or byte_read:
+                    # Both launches must use the same compiled source. Verify
+                    # the address and every uploaded buffer on each launch.
+                    assembly = runner.digest(text.encode())
+                    for key, buffers in ((identity, data), (second, payload)):
                         receipts[key] = {
                             "sourceSHA256": assembly,
                             "artifactSHA256": assembly,
-                            "inputSHA256": (
-                                hashlib.sha256(indices.tobytes()).hexdigest()
-                            ),
+                            "inputSHA256": runner.input_digest(buffers),
                         }
                 cases.append(
                     _case(
@@ -2338,7 +2340,9 @@ def _execute(
                         group,
                         slots=case.slots,
                         word_reference=reference if role == "native" else None,
-                        allow_zero_sign=not typed
+                        receiver=byte_read,
+                        allow_zero_sign=not byte_read
+                        and not typed
                         and not nearest_even.PRESERVES_ZERO.search(text),
                     )
                 )
@@ -2391,9 +2395,9 @@ def _execute(
             environment=environment,
         )
     ]
-    if supplemental:
+    for length, launches in supplemental.items():
         records = nearest_even.combine(
-            records, outputs, supplemental, THREADS * WORDS, receipts=receipts
+            records, outputs, launches, length, receipts=receipts
         )
     if repeats:
         records = gles_vulkan.combine(records, outputs, repeats)
@@ -2454,7 +2458,9 @@ def _judge(
         )
     )
     texel = via_spirv and hlsl_texels.accepts(result)
-    typed = via_spirv and hlsl_texels.typed_views(result, (native or {}).get("runtime"))
+    device_runtime = (native or {}).get("runtime")
+    typed = via_spirv and hlsl_texels.typed_views(result, device_runtime)
+    byte_read = alternate_byte_load(result, device_runtime) if via_spirv else None
     partial_read = (
         rebound if typed and rebound and rebound.startswith(hlsl_texels.PARTIAL) else ""
     )
@@ -2481,8 +2487,13 @@ def _judge(
         )
     if webgpu_words is None and native["outcome"] != "preserved":
         return replace(result, unrun=_unran("its native probe", native))
-    if typed:
-        extent = THREADS * WORDS * (1 if partial_read or rebound else 2)
+    if typed or byte_read:
+        label = "byte-address buffer" if byte_read else "typed buffer"
+        extent = (
+            2 * byte_read.out_count
+            if byte_read
+            else THREADS * WORDS * (1 if partial_read or rebound else 2)
+        )
         for role, record in (("native", native), ("translated", translated)):
             if (
                 record
@@ -2492,14 +2503,14 @@ def _judge(
                 )
             ):
                 return replace(
-                    result, unrun=f"missing verified {role} typed buffer readbacks"
+                    result, unrun=f"missing verified {role} {label} readbacks"
                 )
         if (
             translated
             and translated["outcome"] == "preserved"
             and native["execution"]["device"] != translated["execution"]["device"]
         ):
-            return replace(result, unrun="conflicting typed buffer devices")
+            return replace(result, unrun=f"conflicting {label} devices")
     if texel:
         for role, record in (("native", native), ("translated", translated)):
             if (
@@ -2728,6 +2739,8 @@ def _judge(
         first, _, rest = found.partition("\n")
         if receiver:
             rest += f"\nReadback words are {receiver.description}."
+            if byte_read:
+                rest += f"\nWords {byte_read.out_count} onward start at byte {byte_read.byte_offset}."
         elif typed and not partial_read:
             rest += f"\nWords {THREADS * WORDS} onward visit every texel once."
         elif nearest_even.accepts(result, runtime):
