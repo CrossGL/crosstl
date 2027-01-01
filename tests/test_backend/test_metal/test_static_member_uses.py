@@ -74,3 +74,69 @@ kernel void access(device int* outp [[buffer(0)]]) {
             assert text.count(f"bank.values[({index}u) * ({stride})]") == 2
         assert requests == [("Bank", stride)]
         requests.clear()
+
+
+TAG = """
+struct Tag { static constexpr constant int count = 7; int payload; };
+struct Other { int count; };
+"""
+
+
+def test_only_object_uses_of_static_members_need_receiver_types(monkeypatch):
+    preprocessor = MetalPreprocessor()
+    collect = preprocessor._collect_local_variable_types
+    sources = []
+
+    def track(code, *args, **kwargs):
+        sources.append(code)
+        return collect(code, *args, **kwargs)
+
+    monkeypatch.setattr(preprocessor, "_collect_local_variable_types", track)
+    elide = preprocessor._elide_used_resolved_static_data_members
+    qualified = TAG + """
+// t.count
+template<typename T> int read(T t) { return t.count; }
+int f(Tag t) { return Tag::count + t.payload; }
+"""
+    assert "return 7 + t.payload;" in elide(qualified, {"Tag"})
+    assert not sources
+
+    accessed = TAG + """
+int f(Tag t, device Tag* p) {
+    int n = t.count;
+    { Other t; n += t.count; }
+    return n + t.count + p -> count;
+}
+"""
+    result = elide(accessed, {"Tag"})
+    assert sources == [accessed]
+    assert "int n = 7;" in result
+    assert "{ Other t; n += t.count; }" in result
+    assert "return n + 7 + 7;" in result
+    assert "static constexpr" not in result
+
+    other = TAG + "int g(Other t) { return t.count + Tag::count; }"
+    assert "return t.count + 7;" in elide(other, {"Tag"})
+    assert sources == [accessed, other]
+
+
+def test_unresolved_receiver_retains_the_static_member():
+    source = TAG + "int g(Tag t) { auto u = t; return t.count + u.count; }"
+    result = MetalPreprocessor()._elide_used_resolved_static_data_members(
+        source, {"Tag"}
+    )
+    assert "static constexpr constant int count = 7;" in result
+    assert "return 7 + u.count;" in result
+
+
+def test_hoisted_static_member_avoids_existing_names():
+    source = TAG + """
+constant int _crosstl_metal_static_Tag_count = 3;
+constant int* read(Tag t) { return &t.count; }
+"""
+    result = MetalPreprocessor()._elide_used_resolved_static_data_members(
+        source, {"Tag"}
+    )
+    assert "constant int _crosstl_metal_static_Tag_count = 3;" in result
+    assert "constant int _crosstl_metal_static_Tag_count_2 = 7;" in result
+    assert "return &_crosstl_metal_static_Tag_count_2;" in result
