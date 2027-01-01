@@ -475,9 +475,20 @@ class FunctionMemory:
         self._mixed = set()
         for index, parameter in enumerate(self.parameters):
             self._declare_parameter(index, parameter, structured_parameters)
+        # Reuse the body order for each pointer and specialization. A retry
+        # that renames variables discards this function's entire snapshot.
+        self.identifiers = {}
+        self.calls = []
+        locals_by_name = {}
         for node in self.nodes:
             if isinstance(node, A.VariableNode):
                 self._declare_local(node)
+                if native_pointers:
+                    locals_by_name.setdefault(node.name, []).append(node)
+            elif isinstance(node, A.IdentifierNode):
+                self.identifiers.setdefault(node.name, []).append(node)
+            elif isinstance(node, A.FunctionCallNode):
+                self.calls.append(node)
         for node in self.nodes:
             self._note_writes(node)
         for name in self._mixed:
@@ -489,25 +500,21 @@ class FunctionMemory:
                 for child in node.child_nodes():
                     self.parents.setdefault(id(child), node)
         if native_pointers:
-            for name in [n for n in self.pointers if self._is_native_pointer(n)]:
-                del self.pointers[name]
-                self.storage[name] = ("value", None)
+            for name in list(self.pointers):
+                if self._is_native_pointer(name, locals_by_name.get(name, ())):
+                    del self.pointers[name]
+                    self.storage[name] = ("value", None)
 
     @property
     def declared(self):
         return {*self.pointers, *self.storage}
 
-    def _is_native_pointer(self, name):
+    def _is_native_pointer(self, name, declarations):
         """Whether the pointer local ``name`` is one WGSL declares: ``let name = &place;``, then only ``*name``.
 
         The WGSL generator takes the address of a variable, but not of an entry point's buffer parameter, and declares
         no ``ptr<T>``, whose spelling names no address space.
         """
-        declarations = [
-            node
-            for node in self.nodes
-            if isinstance(node, A.VariableNode) and node.name == name
-        ]
         if len(declarations) != 1 or name in self.stepped:
             return False
         if not isinstance(declarations[0].var_type, A.PointerType):
@@ -523,9 +530,7 @@ class FunctionMemory:
             and parent.operator == "*"
             and not self._passes_a_part(parent)
             for parent in (
-                self.parents.get(id(node))
-                for node in self.nodes
-                if isinstance(node, A.IdentifierNode) and node.name == name
+                self.parents.get(id(node)) for node in self.identifiers.get(name, ())
             )
         )
 
