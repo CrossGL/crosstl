@@ -464,3 +464,29 @@ def test_private_aggregate_helpers_execute_natively(tmp_path, case):
     ]["details"]
     assert len(details["inputObservations"]) == 1
     assert all(item["unchanged"] for item in details["inputObservations"].values())
+
+
+def test_unknown_step_skips_the_cursor_proof_without_losing_its_next_update(
+    monkeypatch,
+):
+    generator = _aggregate_generator(
+        "void advance(int n, inout Cursor state) { state.offset += n; }"
+    )
+    call = _call("advance", "step", "cursor")
+    observed = []
+    source_type = generator.glsl_source_expression_type
+
+    def record(expression):
+        if isinstance(expression, IdentifierNode):
+            observed.append(expression.name)
+        return source_type(expression)
+
+    monkeypatch.setattr(generator, "glsl_source_expression_type", record)
+    facts = {"cursor.offset": (3, 5)}
+    assert aggregate_call_intervals(generator, call, facts, {}) is None
+    assert "step" in observed and "cursor" not in observed
+    assert generator._glsl_return_bounds_active is False
+    facts["step"] = (4, 4)
+    assert aggregate_call_intervals(generator, call, facts, {}) == {
+        "cursor.offset": (7, 9)
+    }
