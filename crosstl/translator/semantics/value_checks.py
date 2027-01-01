@@ -636,6 +636,34 @@ class _CheckedValues(ShapeWalker):
             and self.target in {"directx", "opengl", "webgl"}
         )
 
+    def _check_cross(self, call):
+        # Unlike a component-wise operation, cross cannot broadcast a scalar.
+        previous = None
+        for position, argument in enumerate(call.arguments, 1):
+            shape = self._known_shape(argument)
+            if shape is None:
+                continue
+            widths = (previous.lanes,) if previous else (3, 4)
+            if shape[0] != "vector" or shape[1] not in widths:
+                raise InvalidArgumentError(
+                    call,
+                    "cross",
+                    shape[-1],
+                    position,
+                    self.target,
+                    expected_lanes=previous.lanes if previous else None,
+                    expected="a vector with 3 or 4 components",
+                )
+            value = shape[-1]
+            if (
+                value == previous
+                and value.lanes == 4
+                and value.kind == "f"
+                and value.bits in (32, 64)
+            ):
+                self.four_lane_products[call] = value
+            previous = value
+
     def _check_vector_widths(self, call, name):
         # Only constrain known vector widths. Scalar broadcasts and results
         # whose width is selected by the surrounding expression stay implicit.
@@ -655,23 +683,6 @@ class _CheckedValues(ShapeWalker):
                 raise InvalidArgumentError(
                     call, name, value, position, self.target, expected_lanes=width
                 )
-            if name == "cross":
-                if value.lanes not in (3, 4):
-                    raise InvalidArgumentError(
-                        call,
-                        name,
-                        value,
-                        position,
-                        self.target,
-                        expected="3 or 4 components",
-                    )
-                if (
-                    value == previous
-                    and value.lanes == 4
-                    and value.kind == "f"
-                    and value.bits in (32, 64)
-                ):
-                    self.four_lane_products[call] = value
             previous = value
 
     def _matrix_shape(self, value):
@@ -762,7 +773,9 @@ class _CheckedValues(ShapeWalker):
                     self.shared_names.add(name)
                 if count not in accepted:
                     raise _argument_count_error(call, name, accepted, self.target)
-                if count == _MATCHED_VECTOR_ARITIES.get(name):
+                if name == "cross":
+                    self._check_cross(call)
+                elif count == _MATCHED_VECTOR_ARITIES.get(name):
                     self._check_vector_widths(call, name)
                 elif name in _MATRIX_COUNTS:
                     self._check_matrix_arguments(call, name)
