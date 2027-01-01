@@ -583,15 +583,12 @@ def _generate_for_target(target, entry_point, program=None):
     name = _validated_entry_point(entry_point) if entry_point is not None else None
     # A word-view retry may have imported another program. Only the original
     # shares this index, and module diagnostics still use the full program.
-    source = program
-    if name is not None:
+    index = target.compute_entries if program is target.program else None
+    if name is not None and getattr(index, "has_source_names", True):
         name = entry_name(program, name)
-    if (
-        target.compute_entries is not None
-        and program is target.program
-        and name is not None
-    ):
-        source = target.compute_entries.view(program, name, codegen)
+    source = program
+    if index is not None and name is not None:
+        source = index.view(program, name, codegen)
     selected_ast, remaining_entry_point = prepare_entry_scoped_target(
         codegen, source, name
     )

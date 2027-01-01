@@ -1,11 +1,12 @@
 """A batch shares a compute helper index but still scopes and copies every entry."""
 
 import pickle
+from copy import deepcopy
 
 import pytest
 
 from crosstl import _crosstl, translate, translate_artifacts, translate_entries
-from crosstl.translator import parse
+from crosstl.translator import entry_names, parse
 from crosstl.translator.codegen import compute_entries as batch
 from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.codegen.directx_values import DirectXEntryPointSelectionError
@@ -263,3 +264,80 @@ def test_no_other_entry_is_walked_when_every_function_is_a_kernel(
     monkeypatch.setattr(batch, "entry_function_names", unexpected_walk)
     assert index.view(program, "next", generator).functions == [program.functions[1]]
     assert len(program.functions) == 2
+
+
+@pytest.mark.parametrize("stages", [True, False])
+@pytest.mark.parametrize(
+    "backend, normalized", [("glsl", "opengl"), ("hlsl", "directx")]
+)
+def test_source_names_belong_to_one_compute_index(
+    monkeypatch, stages, backend, normalized
+):
+    bodies = (
+        "void first() { int value = inc(41); }",
+        "void second() { int answer = inc(19); }",
+    )
+    entries = "".join(
+        f"compute {{ @stage_entry {body} }}" if stages else f"@compute {body}"
+        for body in bodies
+    )
+    program = parse("shader K { int inc(int x) { return x + 1; }" + entries + "}")
+    generator = _crosstl.get_codegen(backend)
+    target = _crosstl._TargetProgram(backend, normalized, program)
+    target.compute_entries = batch.compute_entries(generator, program)
+    assert target.compute_entries is not None
+
+    find = entry_names._entries
+
+    def scoped_only(tree):
+        assert (
+            tree is not program
+        ), "an ordinary lookup should only scan the selected entry"
+        return find(tree)
+
+    monkeypatch.setattr(entry_names, "_entries", scoped_only)
+    first, _ = _crosstl._generate_for_target(target, " first ")
+    second, _ = _crosstl._generate_for_target(target, "second")
+    assert "inc(41)" in first and "inc(19)" in second
+
+    # A word-view fallback can be a different import, with a source name
+    # that takes precedence over another entry's generated name.
+    alternate = deepcopy(program)
+    renamed = (
+        list(alternate.stages.values())[-1].entry_point
+        if stages
+        else alternate.functions[-1]
+    )
+    renamed.add_annotation(entry_names.SOURCE_NAME, "first")
+    fallback, _ = _crosstl._generate_for_target(target, "first", alternate)
+    assert fallback == second
+    target.program = alternate
+    target.compute_entries = batch.compute_entries(generator, alternate)
+    target = pickle.loads(pickle.dumps(target))
+    aliased, _ = _crosstl._generate_for_target(target, "first")
+    assert aliased == second
+
+
+@pytest.mark.parametrize("backend", ["glsl", "hlsl"])
+def test_a_batch_subset_can_select_a_source_name_hidden_by_a_type(tmp_path, backend):
+    path = _source(
+        tmp_path,
+        """
+        shader K {
+            struct scale { int value; }
+            int inc(int x) { return x + 1; }
+            compute { @stage_entry void first() { int a = inc(41); } }
+            compute { @stage_entry("scale") void second() { int b = inc(19); } }
+            compute { @stage_entry void third() { int c = inc(28); } }
+        }""",
+        "picks.cgl",
+    )
+    names = ["third", "scale"]
+    actual = translate_entries(path, backend, names, format_output=False)
+    assert list(actual) == names
+    assert "inc(28)" in actual["third"]
+    assert "inc(19)" in actual["scale"]
+    assert actual == {
+        name: translate(path, backend, entry_point=name, format_output=False)
+        for name in names
+    }
