@@ -642,9 +642,9 @@ def languages(result: Result) -> tuple[str, str]:
 def _compiler_languages(result: Result) -> tuple[str, ...]:
     """Include the intermediate compiler in reported versions and kept verdicts."""
     if slang_dst.accepts(result) or (
-        result.into == "gles"
-        and vulkan_draws.slang_patch(result.feature.language, result.feature.name)
-        and gles_vulkan_pairs.accepts(result)
+        result.into
+        and vulkan_draws.slang_reference(result.feature.language, result.feature.name)
+        and (gles_vulkan_pairs.accepts(result) or vulkan_draws.accepts(result))
     ):
         return "slang", "hlsl", result.into
     if (
@@ -2476,14 +2476,15 @@ def _judge(
         compilers = f"{slang_dst.COMPILERS} (native) and {validators.TOOLS[result.into]} (translation)"
     elif (
         via_spirv
-        and result.feature.stage == "tessellation-control"
+        and result.feature.stage in ("tessellation-control", "tessellation-evaluation")
         and vulkan_draws.accepts(result)
     ):
-        if vulkan_draws.slang_patch(result.feature.language, result.feature.name):
+        if vulkan_draws.slang_reference(result.feature.language, result.feature.name):
             compilers = slang_dst.COMPILERS
             if result.into:
-                compilers += " (native) and dxc (translation)"
-        elif vulkan_draws.slang_patch(result.into, result.feature.name):
+                target = " and ".join(validators.toolchain(result.into))
+                compilers += f" (native) and {target} (translation)"
+        elif vulkan_draws.slang_reference(result.into, result.feature.name):
             compilers = f"dxc (native) and {slang_dst.COMPILERS} (translation)"
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""

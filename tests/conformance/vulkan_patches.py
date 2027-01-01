@@ -16,7 +16,9 @@ void main() {
 """
 
 
-def control(*, hull_modes=False, domain="triangles", single_first=False):
+def control(
+    *, hull_modes=False, domain="triangles", single_first=False, patch_input=False
+):
     """HLSL and Slang specify partitioning and triangle winding on the hull stage."""
     # Supply SpacingEqual (1) and VertexOrderCcw (5) on the fixture only.
     layouts = (
@@ -29,6 +31,8 @@ spirv_execution_mode(5);
     )
     if single_first and domain != "isolines":
         raise ValueError("Only isolines can vary line count")
+    if patch_input and domain != "triangles":
+        raise ValueError("Patch input requires three triangle control points")
     if domain != "triangles":
         # Two lines on every patch cannot expose a shader that exchanges
         # their Y coordinates because the reader slots them by their values.
@@ -53,14 +57,28 @@ void main() {{
     }}
 }}
 """
+    # Keep both terms positive at the zero corner. Each patch has a
+    # different shared vector that cannot be any of its control points.
+    # DXC assigns the shared input the first location. Match its actual
+    # domain interface without changing either submitted evaluation shader.
+    position = 1 if patch_input and hull_modes else 0
+    declaration = (
+        f"layout(location = {1 - position}) patch out vec4 extra;\n"
+        if patch_input
+        else ""
+    )
+    bias = " + vec4(0, 0, 32, 0)" if patch_input else ""
+    extra = (
+        "extra = supplied[1] + vec4(19, 37, 71, 107);\n        " if patch_input else ""
+    )
     return f"""#version 450
 {layouts}layout(vertices = 3) out;
 layout(location = 0) in vec4 supplied[];
-layout(location = 0) out vec4 position[];
-void main() {{
-    position[gl_InvocationID] = supplied[gl_InvocationID];
+layout(location = {position}) out vec4 position[];
+{declaration}void main() {{
+    position[gl_InvocationID] = supplied[gl_InvocationID]{bias};
     if (gl_InvocationID == 0) {{
-        gl_TessLevelOuter[0] = 0.25;
+        {extra}gl_TessLevelOuter[0] = 0.25;
         gl_TessLevelOuter[1] = 0.5;
         gl_TessLevelOuter[2] = 1.0;
         gl_TessLevelOuter[3] = 0.125;
@@ -170,6 +188,7 @@ def _point(i):
 def expected(
     *,
     levels=False,
+    patch_input=False,
     clockwise=False,
     domain="triangles",
     points=False,
@@ -178,6 +197,10 @@ def expected(
     """Predict lavapipe's ordered corners, patch IDs and guards."""
     if single_first and domain != "isolines":
         raise ValueError("Only isolines can vary line count")
+    if patch_input and (domain != "triangles" or levels or clockwise or points):
+        raise ValueError(
+            "Patch input requires counterclockwise, equal-spaced triangles"
+        )
     if points and (domain != "triangles" or levels or clockwise):
         raise ValueError("The point fixture requires the standard triangle patch")
     if domain != "triangles":
@@ -195,6 +218,11 @@ def expected(
     pixels = []
     for start in range(1, 13, 3):
         a, b, c = (_point(i) for i in range(start, start + 3))
+        if patch_input:
+            # X selects the first corner, Y the per-patch value and Z neither.
+            a = (a[0], a[1], a[2] + 32, a[3])
+            b = tuple(value + offset for value, offset in zip(b, (19, 37, 71, 107)))
+            c = (0, 0, 0, 0)
         if levels:
             base = tuple(x * 0.25 + y * 0.75 for x, y in zip(a, b))
             a, b, c = base, base, tuple(x + y for x, y in zip(base, c))

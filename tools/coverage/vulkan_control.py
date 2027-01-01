@@ -21,11 +21,15 @@ def direct_hull(language, name):
     ) or (language == "hlsl" and name == EXTRA)
 
 
-def semantics(code, name):
+def semantics(code, name, *, domain=False):
     """DXC can renumber a changed semantic to the same location."""
     code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", code, flags=re.S)
     user = re.findall(r"\bFLOAT4\s+\w+\s*:\s*(\w+)", code.upper())
     expected = ["POSITION", "EXTRA"] if name == EXTRA else ["POSITION"]
+    # Slang may emit the returned structure before the patch parameters.
+    # The reflected module still has to expose a single Position.
+    if domain and "SV_POSITION" in user:
+        user.remove("SV_POSITION")
     return [s.removesuffix("0") for s in user] == expected
 
 
