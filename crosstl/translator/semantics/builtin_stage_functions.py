@@ -8,10 +8,9 @@ from each stage's entry point before refusing an unsupported call.
 from __future__ import annotations
 
 from .. import ast as A
-from .builtin_stage_identifiers import _nodes, _stage_functions
+from .builtin_stage_identifiers import _stage_functions
 from .builtin_stages import _stage_name
 from .builtin_values import BuiltinValueUnsupportedError, _stages
-from .hub_types import call_name
 
 __all__ = ["refuse_misplaced_builtin_functions"]
 
@@ -24,7 +23,7 @@ _BUILTIN_FUNCTION_STAGES = {
 }
 
 
-def refuse_misplaced_builtin_functions(program, target) -> int:
+def refuse_misplaced_builtin_functions(program, target, *, _uses=None) -> int:
     """Refuse GLSL built-in calls made from stages where GLSL does not provide them.
 
     Only GLSL output needs this check: other backends have their own subgroup
@@ -43,6 +42,7 @@ def refuse_misplaced_builtin_functions(program, target) -> int:
             program_functions.setdefault(name, []).append(function)
     program_names = set(program_functions)
 
+    uses = {} if _uses is None else _uses
     checked = 0
     for stage in stages:
         stage_name = _stage_name(getattr(stage, "stage", None))
@@ -50,11 +50,8 @@ def refuse_misplaced_builtin_functions(program, target) -> int:
         own.extend(getattr(stage, "local_functions", None) or [])
         # A helper declared in one stage block is visible only in that stage.
         visible = program_names | {getattr(function, "name", None) for function in own}
-        for function in _stage_functions(stage, program_functions):
-            for node in _nodes(function):
-                if not isinstance(node, A.FunctionCallNode):
-                    continue
-                name = call_name(node)
+        for function in _stage_functions(stage, program_functions, uses):
+            for name in uses[id(function)].calls:
                 allowed_stages = _BUILTIN_FUNCTION_STAGES.get(name)
                 if allowed_stages is None or name in visible:
                     continue

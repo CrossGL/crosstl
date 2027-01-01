@@ -173,3 +173,63 @@ def test_fragment_position_attribute_is_still_accepted(tmp_path, backend):
 }
 """
     assert _translate(tmp_path, source, backend)
+
+
+def test_shared_helper_walks_once_but_checks_each_stage(monkeypatch):
+    from crosstl.translator.semantics import builtin_stage_identifiers as checks
+
+    program = _program(SHARED_HELPER.replace("CALL", "vertexIndex() + vertexIndex()"))
+    helper = next(f for f in program.functions if f.name == "vertexIndex")
+    walked = []
+    walk = checks._walk
+
+    def count(root, seen):
+        if root is helper.body:
+            walked.append(root)
+        return walk(root, seen)
+
+    monkeypatch.setattr(checks, "_walk", count)
+    with pytest.raises(
+        BuiltinValueUnsupportedError,
+        match="gl_VertexID in 'vertexIndex' of the fragment stage",
+    ):
+        refuse_misplaced_builtin_identifiers(program, "opengl")
+    assert len(walked) == 1
+
+    # A later check must see edits to the same function object.
+    helper.body = (
+        _program(SHARED_HELPER.replace("CALL", "1.0").replace("gl_VertexID", "1"))
+        .functions[0]
+        .body
+    )
+    assert refuse_misplaced_builtin_identifiers(program, "opengl") == 0
+    assert len(walked) == 2
+
+
+def test_builtin_checks_keep_source_order_and_shadowed_names():
+    source = FRAGMENT_READ.replace(
+        "float(BUILTIN)", "float(gl_InstanceID + gl_VertexID)"
+    )
+    with pytest.raises(BuiltinValueUnsupportedError, match="gl_InstanceID in 'main'"):
+        refuse_misplaced_builtin_identifiers(_program(source), "vulkan")
+
+    shadowed = source.replace("return color", "int gl_InstanceID = 0; return color")
+    with pytest.raises(BuiltinValueUnsupportedError, match="gl_VertexID in 'main'"):
+        refuse_misplaced_builtin_identifiers(_program(shadowed), "vulkan")
+
+
+def test_two_stages_check_the_same_shared_helper_in_their_own_scope():
+    program = _program(
+        SHARED_HELPER.replace("CALL", "vertexIndex()").replace(
+            "gl_VertexID", "gl_PrimitiveID"
+        )
+    )
+    # A local definition hides the global helper only in the stage that declares it.
+    vertex, fragment = list(program.stages.values())
+    local = _program(
+        SHARED_HELPER.replace("CALL", "1.0").replace("gl_VertexID", "1")
+    ).functions[0]
+    vertex.local_functions = [local]
+    assert refuse_misplaced_builtin_identifiers(program, "opengl") == 1
+    fragment.local_functions = [local]
+    assert refuse_misplaced_builtin_identifiers(program, "opengl") == 0

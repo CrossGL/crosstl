@@ -236,3 +236,24 @@ def test_stage_pass_only_skips_warp_walks_when_absence_is_known(
     monkeypatch.setattr(builtin_input_reads, "inline_cuda_warp_helpers", observe)
     stages.run(program, report)
     assert bool(walks) is scan
+
+
+def test_stage_checks_share_helper_scans_only_within_one_input_pass(monkeypatch):
+    from crosstl.translator.semantics import builtin_stage_identifiers as identifiers
+    from crosstl.translator.semantics.passes import inputs
+
+    program = _program(_compute_blocks(6))
+    bodies = {id(f.body): f.name for f in program.functions}
+    visits = []
+    walk = identifiers._walk
+
+    def counted(root, seen):
+        if id(root) in bodies:
+            visits.append(bodies[id(root)])
+        return walk(root, seen)
+
+    monkeypatch.setattr(identifiers, "_walk", counted)
+    inputs.run(program, RuleReport("metal", "opengl"))
+    assert visits == ["offset", "scale"]
+    inputs.run(program, RuleReport("metal", "opengl"))
+    assert visits == ["offset", "scale"] * 2
