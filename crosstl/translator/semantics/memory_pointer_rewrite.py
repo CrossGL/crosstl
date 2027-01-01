@@ -70,6 +70,19 @@ def _reads_value(node, field):
     )
 
 
+# These expressions can contain a store or a step, but cannot themselves
+# expand to statements. The exact classes use ordinary dictionary state.
+_VALUE_NODES = frozenset(
+    {
+        A.IdentifierNode,
+        A.LiteralNode,
+        A.BinaryOpNode,
+        A.MemberAccessNode,
+        A.ArrayAccessNode,
+    }
+)
+
+
 # The operand of each access through a pointer.
 _POINTER_FIELDS = {
     A.ArrayAccessNode: "array_expr",
@@ -308,11 +321,20 @@ class InstanceWriter(AddressWriter, ViewWriter):
         return self._copied(node) if written is None else written
 
     def _copied(self, node):
-        duplicate = copy.copy(node)
+        if type(node) in _VALUE_NODES:
+            # The copy is also a snapshot of the original fields. Rewriting
+            # these nodes only replaces values under existing keys.
+            duplicate = object.__new__(type(node))
+            duplicate.__dict__ = node.__dict__.copy()
+            fields = duplicate.__dict__.items()
+        else:
+            # Extension nodes may have slots or their own copy protocol.
+            duplicate = copy.copy(node)
+            fields = list(vars(node).items())
         duplicate.annotations = dict(getattr(node, "annotations", None) or {})
         duplicate.parent = None
         copies = {}
-        for field, value in list(vars(node).items()):
+        for field, value in fields:
             if field in SKIPPED_FIELDS:
                 continue
             if id(value) not in copies:
@@ -335,6 +357,8 @@ class InstanceWriter(AddressWriter, ViewWriter):
         return duplicate
 
     def _child(self, node, field, value):
+        if type(value) in _VALUE_NODES:
+            return self.node(value)
         if _reads_value(node, field):
             kept = self.stored_value(value)
             if kept is not None:
@@ -355,6 +379,9 @@ class InstanceWriter(AddressWriter, ViewWriter):
         for value in values:
             if not isinstance(value, A.ASTNode):
                 written.append(value)
+                continue
+            if type(value) in _VALUE_NODES:
+                written.append(self.node(value))
                 continue
             kept = self.stored_value(value) if read else None
             if kept is not None:
