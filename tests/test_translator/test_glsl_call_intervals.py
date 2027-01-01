@@ -9,6 +9,10 @@ from crosstl.translator.codegen.GLSL_codegen import (
     GLSLCodeGen,
     OpenGLWorkgroupPointerError,
 )
+from crosstl.translator.codegen.glsl_interval_updates import (
+    discard_overlapping_intervals,
+    merge_intervals,
+)
 from tests.test_translator.test_memory_views import _results
 
 
@@ -260,3 +264,70 @@ def test_one_write_summary_per_overload_and_proof(monkeypatch):
     bounds = after._glsl_control_flow_intervals
     assert "x" not in bounds and "y" not in bounds and "z" not in bounds
     assert summaries == {id(ints): 2, id(floats): 2}
+
+
+def test_interval_merge_keeps_shared_bounds_and_widens_the_written_name():
+    program = parse("""shader Branch {
+        void run(int count) {
+            int unchanged = 9;
+            int slot = 0;
+            if (count > 0) { slot = 7; }
+            else { slot = 2; }
+            int after = slot + unchanged;
+        }
+    }""")
+    (run,) = program.functions
+    GLSLCodeGen().annotate_glsl_control_flow_intervals(run)
+    bounds = run.body.statements[-1]._glsl_control_flow_intervals
+    assert bounds["slot"] == (2, 7)
+    assert bounds["unchanged"] == (9, 9)
+
+
+@pytest.mark.parametrize(
+    "writes",
+    [
+        {"index"},
+        {"index.row"},
+        {"index.row.x", "index.row.z"},
+        {"index.row.x", "index.row"},
+        {"index.[3].x", "index.[12]"},
+        {"offset", "index.row.y"},
+        {"other"},
+    ],
+)
+def test_discard_preserves_disjoint_fields_and_slots(writes):
+    keys = (
+        "index",
+        "index.row",
+        "index.row.x",
+        "index.row.y",
+        "index.row.z",
+        "index.row.x.value",
+        "index.row.extra",
+        "index.rows",
+        "index.[3]",
+        "index.[3].x",
+        "index.[3].y",
+        "index.[12]",
+        "index.[13]",
+        "index2",
+        "offset",
+        "offset2",
+        "offset.field",
+        "other.x",
+    )
+    intervals = {key: (i, i + 1) for i, key in enumerate(keys)}
+    expected = {
+        key: bounds
+        for key, bounds in intervals.items()
+        if not GLSLCodeGen.glsl_interval_key_sets_overlap({key}, writes)
+    }
+    discard_overlapping_intervals(intervals, writes)
+    assert intervals == expected
+
+
+def test_interval_merge_does_not_retain_mutable_bounds():
+    bounds = [1, 7]
+    joined = merge_intervals({"k": bounds, "i": (0, 1)}, {"k": bounds})
+    bounds[0] = 5
+    assert joined == {"k": (1, 7)}
