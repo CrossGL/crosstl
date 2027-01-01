@@ -10,14 +10,25 @@ from .model import PAIR
 VERTICES = "tessellation-patch-vertices"
 EXTRA = "tessellation-patch-output"
 CCW = "tessellation-control-winding-ccw"
+POINTS = "tessellation-control-point-mode"
+ODD = "tessellation-control-spacing-fractional-odd"
+EVEN = "tessellation-control-spacing-fractional-even"
+# The first mode in each pair is the feature's SPIR-V grammar anchor.
+MODES = {
+    CCW: ("VertexOrderCcw", "SpacingEqual"),
+    POINTS: ("PointMode", "SpacingEqual"),
+    ODD: ("SpacingFractionalOdd", "VertexOrderCw"),
+    EVEN: ("SpacingFractionalEven", "VertexOrderCw"),
+}
 GLSL_PROBES = {"tessellation-control": "stage", VERTICES: "graphics", EXTRA: "graphics"}
-PROBES = {**GLSL_PROBES, CCW: "graphics"}
+PROBES = {**GLSL_PROBES, **dict.fromkeys(MODES, "graphics")}
 _LEVELS = {"TessLevelOuter": 3, "TessLevelInner": 1}
 
 
 def direct_hull(language, name):
     return (
-        language in ("hlsl", "slang") and name in ("tessellation-control", CCW)
+        language in ("hlsl", "slang")
+        and (name == "tessellation-control" or name in MODES)
     ) or (language == "hlsl" and name == EXTRA)
 
 
@@ -39,7 +50,7 @@ def input_points(row):
     # Keep the existing three-point fixture on every other route.
     if (
         row.feature.name in rustgpu.CONTROL_PROFILES
-        and row.feature.name != CCW
+        and row.feature.name not in MODES
         and row.feature.language in ("glsl", "spirv")
         and row.into == "rust"
         and row.partner_target == rustgpu.CONTROL_CORE
@@ -70,7 +81,7 @@ def _interface(text, slots, name, language, supplied, *, origin=""):
     # DXC assigns the patch semantic EXTRA before POSITION.
     position, patch = ("1", "0") if name == EXTRA and language == "hlsl" else ("0", "1")
     inputs = ("vec4[32]",) if supplied == 32 else ("vec4[3]", "vec4[32]")
-    if name == CCW:
+    if name in MODES:
         # The SPIR-V hull helper declares gl_MaxPatchVertices. Its proof
         # rejects a whole-array load and requires every index in 0..2.
         unsized = language == "spirv" and origin in ("hlsl", "slang", "crossgl")
@@ -338,15 +349,13 @@ def entry(text, name, language, *, supplied=3, hull=False, origin=""):
         _require(direct_hull(language, name))
         hull = True
     proof = language
-    wrapped = name == CCW and origin == "spirv-import"
-    if name == CCW:
+    wrapped = name in MODES and origin == "spirv-import"
+    if name in MODES:
         _require(supplied == 3 and language in ("hlsl", "slang", "rust", "spirv"))
         _require(origin in ("hlsl", "slang", "rust", "spirv", "crossgl") or wrapped)
         if origin == "rust" or wrapped:
             _require(language in ("rust", "spirv"))
-        expected.extend(
-            entry_id + " " + mode for mode in ("SpacingEqual", "VertexOrderCcw")
-        )
+        expected.extend(entry_id + " " + mode for mode in MODES[name])
         # The original Rust entry and its translations rely on the
         # evaluation stage for Triangles. They write directly, with no
         # patch-constant helper or barrier.
@@ -392,7 +401,7 @@ def entry(text, name, language, *, supplied=3, hull=False, origin=""):
     _require(text.count("= OpFunction ") == 1)
     if hull:
         _require(
-            name in ("tessellation-control", CCW)
+            (name == "tessellation-control" or name in MODES)
             and text.count("OpControlBarrier") == 1
         )
     blocks = _blocks(text)

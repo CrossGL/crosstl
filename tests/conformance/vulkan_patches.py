@@ -17,6 +17,18 @@ void main() {
 """
 
 
+# The control shader doubles its input. Supply half the fractional
+# reader's basis, keeping every patch distinct even at the centroid.
+EVEN_CONTROL_VERTEX = """#version 450
+layout(location = 0) out vec4 supplied;
+void main() {
+    const vec4 basis[3] = vec4[3](vec4(0.25, 0, 0, 1), vec4(0, 0.125, 0, 0), vec4(0, 0, 0.0625, 0));
+    supplied = float(3 * (gl_VertexIndex / 3) + 1) * basis[gl_VertexIndex % 3];
+    gl_Position = vec4(0.0, 0.0, 0.5, 1.0);
+}
+"""
+
+
 # Three distinct outer levels clamp to one (odd) or two (even). The
 # inner level rounds up to three (odd) or stays at two (even). Cull the
 # last two patches with a zero outer level so both fit the 4x4 image.
@@ -123,7 +135,15 @@ layout(location = {position}) out vec4 position[];
 """
 
 
-def reader(block_members, *, domain="triangles", points=False, fractional=False):
+def reader(
+    block_members,
+    *,
+    domain="triangles",
+    points=False,
+    fractional=False,
+    control=False,
+    first_patch=0,
+):
     """Match the complete output block of the validated shader (VUID 08746)."""
     declaration = {
         0: "in gl_PerVertex { vec4 gl_Position; } gl_in[];",
@@ -132,13 +152,16 @@ def reader(block_members, *, domain="triangles", points=False, fractional=False)
         ),
         4: "",
     }[block_members]
+    if first_patch and not (fractional and control and first_patch == 2):
+        raise ValueError("Only even control spacing needs a second pair of patches")
     if fractional:
         if points or domain != "triangles":
             raise ValueError("Fractional spacing requires a triangle patch")
-        return _fractional_reader(declaration)
+        return _fractional_reader(declaration, first_patch if control else None)
     if points:
         if domain != "triangles":
             raise ValueError("The point fixture requires a triangular patch")
+        coordinate = "(captured.x * 0.5)" if control else "captured.x"
         # Point order is not observable. The fixture's first component gives
         # each corner a distinct slot. Invalid values hit the guard.
         return f"""#version 450
@@ -150,8 +173,8 @@ layout(location = 0) flat out vec4 captured;
 void main() {{
     captured = gl_in[0].gl_Position;
     float start = float(gl_PrimitiveIDIn * 3 + 1);
-    int slot = captured.x == start ? 0 : captured.x == start + 1.0 ? 1 :
-               captured.x == start + 2.0 ? 2 : 3;
+    int slot = {coordinate} == start ? 0 : {coordinate} == start + 1.0 ? 1 :
+               {coordinate} == start + 2.0 ? 2 : 3;
     gl_Position = vec4(0.5*float(slot)-0.75, 0.5*float(gl_PrimitiveIDIn)-0.75, 0.5, 1.0);
     EmitVertex();
     EndPrimitive();
@@ -176,7 +199,7 @@ void main() {{
 """
 
 
-def _fractional_reader(declaration):
+def _fractional_reader(declaration, first_patch):
     """Encode all four lanes of each observed position before clipping.
 
     lavapipe represents barycentrics on a 16-bit fractional grid. For even
@@ -184,6 +207,13 @@ def _fractional_reader(declaration):
     places the inner triangle halfway from the boundary to the level-three
     inset of 2/9. Reject unfamiliar precision instead of rounding readback.
     """
+    patch = "gl_PrimitiveIDIn"
+    select = ""
+    if first_patch is not None:
+        # A control probe owns all four patches. Observe a pair per draw,
+        # keeping the original patch ID in the signature and scale.
+        select = f"    if ({patch} < {first_patch} || {patch} >= {first_patch + 2}) return;\n"
+        patch = f"({patch} - {first_patch})"
     return f"""#version 450
 layout(triangles) in;
 layout(points, max_vertices = 1) out;
@@ -219,10 +249,10 @@ int slot(ivec3 ids) {{
     return b >= 7 ? a : c - 4;
 }}
 void main() {{
-    ivec3 ids = ivec3(corner(gl_in[0].gl_Position), corner(gl_in[1].gl_Position),
+{select}    ivec3 ids = ivec3(corner(gl_in[0].gl_Position), corner(gl_in[1].gl_Position),
                       corner(gl_in[2].gl_Position));
     int index = slot(ids);
-    int row = 2 * gl_PrimitiveIDIn + index / 4;
+    int row = 2 * {patch} + index / 4;
     captured = vec4(ids, gl_PrimitiveIDIn);
     gl_Position = vec4(0.5*float(index % 4)-0.75, 0.5*float(row)-0.75, 0.5, 1.0);
     EmitVertex();
@@ -231,7 +261,7 @@ void main() {{
 """
 
 
-def fractional_expected(*, even):
+def fractional_expected(*, even, clockwise=False, first_patch=0):
     """Check both complete patches and every guard pixel."""
     x, y, z, xy, yz, zx, center, ix, iy, iz = range(10)
     # In slot order, preserving lavapipe's first vertex and winding.
@@ -255,8 +285,10 @@ def fractional_expected(*, even):
             (iy, ix, iz),
         ]
     )
+    if clockwise:
+        triangles = [(a, c, b) for a, b, c in triangles]
     pixels = []
-    for patch in range(2):
+    for patch in range(first_patch, first_patch + 2):
         pixels.extend((*triangle, patch) for triangle in triangles)
         pixels.extend([(-11, -12, -13, -14)] * (8 - len(triangles)))
     return [word for pixel in pixels for word in pixel]
@@ -393,14 +425,13 @@ void main() {{
 
 # Hand-written SPIR-V equivalent of evaluation(patch_output=False) with
 # a Position-only output block for reader(0). Vulkan allows either stage
-# to specify the vertex order. Omit it here to observe the control shader
-# independently. glslang supplies VertexOrderCcw even when left implicit.
-WINDING_OBSERVER = """OpCapability Tessellation
+# to specify order and spacing. Leave each mode under test exclusively
+# to the control shader. glslang would supply defaults if left implicit.
+_CONTROL_OBSERVER = """OpCapability Tessellation
 OpMemoryModel Logical GLSL450
 OpEntryPoint TessellationEvaluation %main "main" %positions %coord %outer %inner %out
 OpExecutionMode %main Triangles
-OpExecutionMode %main SpacingEqual
-OpDecorate %positions Location 0
+{modes}OpDecorate %positions Location 0
 OpDecorate %coord BuiltIn TessCoord
 OpDecorate %outer BuiltIn TessLevelOuter
 OpDecorate %outer Patch
@@ -479,15 +510,26 @@ OpFunctionEnd
 """
 
 
-def control_expected(*, patch_vertices, input_points=3, clockwise=False):
+WINDING_OBSERVER = _CONTROL_OBSERVER.format(
+    modes="OpExecutionMode %main SpacingEqual\n"
+)
+POINT_OBSERVER = _CONTROL_OBSERVER.format(
+    modes="OpExecutionMode %main VertexOrderCcw\n"
+)
+SPACING_OBSERVER = _CONTROL_OBSERVER.format(modes="")
+
+
+def control_expected(*, patch_vertices, input_points=3, clockwise=False, points=False):
     """Scale the three active pixels on each row, retaining every guard."""
     if input_points not in (3, 32):
         raise ValueError("Unsupported input patch size")
     scale = input_points if patch_vertices else 2
+    order = (1, 2, 0) if clockwise else (1, 0, 2)
+    if points:
+        order = (0, 1, 2)
     pixels = []
     for patch in range(4):
         start = 1 + input_points * patch
-        order = (1, 2, 0) if clockwise else (1, 0, 2)
         for offset in order:
             i = start + offset
             pixels.extend(scale * x for x in _point(i))

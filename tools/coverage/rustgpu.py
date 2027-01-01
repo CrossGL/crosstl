@@ -115,6 +115,9 @@ CONTROL_PROFILES = dict.fromkeys(
         "tessellation-control",
         "tessellation-patch-vertices",
         "tessellation-control-winding-ccw",
+        "tessellation-control-point-mode",
+        "tessellation-control-spacing-fractional-odd",
+        "tessellation-control-spacing-fractional-even",
     ),
     CONTROL_CORE,
 )

@@ -2,6 +2,7 @@
 
 import re
 
+from . import vulkan_control
 from . import vulkan_geometry as geometry
 from . import vulkan_vertices as vertices
 
@@ -280,9 +281,9 @@ def alternate(name, words, expected):
     import numpy as np
 
     # Point slots are determined by position rather than submission order.
-    if name == POINTS:
+    if name in (POINTS, vulkan_control.POINTS):
         return False
-    if name in SPACING:
+    if name in SPACING or name == vulkan_control.EVEN:
         # Each pixel records one triangle. Only a cyclic permutation
         # preserves winding, with the patch ID and guards unchanged.
         clear = expected[-4:]
