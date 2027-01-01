@@ -24,7 +24,7 @@ order the threads consume them in.
 
 Resources the harness cannot give a value both runs agree on raise :class:`InterfaceChanged`: a counter the threads
 increment or decrement, whose values they take in no fixed order; an interlocked operation on one of these resources
-that returns the original value, for the same reason; multisampled, feedback and rasterizer-ordered textures,
+that returns the original value, for the same reason; multisample texel reads, feedback and rasterizer-ordered textures,
 acceleration structures, unsized arrays, sampler arrays and element types without a format here.
 """
 
@@ -270,6 +270,75 @@ def queue_record(buffers: dict, extras: list[dict], owner: str, slot: int) -> di
     )
 
 
+def sample_query_record(extras, texture, method, register):
+    """Bind one four-sample SRV for metadata queries, without pretending to upload multisample texels."""
+    array = texture == "Texture2DMSArray"
+    if (
+        texture not in {"Texture2DMS", "Texture2DMSArray"}
+        or method not in {"GetDimensions", "GetSamplePosition"}
+        or len(extras) != 1
+        or extras[0]["type"] != texture
+        or extras[0]["element"] != "float4"
+        or extras[0]["count"] is not None
+        or extras[0]["register"] != "t"
+        or f"t{extras[0]['slot']}" != register
+    ):
+        raise InterfaceChanged(f"Expected one {texture}<float4> at {register}")
+    return {
+        "kind": "sample-query",
+        "register": register,
+        "dimension": 9 if array else 8,
+        "extent": (7, 3, 2 if array else 1),
+        "levels": 1,
+    }
+
+
+def reflected_sample_query(listing: str):
+    """Require a live metadata query on the signed module's single multisample SRV.
+
+    No texels are uploaded. Accept only the DXIL operations used to query the view
+    and exchange words with the two storage buffers. A Load needs a separate fixture.
+    """
+    bindings = re.findall(
+        r"^;\s+\S+\s+texture\s+f32\s+(2dMS|2darrayMS)\s+T\d+\s+(t\d+)\s+1\s*$",
+        listing,
+        re.M,
+    )
+    if len(bindings) != 1:
+        return None
+    shape, register = bindings[0]
+    texture = "Texture2DMSArray" if shape == "2darrayMS" else "Texture2DMS"
+    calls = set(re.findall(r"\bcall\s+\S+\s+@dx\.op\.(\w+)", listing))
+    queries = calls - {
+        "createHandleFromBinding",
+        "annotateHandle",
+        "rawBufferLoad",
+        "rawBufferStore",
+        "threadId",
+    }
+    if len(queries) != 1:
+        return None
+    (opcode,) = queries
+    method = {
+        "getDimensions": "GetDimensions",
+        "texture2DMSGetSamplePosition": "GetSamplePosition",
+    }.get(opcode)
+    if not method:
+        return None
+    # A GetDimensions on a buffer is a different operation despite sharing an opcode.
+    handles = re.findall(
+        rf"^\s*(%\d+) = call %dx\.types\.Handle @dx\.op\.annotateHandle\(.*resource: {texture}<4xF32>",
+        listing,
+        re.M,
+    )
+    if len(handles) == 1 and re.search(
+        rf"\bcall \S+ @dx\.op\.{opcode}\(i32 \d+, %dx\.types\.Handle {handles[0]},",
+        listing,
+    ):
+        return texture, method, register
+    return None
+
+
 def records(extras: list[dict], text: str) -> list[dict]:
     """The job records of the declarations ``extras`` of the kernel ``text``, one per register.
 
@@ -463,6 +532,10 @@ def views(
                 (0, 0, 0, 0),
                 (record["comparison"], 0, 0, 0, 0, 0, 0),
             )
+        elif record["kind"] == "sample-query":
+            # DXGI_FORMAT_R8G8B8A8_UNORM. The view has no upload allocation.
+            kind, fields = _SRV | _EXTENDED, (0, 0, 0, 0)
+            trailer = (28, 4, record["dimension"], *record["extent"], 0)
         else:
             data = queue[0] if queue else contents(record)
             allocation = first_allocation + len(allocations)

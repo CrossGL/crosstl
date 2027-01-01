@@ -1,0 +1,1 @@
+Direct3D 12 WARP coverage can check HLSL multisample texture dimensions and sample positions in both translation directions. It verifies every native result against the texture shape or the four standard sample positions before comparing the translation.

@@ -1698,6 +1698,14 @@ shader's prescribed locations, with different values in the other locations.
 Both native runs must agree with the expected words for all 64 lanes before the
 translated results are compared. Vulkan checks its own push constants separately.
 
+On WARP, the read-only HLSL `Texture2DMS` and `Texture2DMSArray` queries use a
+7 by 3 texture with four samples and, for arrays, two layers. The distinct
+dimensions make a swapped output observable. The host checks all 64 results
+against that shape or the standard four-sample positions at the uploaded
+indices. Both signed DXIL modules must query the expected view. A buffer copy
+cannot initialize a multisample texture, so any texel load still requires a
+separate fixture. Writable multisample textures also remain outside this check.
+
 ### 4. The CrossGL IR is measured as its own row
 
 CrossGL has no compatibility guarantee: its goal is to express everything any backend can, so that every backend can

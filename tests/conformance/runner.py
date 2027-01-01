@@ -214,6 +214,7 @@ def prepare(
                 specialize_group_x=case.specialize_group_x,
                 d3d12_queue=case.d3d12_queue,
                 d3d12_cbv=case.d3d12_cbv,
+                d3d12_sample_query=case.d3d12_sample_query,
                 vulkan_local_size=case.vulkan_local_size,
             )
             if case.vulkan_local_size is not None:
@@ -314,6 +315,10 @@ def prepare(
     if target == "hlsl":
         try:
             abi["resources"] = _resources(abi, reflection)
+            if case.d3d12_sample_query is not None and (
+                reflection.get("sampleQuery") != case.d3d12_sample_query
+            ):
+                raise InterfaceChanged("Cannot verify the multisample query in DXIL")
             if case.d3d12_cbv is not None:
                 slot, space = (
                     (0, 0) if isinstance(case.d3d12_cbv, str) else case.d3d12_cbv
