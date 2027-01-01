@@ -209,13 +209,26 @@ kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]
         ),
         ("", _LOCAL_LIBRARY + " namespace chosen = lib; using namespace chosen;", 3),
         (
+            "namespace root { namespace nest { namespace chosen = ::lib; } } "
+            "namespace first = root;",
+            _LOCAL_LIBRARY + " using namespace first::nest::chosen;",
+            17,
+        ),
+        (
             "namespace other { inline float scale(float x) { return x + 3.0f; } } "
             "namespace sibling { namespace lib = other; }",
             "using namespace lib;",
             17,
         ),
     ],
-    ids=["local", "reopened", "declared-later", "alias", "sibling-alias"],
+    ids=[
+        "local",
+        "reopened",
+        "declared-later",
+        "alias",
+        "alias-chain",
+        "sibling-alias",
+    ],
 )
 def test_using_directive_binds_the_namespace_visible_at_the_directive(
     tmp_path, before, inside, offset

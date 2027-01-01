@@ -271,10 +271,13 @@ class MetalTopLevelParsingMixin:
         ):
             # An external header may provide this namespace.
             return name
-        target = aliases.get(head, head)
-        for part in parts:
-            qualified = f"{target}::{part}"
-            target = aliases.get(qualified, qualified)
+        # Build the qualified path one component at a time. Only an
+        # actual alias redirects the lookup of the following component.
+        target = ""
+        for component in (head, *parts):
+            target = f"{target}::{component}" if target else component
+            if target in aliases:
+                target = aliases[target]
         return "::" + target if absolute or owner else target
 
     def parse_namespace_start(self):
