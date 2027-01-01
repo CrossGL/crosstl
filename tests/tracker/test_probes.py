@@ -707,6 +707,120 @@ def _runtime_cell(target, *features, source="spirv"):
     }
 
 
+def test_only_confirmed_buffer_load_reference_failures_belong_to_hlsl():
+    host = "vulkan-lavapipe"
+    failed = f"on {host}, its native probe diverged from the expected output\nnative Buffer.Load lane 0, texel 11, component 0: expected 0x3ee00000, observed 0x40440000"
+    target = f"on {host}, the translation did not run (harness-error)\nTranslation not dispatched: unexpected Buffer.Load storage layout at binding 4"
+
+    def observed(reason="", *, other="wgsl", name="Buffer.Load", **fields):
+        feature = _supported(
+            name, category="method", unrun=[reason] if reason else [], **fields
+        )
+        return _matrix(_runtime_cell(other, feature, source="hlsl"))
+
+    (finding,) = observed(failed).findings
+    assert finding.key == f"pair-check/hlsl/runtime/{host}"
+    assert items_of(finding.body) == {f"runtime/{host}/hlsl/wgsl/method/Buffer.Load"}
+    issue = _issue(finding)
+    assert not _plan(observed(failed), issue)
+    assert not _plan(observed(), issue)
+    assert not _plan(observed(runtime="d3d12-warp"), issue)
+    assert not _plan(observed(runtime=host, other="rust"), issue)
+    assert _plan(observed(runtime=host), issue)[0].kind == "close"
+    assert observed(target).findings[0].key == f"pair-check/wgsl/runtime/{host}"
+    assert (
+        observed(failed, name="RWBuffer.Load").findings[0].key
+        == f"pair-check/wgsl/runtime/{host}"
+    )
+    assert (
+        observed(failed, other="rust").findings[0].key
+        == f"pair-check/rust/runtime/{host}"
+    )
+
+
+def test_typed_reads_share_only_the_same_native_shader_and_payload():
+    host = "vulkan-lavapipe"
+    name = "RWBuffer.Load"
+    failure = (
+        f"on {host}, its native probe diverged from the expected output\n"
+        f"the native {name} wrote 0x40800000 at word 19, expected 0x40600000 "
+        f"(indexed RGBA32F texels and untouched padding, reference {'a' * 64})"
+    )
+
+    def failed(reason):
+        return _supported(name, category="method", unrun=[reason])
+
+    def cell(target, feature):
+        return _runtime_cell(target, feature, source="hlsl")
+
+    targets = ("gles", "glsl", "rust")
+    failed_cells = [cell(target, failed(failure)) for target in targets]
+    initial = _matrix(*failed_cells)
+    (finding,) = initial.findings
+    assert finding.key == f"pair-check/hlsl/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/hlsl/{target}/method/{name}" for target in targets
+    }
+    issue = _issue(finding)
+    assert not _plan(initial, issue)
+    good = _supported(name, category="method", runtime=host)
+    success = [cell(target, good) for target in targets]
+    (edit,) = _plan(_matrix(*success[:2], failed_cells[2]), issue)
+    assert edit.kind == "edit" and edit.key == finding.key
+    assert items_of(edit.body) == {f"runtime/{host}/hlsl/rust/method/{name}"}
+    assert not _plan(_matrix(*success[:2]), issue)
+    assert _plan(_matrix(*success), issue)[0].kind == "close"
+
+    diagnosed = set()
+    probes.rows(
+        coverage_report(_row(failed(failure), language="hlsl")),
+        "o/r",
+        diagnosed=diagnosed,
+    )
+
+    def blocked(reason):
+        report = coverage_report() | {"pairs": [cell("rust", failed(reason))]}
+        return probes.matrix(report, "o/r", diagnosed=diagnosed).findings
+
+    assert not blocked(failure)
+    other = failure.replace("a" * 64, "b" * 64)
+    assert blocked(other)[0].key == finding.key
+    conflict = _matrix(failed_cells[0], cell("rust", failed(other)))
+    assert {f.key for f in conflict.findings} == {
+        f"pair-check/{target}/runtime/{host}" for target in ("gles", "rust")
+    }
+    for reason in (
+        failure.replace("a" * 64, "unknown"),
+        failure.replace("0x40800000", "0x40600000"),
+        failure.replace("word 19", "word 256"),
+        failure.replace("word 19", "word 1024").replace("0x40600000", "0xa5a5a5a5"),
+        f"on {host}, the translation did not run (harness-error)\nTranslation not dispatched: expected typed resource",
+    ):
+        assert blocked(reason)[0].key == f"pair-check/rust/runtime/{host}"
+
+
+def test_unverified_typed_address_sweep_does_not_claim_either_pass_or_native_failure():
+    host = "vulkan-lavapipe"
+    reason = f"on {host}, the translation did not run with all 64 texel indices\nexpected a single RGBA32F texel buffer at binding 8"
+    pending = _supported("RWBuffer.Load", category="method", unrun=[reason])
+    (direct,) = _rows(_row(pending, language="hlsl")).findings
+    assert direct.key == f"probe/hlsl/runtime/{host}"
+
+    def check(feature):
+        return _matrix(_runtime_cell("gles", feature, source="hlsl"))
+
+    (pair,) = check(pending).findings
+    assert pair.key == f"pair-check/gles/runtime/{host}"
+    issue = _issue(pair)
+    assert not _plan(check(pending), issue)
+    assert not check(pending | {"name": "Buffer.Load"}).findings
+    assert not check(pending | {"category": "function"}).findings
+    assert not check(pending | {"unrun": [reason.partition("\n")[0]]}).findings
+    clear = pending | {"unrun": [], "runtime": host}
+    assert not _plan(check(clear | {"runtime": "d3d12-warp"}), issue)
+    assert _plan(check(clear), issue)[0].kind == "close"
+
+
 def test_desktop_sampler_reference_needs_both_draws_to_recover():
     from tools.coverage import execution, opengl_sampler_pairs
 

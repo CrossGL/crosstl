@@ -411,6 +411,24 @@ integer results and negating the finite float makes this store distinguishable f
 memory. The host checks both successful and unsuccessful comparisons, every prior value and
 the remaining padding against the initial buffer. These launches do not test contention.
 
+The HLSL `Buffer.Load` and `RWBuffer.Load` rows on lavapipe retain their original
+index array and run the same shader modules again with a permutation of all 64 texels.
+The same check applies to both methods targeting Rust and to `RWBuffer.Load` targeting
+desktop GLSL and GLSL ES. The host requires the expected float4 texel view, signed
+index array and result layout. It checks the original shader against all four uploaded
+components and every untouched word before comparing the translation bit for bit.
+Both dispatches belong to the same comparison and must complete on the same device.
+A native mismatch identifies the shader, lowered module, indices, texels and expected
+words. The tracker can then distinguish a shared HLSL failure from an independent
+failure under a different buffer layout.
+
+The HLSL to WGSL `Buffer.Load` pair compares two views of the same 64 RGBA32F texels
+on lavapipe. DXC binds a uniform texel buffer for `t4`. WGSL uses a read-only storage
+array of four-component vectors at binding 4. Both shaders read the same permutation of
+signed indices and write all 256 component words. The host checks the native result
+against the original texels before comparing the WGSL words bit for bit. An unverified
+layout or an incomplete readback leaves the pair unmeasured.
+
 For 64-bit and floating-point atomics on HLSL's `RWByteAddressBuffer`, the Windows WARP
 worker reads the receiver as well as the ordinary result. A method without a return
 value writes a constant zero to the result buffer. Each of two

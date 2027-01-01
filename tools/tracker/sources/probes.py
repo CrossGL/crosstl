@@ -28,6 +28,7 @@ from tools.coverage import (
     gles_samplers,
     gles_shared,
     glsl_fences,
+    hlsl_texels,
     ir,
     linking,
     pairs,
@@ -267,6 +268,15 @@ class _Probe:
     def checker(self) -> str:
         if self.shared_reference:
             return self.source
+        if (
+            self.source == hlsl_texels.LOAD.language
+            and self.language == "wgsl"
+            and self.category == hlsl_texels.LOAD.category
+            and self.name == hlsl_texels.LOAD.name
+            and self.runtime == "vulkan-lavapipe"
+            and _reference_check(self.reason)
+        ):
+            return self.source
         # These Vulkan checks verify the native output independently of the
         # target. Each target still needs its own comparison to recover.
         if (
@@ -381,6 +391,17 @@ class _Probe:
             and execution.runs_pair(self.source, self.language)
         ):
             language = self.source
+        if (
+            language == "hlsl"
+            and self.category == "method"
+            and self.name in hlsl_texels.TARGETS
+            and _reference_check(self.reason, output_only=True)
+        ):
+            # Distinct launch payloads can expose an identical first wrong word.
+            # Only an attested original shader can share a direct-row diagnosis.
+            if self.source and not _texel_reference(self):
+                return language, self.category, self.name, header, detail, self.language
+            return language, self.category, self.name, header, detail
         if language == "rust" and "(mesh reference " in detail:
             # The receipt and the profile must agree even across publications.
             profile = MESH_POINTS_LINES if self.mesh_profile else self.direction
@@ -995,6 +1016,20 @@ def _missing_checks(
         detail = reason.partition("\n")[2].strip()
         if observed is not None and (
             _reference_check(reason)
+            or (
+                message == hlsl_texels.PARTIAL
+                and device == "vulkan-lavapipe"
+                and detail
+                and probe.category == "method"
+                and probe.name in hlsl_texels.TARGETS
+                and (
+                    (not probe.source and probe.language == "hlsl")
+                    or (
+                        probe.source == "hlsl"
+                        and probe.language in hlsl_texels.TARGETS[probe.name]
+                    )
+                )
+            )
             or _readback_failure(probe, device, message, detail, observed)
             or (metal_running and reasons == [_METAL_PIPELINE])
         ):
@@ -1272,6 +1307,30 @@ def _operator_reference(probe: _Probe) -> bool:
     )
 
 
+def _texel_reference(probe: _Probe) -> bool:
+    """Identify a checked native texel word, including its shader, input and expected output."""
+    if not (
+        probe.runtime == "vulkan-lavapipe"
+        and probe.source == "hlsl"
+        and probe.category == "method"
+        and probe.language in hlsl_texels.TARGETS.get(probe.name, ())
+        and _reference_check(probe.reason, output_only=True)
+    ):
+        return False
+    match = re.fullmatch(
+        rf"the native {re.escape(probe.name)} wrote (0x[0-9a-f]{{8}}) at word (0|[1-9][0-9]{{0,3}}), "
+        rf"expected (0x[0-9a-f]{{8}}) \({hlsl_texels.CHECK}, reference [0-9a-f]{{64}}\)",
+        probe.reason.partition("\n")[2],
+    )
+    if not match or match[1] == match[3]:
+        return False
+    word = int(match[2])
+    padding = word >= hlsl_texels.BufferLoad.out_count
+    return word < execution.THREADS * execution.WORDS and padding == (
+        int(match[3], 16) == execution._UNWRITTEN
+    )
+
+
 def _mesh_reference(probe: _Probe) -> bool:
     """Require the native Rust draw and its complete point or line receipt."""
     if not (
@@ -1300,7 +1359,11 @@ def _matrix_references(failures: list[_Probe]):
     """Keep a target marker for each blocked pair, even as other targets recover."""
     candidates = defaultdict(list)
     for probe in failures:
-        if _operator_reference(probe) or _mesh_reference(probe):
+        if (
+            _operator_reference(probe)
+            or _mesh_reference(probe)
+            or _texel_reference(probe)
+        ):
             candidates[probe.source, probe.category, probe.name].append(probe)
         else:
             yield probe
