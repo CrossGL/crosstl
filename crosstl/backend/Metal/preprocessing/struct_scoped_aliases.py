@@ -13,7 +13,7 @@ from typing import (
 )
 
 from ..aggregate_layouts import without_functions
-from ..name_patterns import any_name
+from ..name_patterns import TYPEDEF_PREFIX, USING_PREFIX, any_name
 from ..pattern_cache import pattern as _cached_pattern
 from ..qualified_alias_rules import QualifiedAliasRules
 from ..source_analysis_cache import memoized
@@ -715,11 +715,13 @@ class MetalStructScopedAliasMixin:
         for keyword, pattern in (
             (
                 "using",
-                r"\busing\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*(?P<target>[^;{}]+?)\s*;",
+                USING_PREFIX
+                + r"\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*(?P<target>[^;{}]+?)\s*;",
             ),
             (
                 "typedef",
-                r"\btypedef\s+(?P<target>[^;{}]+?)\s+(?P<alias>[A-Za-z_]\w*)\s*;",
+                TYPEDEF_PREFIX
+                + r"\s+(?P<target>[^;{}]+?)\s+(?P<alias>[A-Za-z_]\w*)\s*;",
             ),
         ):
             if keyword in code:
