@@ -25,6 +25,7 @@ import ctypes
 import hashlib
 import math
 import struct
+import sys
 
 from crosstl.project import build_native_loader_dispatch_request
 from demos.integrations.mlx.portable_host import fft_layout as layout
@@ -196,7 +197,62 @@ def native_execution(descriptor, execution):
     return {**execution, "workgroupSize": list(declared)}
 
 
-def _inputs(host, entry, descriptor, storage):
+# Bound temporary storage during conversion, including the 2**24-point pass.
+_CHUNK = 32768
+
+
+def _operand(buffer, dtype, target, end, binding):
+    """Build only the runtime packet, without staging a second batch of words."""
+    scalar = binding["scalarLayout"]
+    kind = binding.get("kind", "")
+    if dtype == "int32":
+        return encode(dtype, buffer_words(buffer, dtype), target, scalar, kind)
+
+    fill = GUARDS[dtype] if buffer.output else POISON[dtype]
+    value = encode(dtype, [fill], target, scalar, kind)
+    if buffer.output:
+        # Repeat the encoded guard, sharing its immutable integer parts.
+        value["values"] *= end + GUARD_COUNT
+    else:
+        # In little-endian memory float2's two halves are already the low
+        # and high words of the complex64, including any NaN payloads.
+        source = (CTYPES[dtype] * buffer.count).from_address(buffer.data)
+        if dtype == COMPLEX and sys.byteorder == "little" and struct.calcsize("I") == 4:
+            values = memoryview(source).cast("B").cast("I").tolist()
+        else:
+            values = []
+            for start in range(0, buffer.count, _CHUNK):
+                values.extend(
+                    packet(dtype, target, source[start : start + _CHUNK])["values"]
+                )
+        values.extend(value["values"] * (end - buffer.count + GUARD_COUNT))
+        value["values"] = values
+    value["shape"] = [len(value["values"])]
+    return value
+
+
+def _readback(dtype, target, values, end, size):
+    """Check the full readback and keep only the transforms in native storage."""
+    width = 2 if dtype == COMPLEX else 1
+    if len(values) != (end + GUARD_COUNT) * width:
+        raise RuntimeError(f"Native {LABEL} kernel changed its output guard")
+    payload = (CTYPES[dtype] * size)()
+    try:
+        for start in range(0, end, _CHUNK):
+            stop = min(start + _CHUNK, end)
+            words = unpack(dtype, target, values[start * width : stop * width])
+            # Validate the cooperative copy's tail, but never return it to MLX.
+            if start < size:
+                payload[start : min(size, stop)] = words[: size - start]
+        guard = unpack(dtype, target, values[end * width :])
+    except ValueError as error:
+        raise RuntimeError(f"Native {LABEL} output is outside its storage") from error
+    if guard != [GUARDS[dtype]] * GUARD_COUNT:
+        raise RuntimeError(f"Native {LABEL} kernel changed its output guard")
+    return payload
+
+
+def _inputs(host, entry, descriptor, supplied, reach):
     """Each reflected binding's value, the output binding and observed inputs."""
     inputs, observed, output = {}, [], None
     for binding in descriptor["bindings"]:
@@ -207,17 +263,18 @@ def _inputs(host, entry, descriptor, storage):
         name = provenance.get("sourceResource", {}).get("parameter")
         if (
             "executionInput" in provenance
-            or name not in storage
+            or name not in supplied
             or binding["name"] in inputs
             or any(item == name for item in (output, *observed))
         ):
             raise ValueError(f"Reflected {LABEL} binding differs from its source")
-        inputs[binding["name"]] = encode(
+        buffer = supplied[name]
+        inputs[binding["name"]] = _operand(
+            buffer,
             layout.parameter_type(entry, name),
-            storage[name],
             host.target,
-            binding["scalarLayout"],
-            binding.get("kind", ""),
+            reach.get(name, buffer.count),
+            binding,
         )
         if name == layout.output(entry):
             if binding.get("access") != "read_write":
@@ -225,7 +282,7 @@ def _inputs(host, entry, descriptor, storage):
             output = binding["name"]
         else:
             observed.append(binding["name"])
-    if output is None or len(inputs) != len(storage):
+    if output is None or len(inputs) != len(supplied):
         raise ValueError(f"{LABEL} reflection is incomplete")
     return inputs, observed, output
 
@@ -246,21 +303,10 @@ def dispatch(host, entry, buffers, count, threads, launch):
     # The elements the kernel may touch: a partial last threadgroup's
     # cooperative copy runs past the transforms (fft_layout.footprint).
     reach = metadata["footprint"]
-    storage = {}
-    for name in parameters:
-        dtype = layout.parameter_type(entry, name)
-        if name == output_name:
-            storage[name] = [GUARDS[output_type]] * (reach[name] + GUARD_COUNT)
-        elif name in layout.scalars(entry):
-            storage[name] = buffer_words(supplied[name], "int32")
-        else:
-            words = buffer_words(supplied[name], dtype)
-            tail = reach.get(name, len(words)) - len(words) + GUARD_COUNT
-            storage[name] = words + [POISON[dtype]] * tail
     descriptor, directory = host.ffts.get(entry)
     launch_size = execution["workgroupSize"]
     execution = native_execution(descriptor, execution)
-    inputs, observed, output = _inputs(host, entry, descriptor, storage)
+    inputs, observed, output = _inputs(host, entry, descriptor, supplied, reach)
     outputs = {output: {k: v for k, v in inputs[output].items() if k != "values"}}
     request = build_native_loader_dispatch_request(
         descriptor,
@@ -271,7 +317,9 @@ def dispatch(host, entry, buffers, count, threads, launch):
         expected_target=host.target,
         observe_inputs=tuple(observed),
     )
+    del inputs
     result = execute(host, request)
+    del request
     if result.status != "ok" or set(result.outputs) != {output}:
         raise RuntimeError(f"Native {LABEL} execution returned no output")
     returned = result.outputs[output]
@@ -280,21 +328,16 @@ def dispatch(host, entry, buffers, count, threads, launch):
         for key in ("dtype", "encoding", "shape")
     ) or not isinstance(returned.get("values"), list):
         raise RuntimeError(f"Native {LABEL} output layout differs")
-    try:
-        words = unpack(output_type, host.target, returned["values"])
-    except ValueError as error:
-        raise RuntimeError(f"Native {LABEL} output is outside its storage") from error
-    guard = [GUARDS[output_type]] * GUARD_COUNT
-    end = reach[output_name]
-    if len(words) != end + GUARD_COUNT or words[end:] != guard:
-        raise RuntimeError(f"Native {LABEL} kernel changed its output guard")
-    payload = bytes((CTYPES[output_type] * size)(*words[:size]))
+    payload = _readback(
+        output_type, host.target, returned["values"], reach[output_name], size
+    )
     # The twiddle kernel reads no transform input.
     input_hash = None
     if source is not None:
         item = ctypes.sizeof(CTYPES[layout.parameter_type(entry, source)])
+        data = supplied[source]
         input_hash = hashlib.sha256(
-            ctypes.string_at(supplied[source].data, supplied[source].count * item)
+            (ctypes.c_ubyte * (data.count * item)).from_address(data.data)
         ).hexdigest()
     write_trace(
         host,
@@ -314,9 +357,9 @@ def dispatch(host, entry, buffers, count, threads, launch):
             "details": result.details,
             "fftMetadata": metadata,
             "inputHash": input_hash,
-            "outputValues": words[:size] if size <= 4096 else None,
+            "outputValues": list(payload) if size <= 4096 else None,
             "outputHash": hashlib.sha256(payload).hexdigest(),
         },
     )
-    ctypes.memmove(supplied[output_name].data, payload, len(payload))
+    ctypes.memmove(supplied[output_name].data, payload, ctypes.sizeof(payload))
     host.dispatch_count += 1
