@@ -250,6 +250,8 @@ def translate_all(jobs, workers, timeout, progress=None, journal=None):
         for identity, entry in results.items()
         if identity in artifacts
         and entry.get("entryWorkers", 1) == requests[identity].get("entryWorkers", 1)
+        and entry.get("sourceOptions", {})
+        == requests[identity].get("sourceOptions", {})
         and _same_selection(entry, requests[identity])
         and (
             entry.get("status") != "translated"
@@ -284,6 +286,8 @@ def translate_all(jobs, workers, timeout, progress=None, journal=None):
                 result = worker.translate(job)
                 if "entryWorkers" in job:
                     result["entryWorkers"] = job["entryWorkers"]
+                if job.get("sourceOptions"):
+                    result["sourceOptions"] = job["sourceOptions"]
                 if "kernelSample" in job:
                     result["kernelSample"] = job["kernelSample"]
                     if job["kernelSample"]:

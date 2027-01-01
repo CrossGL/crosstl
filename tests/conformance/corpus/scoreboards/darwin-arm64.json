@@ -91,7 +91,7 @@
   "U": "usable",
   "V": "validator-timeout"
  },
- "manifestSHA256": "ba19660446bc5a83e5eb4d2e6828e806c935f93ea78256100dec5869f97ac3db",
+ "manifestSHA256": "2c784a0c89d98df8efc3f903a17e3cab6009015ee85bc8f479632d2f1693d328",
  "pairs": {
   "cuda->glsl": {
    "feasible": 27,

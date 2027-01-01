@@ -1214,3 +1214,84 @@ def test_a_sample_requires_the_exact_selected_entries(monkeypatch, returned):
     monkeypatch.setattr(crosstl, "translate_entries", translate)
     with pytest.raises(ValueError, match="selected kernels"):
         translate_sample("many.metal", "opengl", 2)
+
+
+def test_msaa_callers_link_the_pinned_tonemap_source(tmp_path):
+    data = load()
+    entry = data["slices"]["apple-metal"]
+    names = {"AAPLIMResolve.metal", "AAPLShaders.metal", "AAPLTileBasedResolve.metal"}
+    library = next(
+        row["path"]
+        for row in entry["units"]
+        if row["path"].endswith("/AAPLShaderCommon.metal")
+        and "ImprovingEdgeRenderingQualityWithMultisampleAntialiasingMSAA" in row[
+            "path"
+        ]
+    )
+    assert project_files(data, entry["project"])[library]
+    found = set()
+    for row in entry["units"]:
+        path = Path(row["path"])
+        if path.parent != Path(library).parent:
+            continue
+        unit = manifest._unit("apple-metal", entry, row, tmp_path)
+        if row["path"] == library:
+            assert "linked_sources" not in unit.source_options
+            continue
+        found.add(path.name)
+        assert row["sourceOptions"]["linked_sources"] == library
+        job = run.translation_job(unit, "hlsl", tmp_path)
+        assert job["sourceOptions"]["linked_sources"] == str(tmp_path / library)
+    assert found == names
+
+
+@pytest.mark.parametrize("link", ["missing.metal", "self"])
+def test_linked_sources_must_name_another_pinned_unit(tmp_path, link):
+    data = load()
+    row = data["slices"]["apple-metal"]["units"][0]
+    row["sourceOptions"] = {"linked_sources": row["path"] if link == "self" else link}
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="linked_sources"):
+        load(path)
+
+
+def test_resume_distinguishes_linked_and_unlinked_translations(tmp_path):
+    source = tmp_path / "resolve.metal"
+    library = tmp_path / "common.metal"
+    source.write_text("""
+        float adjust(float x);
+        kernel void resolve(device float* output [[buffer(0)]]) {
+            output[0] = adjust(0.5f);
+        }
+    """)
+    library.write_text("float adjust(float x) { return x * 0.75f; }")
+    unit = Unit(
+        "s",
+        "metal",
+        "held-out",
+        source.name,
+        manifest.sha256(source),
+        ("compute",),
+        source,
+    )
+    job = run.translation_job(unit, "hlsl", tmp_path)
+    journal = tmp_path / "translations.jsonl"
+
+    def translate(options):
+        request = dict(job, sourceOptions=options)
+        return run.translate_all([request], 1, 120, journal=journal)[job["id"]]
+
+    linked = {"linked_sources": str(library)}
+    assert (
+        translate({})["diagnosticCode"]
+        == "project.translate.external-function-unsupported"
+    )
+    result = translate(linked)
+    assert result["status"] == "translated"
+    assert "0.75" in Path(job["artifact"]).read_text()
+    # On resume the journal uses the worker's id as its dictionary key.
+    assert result.pop("id") == job["id"]
+    assert translate(linked) == result
+    assert translate({})["status"] == "refused"
+    assert len(journal.read_text().splitlines()) == 3

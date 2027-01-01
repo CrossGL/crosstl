@@ -92,6 +92,7 @@ def load(path=MANIFEST):
             raise ValueError(f"Slice {name} has unknown language {entry['language']!r}")
         if entry["project"] not in manifest["projects"]:
             raise ValueError(f"Slice {name} names unknown project {entry['project']!r}")
+        paths = {unit["path"] for unit in entry["units"]}
         for unit in entry["units"]:
             unknown = set(unit["stages"]) - set(STAGES)
             if not unit["stages"] or unknown:
@@ -105,6 +106,11 @@ def load(path=MANIFEST):
             ):
                 raise ValueError(
                     f"{name}:{unit['path']} has invalid sourceOptions {options!r}"
+                )
+            linked = options.get("linked_sources")
+            if linked is not None and (linked == unit["path"] or linked not in paths):
+                raise ValueError(
+                    f"{name}:{unit['path']} linked_sources must name another pinned unit in this slice"
                 )
             samples = unit.get("kernelSamples", {})
             if not isinstance(samples, dict) or not all(
@@ -234,6 +240,11 @@ def derive_spirv(source, stage, include_dirs, destination):
 
 
 def _unit(name, entry, row, root):
+    options = dict(row.get("sourceOptions", {}))
+    # The translator resolves linked files against its working directory.
+    # The manifest names them from the root of the pinned project checkout.
+    if "linked_sources" in options:
+        options["linked_sources"] = str(root / options["linked_sources"])
     return Unit(
         slice=name,
         language=entry["language"],
@@ -245,7 +256,7 @@ def _unit(name, entry, row, root):
         entry=row.get("entry"),
         include_dirs=tuple(str(root / d) for d in row.get("includeDirs", ())),
         defines=dict(row.get("defines", {})),
-        source_options=dict(row.get("sourceOptions", {})),
+        source_options=options,
         kernel_samples=dict(row.get("kernelSamples", {})),
     )
 
