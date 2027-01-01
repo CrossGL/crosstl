@@ -184,22 +184,22 @@
     },
     "g_buffer_count|glsl|metal|relaxed|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ce668bd65bb30178c4714f2be359dbf8b18947765f4210b383fd4dcfd857eb28",
-      "outcome": "interface-changed",
+      "outcome": "preserved",
       "sourceSHA256": "bb51ffb26bd172ab40cd3392c6dbae306e4133084ad710be14c1487a23eb5377"
     },
     "g_buffer_count|glsl|metal|strict|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ce668bd65bb30178c4714f2be359dbf8b18947765f4210b383fd4dcfd857eb28",
-      "outcome": "interface-changed",
+      "outcome": "preserved",
       "sourceSHA256": "bb51ffb26bd172ab40cd3392c6dbae306e4133084ad710be14c1487a23eb5377"
     },
     "g_buffer_length|glsl|metal|relaxed|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ce668bd65bb30178c4714f2be359dbf8b18947765f4210b383fd4dcfd857eb28",
-      "outcome": "refused",
+      "outcome": "preserved",
       "sourceSHA256": "1b8a897dc67ecf48809c34e37ea7a1366c1b1e143631775916328c3e3e87355f"
     },
     "g_buffer_length|glsl|metal|strict|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ce668bd65bb30178c4714f2be359dbf8b18947765f4210b383fd4dcfd857eb28",
-      "outcome": "refused",
+      "outcome": "preserved",
       "sourceSHA256": "1b8a897dc67ecf48809c34e37ea7a1366c1b1e143631775916328c3e3e87355f"
     },
     "g_cmp_mixed|glsl|metal|relaxed|translated|vulkan1.1|metal-apple": {
@@ -793,7 +793,7 @@
     },
     "m_fmod_sign|metal|metal|relaxed|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "146e914d22c6b4f3ac05222416d2e9da3c3fb903ea88f1d7170149ca76374134",
-      "outcome": "diverged",
+      "outcome": "preserved",
       "sourceSHA256": "afdb0818462e85d77582e41a8e84156a33e79b408ac911fe486966540e201c54"
     },
     "m_fmod_sign|metal|metal|strict|reference|vulkan1.1|metal-apple": {
@@ -1128,22 +1128,22 @@
     },
     "s_buffer_count|spirv|metal|relaxed|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ce668bd65bb30178c4714f2be359dbf8b18947765f4210b383fd4dcfd857eb28",
-      "outcome": "interface-changed",
+      "outcome": "preserved",
       "sourceSHA256": "bc57305484994e60d3c31953a3694a328360342459cf91c84effaaf2f637971e"
     },
     "s_buffer_count|spirv|metal|strict|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ce668bd65bb30178c4714f2be359dbf8b18947765f4210b383fd4dcfd857eb28",
-      "outcome": "interface-changed",
+      "outcome": "preserved",
       "sourceSHA256": "bc57305484994e60d3c31953a3694a328360342459cf91c84effaaf2f637971e"
     },
     "s_buffer_length|spirv|metal|relaxed|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ce668bd65bb30178c4714f2be359dbf8b18947765f4210b383fd4dcfd857eb28",
-      "outcome": "refused",
+      "outcome": "preserved",
       "sourceSHA256": "e531c7ea514434f94b208e748b3960050e3297add3cf6149f52c325bbd42e9ea"
     },
     "s_buffer_length|spirv|metal|strict|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ce668bd65bb30178c4714f2be359dbf8b18947765f4210b383fd4dcfd857eb28",
-      "outcome": "refused",
+      "outcome": "preserved",
       "sourceSHA256": "e531c7ea514434f94b208e748b3960050e3297add3cf6149f52c325bbd42e9ea"
     },
     "s_extended_arithmetic|spirv|metal|relaxed|translated|vulkan1.1|metal-apple": {
