@@ -799,6 +799,62 @@ def test_typed_reads_share_only_the_same_native_shader_and_payload():
         assert blocked(reason)[0].key == f"pair-check/rust/runtime/{host}"
 
 
+def test_get_dimensions_needs_the_same_native_module_and_buffers_to_share_a_diagnosis():
+    host = "vulkan-lavapipe"
+    name = "RWStructuredBuffer.GetDimensions"
+    failed = (
+        f"on {host}, its native probe diverged from the expected output\n"
+        f"the native {name} wrote 0x00000005 at word 1, expected 0x00000004 "
+        f"(buffer dimensions, reference {'a' * 64})"
+    )
+
+    def feature(reason):
+        return _supported(name, category="method", unrun=[reason])
+
+    def observe(direct, paired):
+        diagnosed = set()
+        probes.rows(
+            coverage_report(_row(feature(direct), language="hlsl")),
+            "o/r",
+            diagnosed=diagnosed,
+        )
+        cell = _runtime_cell("wgsl", feature(paired), source="hlsl")
+        return probes.matrix(
+            coverage_report() | {"pairs": [cell]}, "o/r", diagnosed=diagnosed
+        )
+
+    assert not observe(failed, failed).findings
+    changed = failed.replace("a" * 64, "b" * 64)
+    scan = observe(failed, changed)
+    (finding,) = scan.findings
+    assert finding.key == f"pair-check/hlsl/runtime/{host}"
+    assert items_of(finding.body) == {f"runtime/{host}/hlsl/wgsl/method/{name}"}
+    issue = _issue(finding)
+    assert not _plan(scan, issue)
+
+    def measured(runtime):
+        return _matrix(
+            _runtime_cell(
+                "wgsl",
+                _supported(name, category="method", runtime=runtime),
+                source="hlsl",
+            )
+        )
+
+    assert not _plan(measured("d3d12-warp"), issue)
+    assert _plan(measured(host), issue)[0].kind == "close"
+    for missing in (
+        failed.replace("a" * 64, "missing"),
+        failed.replace("word 1", "word 2"),
+        failed.replace("0x00000005", "0x00000004"),
+        failed.replace("0x00000004", "0x00000008"),
+        f"on {host}, its native probe changed an input or the output guard",
+    ):
+        assert observe(missing, missing).findings[0].key == finding.key
+    target = f"on {host}, the translation did not run (harness-error)\nTranslation not dispatched: missing buffer"
+    assert observe(failed, target).findings[0].key == f"pair-check/wgsl/runtime/{host}"
+
+
 def test_unverified_typed_address_sweep_does_not_claim_either_pass_or_native_failure():
     host = "vulkan-lavapipe"
     reason = f"on {host}, the translation did not run with all 64 texel indices\nexpected a single RGBA32F texel buffer at binding 8"

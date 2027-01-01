@@ -36,6 +36,7 @@ from tools.coverage import (
     rounded_sums,
     rust_matrices,
     scalar_operators,
+    storage_probes,
     storage_writes,
     validators,
     webgl_math,
@@ -285,7 +286,10 @@ class _Probe:
             self.source == hlsl_texels.LOAD.language
             and self.language == "wgsl"
             and self.category == hlsl_texels.LOAD.category
-            and self.name == hlsl_texels.LOAD.name
+            and (
+                self.name == hlsl_texels.LOAD.name
+                or self.name in storage_probes.WGSL_DIMENSIONS
+            )
             and self.runtime == "vulkan-lavapipe"
             and _reference_check(self.reason)
         ):
@@ -426,12 +430,20 @@ class _Probe:
         if (
             language == "hlsl"
             and self.category == "method"
-            and self.name in hlsl_texels.TARGETS
-            and _reference_check(self.reason, output_only=True)
+            and (
+                (
+                    self.name in hlsl_texels.TARGETS
+                    and _reference_check(self.reason, output_only=True)
+                )
+                or (
+                    self.name in storage_probes.WGSL_DIMENSIONS
+                    and _reference_check(self.reason)
+                )
+            )
         ):
             # Distinct launch payloads can expose an identical first wrong word.
             # Only an attested original shader can share a direct-row diagnosis.
-            if self.source and not _texel_reference(self):
+            if self.source and not _buffer_reference(self):
                 return language, self.category, self.name, header, detail, self.language
             return language, self.category, self.name, header, detail
         if language == "rust" and "(mesh reference " in detail:
@@ -1476,24 +1488,30 @@ def _operator_reference(probe: _Probe) -> bool:
     )
 
 
-def _texel_reference(probe: _Probe) -> bool:
-    """Identify a checked native texel word, including its shader, input and expected output."""
+def _buffer_reference(probe: _Probe) -> bool:
+    """Only the same HLSL shader, module, upload and expected words can explain both failures."""
+    dimensions = (
+        probe.name in storage_probes.WGSL_DIMENSIONS and probe.language == "wgsl"
+    )
     if not (
         probe.runtime == "vulkan-lavapipe"
         and probe.source == "hlsl"
         and probe.category == "method"
-        and probe.language in hlsl_texels.TARGETS.get(probe.name, ())
+        and (dimensions or probe.language in hlsl_texels.TARGETS.get(probe.name, ()))
         and _reference_check(probe.reason, output_only=True)
     ):
         return False
+    check = storage_probes.DIMENSION_CHECK if dimensions else hlsl_texels.CHECK
     match = re.fullmatch(
         rf"the native {re.escape(probe.name)} wrote (0x[0-9a-f]{{8}}) at word (0|[1-9][0-9]{{0,3}}), "
-        rf"expected (0x[0-9a-f]{{8}}) \({hlsl_texels.CHECK}, reference [0-9a-f]{{64}}\)",
+        rf"expected (0x[0-9a-f]{{8}}) \({re.escape(check)}, reference [0-9a-f]{{64}}\)",
         probe.reason.partition("\n")[2],
     )
     if not match or match[1] == match[3]:
         return False
     word = int(match[2])
+    if dimensions:
+        return (word, int(match[3], 16)) in {(0, 7), (0, 13), (1, 4)}
     padding = word >= hlsl_texels.BufferLoad.out_count
     return word < execution.THREADS * execution.WORDS and padding == (
         int(match[3], 16) == execution._UNWRITTEN
@@ -1531,7 +1549,7 @@ def _matrix_references(failures: list[_Probe]):
         if (
             _operator_reference(probe)
             or _mesh_reference(probe)
-            or _texel_reference(probe)
+            or _buffer_reference(probe)
         ):
             candidates[probe.source, probe.category, probe.name].append(probe)
         else:
