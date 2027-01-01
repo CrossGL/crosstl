@@ -321,26 +321,35 @@ def execute_vulkan(job):
 
 def execute_vulkan_callable(job):
     """Launch exactly one ray and collect the caller result and callee trace separately."""
+    return _ray_pair(job, "callable")
+
+
+def execute_vulkan_miss(job):
+    """Trace two rays and read the fixed caller's payload and launch log."""
+    return _ray_pair(job, "miss")
+
+
+def _ray_pair(job, stage):
     seed = job["seed"]
     if type(seed) is not int or not 0 <= seed <= 0xFFFFFFFF:
         raise ValueError("Expected a binary32 seed word")
     if type(job.get("vulkan_memory_model", False)) is not bool:
         raise ValueError("Expected a Boolean Vulkan memory model selection")
     if not all(
-        isinstance(job[key], str) and job[key]
-        for key in ("binary", "callable", "entry")
+        isinstance(job[key], str) and job[key] for key in ("binary", stage, "entry")
     ):
-        raise ValueError("Expected two modules and a ray generation entry")
+        raise ValueError("Expected two modules and a ray pipeline entry")
 
     directory = Path(job["directory"])
-    output, trace = directory / "caller.bin", directory / "callable.bin"
+    miss = stage == "miss"
+    output, trace = directory / "caller.bin", directory / f"{stage}.bin"
     for path in (output, trace):
         path.unlink(missing_ok=True)
     args = [
         os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun"),
-        "--callable",
+        "--ray-miss" if miss else "--callable",
         job["binary"],
-        job["callable"],
+        job[stage],
         job["entry"],
         output,
         trace,
@@ -349,7 +358,7 @@ def execute_vulkan_callable(job):
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
     identity = _run_vulkan(job, args)
-    for path, words in ((output, 8), (trace, 34)):
+    for path, words in ((output, 12 if miss else 8), (trace, 34)):
         if not path.is_file() or path.stat().st_size != words * 4:
             raise RuntimeError(f"Expected {words} Vulkan words in {path.name}")
     return identity
