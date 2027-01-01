@@ -256,6 +256,9 @@ class _Probe:
             return False
         if self.name in execution.webgl_pairs.VERTICES:
             expected = list(webgl._positions(self.name))
+        elif self.name in execution.webgl_pairs.FRAGMENTS:
+            # Include the other color attachment, backgrounds and depth tests.
+            expected = list(webgl._pixels(self.name))
         elif self.category in webgl._SCALARS:
             expected = webgl.scalar_results(self.category).get(self.name)
         else:
@@ -263,7 +266,7 @@ class _Probe:
         if not expected or not _reference_check(self.reason, output_only=True):
             return False
         match = re.fullmatch(
-            r"Component (0|[1-9][0-9]?) is (\S{1,32}), expected (\S{1,32})\.",
+            r"Component (0|[1-9][0-9]{0,2}) is (\S{1,32}), expected (\S{1,32})\.",
             self.reason.partition("\n")[2],
         )
         if not match:
@@ -739,13 +742,17 @@ def _report(
     )
     extra = []
     if browser_checks:
-        positions = set(browser_checks).intersection(execution.webgl_pairs.VERTICES)
-        if positions:
-            what = (
-                "vertex feedback"
-                if len(positions) == len(browser_checks)
-                else "vertex feedback and scalar results"
-            )
+        names = set(browser_checks)
+        draws = execution.webgl_pairs
+        components = []
+        if names.intersection(draws.VERTICES):
+            components.append("vertex feedback")
+        if names.intersection(draws.FRAGMENTS):
+            components.append("fragment pixels")
+        if components:
+            if names.difference(draws.ORIGINALS):
+                components.append("scalar results")
+            what = " and ".join(components)
             problem = f"WebGL {what} in Chromium differed from the expected components."
         else:
             problem = (
