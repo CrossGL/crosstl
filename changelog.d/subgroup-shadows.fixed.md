@@ -1,0 +1,1 @@
+Subgroup reads in a local variable’s initializer now use the width of the outer variable with the same name. CrossTL also avoids searching for unused helper names when the subgroup operations only move 32-bit values.
