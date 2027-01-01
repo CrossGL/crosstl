@@ -27,6 +27,7 @@ from typing import Any
 from ..import_refusals import MetalImportRefused
 from .external_functions import iterate_nodes
 from .MetalAst import CallNode, FunctionCallNode, UnaryOpNode, VariableNode
+from .name_patterns import USING_PREFIX
 from .template_function_parameters import template_function_pointer_parameter
 
 __all__ = [
@@ -52,7 +53,9 @@ def _member_type_aliases(code: str) -> frozenset[str]:
     """The alias templates of ``code`` that name a member type, ``using value_t = typename value<T>::type;``."""
 
     return frozenset(
-        re.findall(r"\busing\s+(\w+)\s*=\s*typename\b[^;]*>\s*::\s*\w+\s*;", code)
+        re.findall(
+            rf"{USING_PREFIX}\s+(\w+)\s*=\s*typename\b[^;]*>\s*::\s*\w+\s*;", code
+        )
     )
 
 

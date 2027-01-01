@@ -25,6 +25,7 @@ from ..forwarding_reference_accessors import (
 from ..function_parameter_lists import parameter_list_start
 from ..library_arrays import names_subscripted_storage
 from ..method_arity import named_parameter_arguments
+from ..name_patterns import TYPEDEF_PREFIX, USING_PREFIX
 from ..receiver_visibility import is_product, parameter_scope_end
 from ..reference_alias_arguments import call_argument_designates
 from ..subscript_operators import written_method_name
@@ -1102,7 +1103,7 @@ class MetalReferenceAliasMixin:
             [*skip_spans, *self._find_comment_and_literal_spans(code)]
         )
         for match in re.finditer(
-            r"\busing\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*" r"(?P<target>[^;{}]+?)\s*;",
+            USING_PREFIX + r"\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*(?P<target>[^;{}]+?)\s*;",
             code,
             re.DOTALL,
         ):
@@ -1113,7 +1114,7 @@ class MetalReferenceAliasMixin:
                 (match.start(), alias, self._normalize_template_argument_text(target))
             )
         for match in re.finditer(
-            r"\btypedef\s+([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*;", code
+            TYPEDEF_PREFIX + r"\s+([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*;", code
         ):
             if self._containing_span(match.start(), ignored_spans) is not None:
                 continue
