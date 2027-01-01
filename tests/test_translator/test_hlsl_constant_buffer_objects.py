@@ -1,9 +1,12 @@
 """``ConstantBuffer<T>`` holds its ``T`` under HLSL's packing rules, as a ``cbuffer`` does."""
 
+import re
+
 import pytest
 
 import crosstl
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
+from tools.coverage import validators
 
 SCENE = (
     "struct Scene { float a; float3 b; float e[2]; float f; float2 g; float3 h; };\n"
@@ -146,3 +149,52 @@ def test_opencl_refuses_offsets_that_hlsl_does_not_mix(tmp_path):
     )
     with pytest.raises(Exception, match="mixes packoffset members"):
         _translate(tmp_path, source, "opencl")
+
+
+def _shared_light(array):
+    member, name = ("lights[2]", "lights[1]") if array else ("light", "light")
+    return f"""
+struct Light {{ float3 colour; float range; }};
+cbuffer Scene : register(b0) {{ float4 prefix; Light {member}; }};
+ConstantBuffer<Light> other : register(b1);
+RWStructuredBuffer<float> dst : register(u2);
+[numthreads(1, 1, 1)]
+void CSMain() {{
+    dst[0] = {name}.colour.y;
+    dst[1] = {name}.range;
+    dst[2] = other.colour.z;
+    dst[3] = other.range;
+}}
+"""
+
+
+@pytest.mark.parametrize("array", [False, True])
+def test_a_structure_inside_a_cbuffer_is_not_itself_a_block(tmp_path, array):
+    # The cbuffer member and ConstantBuffer both use std140, but only the
+    # descriptor's own type may have the Block decoration.
+    code = _translate(tmp_path, _shared_light(array), "vulkan")
+    blocks = set(re.findall(r"OpDecorate (%\w+) Block\b", code))
+    assert len(blocks) == 2
+    for members in re.findall(r"OpType(?:Struct|Array) (.*)", code):
+        assert blocks.isdisjoint(members.split())
+    if validators.available("spirv"):
+        verdict = validators.validate("spirv", code)
+        assert verdict.accepted, verdict.log
+
+
+@pytest.mark.parametrize("array", [False, True])
+def test_nested_and_standalone_constant_buffers_read_their_own_bytes(tmp_path, array):
+    prefix = [99.0, 98.0, 97.0, 96.0] * (2 if array else 1)
+    _, _, written = kernel_values(
+        tmp_path,
+        _shared_light(array),
+        "vulkan",
+        [
+            ("f", prefix + [1, 2, 3, 4]),
+            ("f", [11, 12, 13, 14]),
+            ("f", [-1] * 5),
+        ],
+        1,
+        suffix=".hlsl",
+    )
+    assert written == [2, 4, 13, 14, -1]
