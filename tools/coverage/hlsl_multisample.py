@@ -1,4 +1,6 @@
-"""Exact WARP checks of read-only HLSL multisample texture queries and loads."""
+"""Exact WARP checks of HLSL multisample queries and loads through SRVs and UAVs."""
+
+from dataclasses import replace
 
 from .model import VOID, Feature, Param, Result, Signature, Type
 
@@ -35,6 +37,16 @@ LOADS = tuple(
     )
     for owner, width in (("Texture2DMS", 2), ("Texture2DArrayMS", 3))
 )
+# Unlike Texture2DArrayMS, the feature table uses HLSL's spelling for the UAV array.
+UAV_READS = tuple(
+    replace(
+        probe,
+        name=f"RW{_TEXTURES[probe.group]}.{probe.spelling}",
+        group="RW" + _TEXTURES[probe.group],
+    )
+    for probe in QUERIES + LOADS
+)
+_PROBES = QUERIES + LOADS + UAV_READS
 
 # The probe reads a sliding window of three or four consecutive integers. This
 # cyclic de Bruijn sequence contains every triple of two-bit indices exactly once.
@@ -54,12 +66,17 @@ def accepts(result: Result, runtime: str) -> bool:
         and not result.storage_format
         and not result.storage_offset
         and not result.partner_target
-        and result.feature in QUERIES + LOADS
+        and result.feature in _PROBES
     )
 
 
 def binding(result: Result, translated: bool) -> tuple[str, str, str]:
-    """The original and round trip use t4. CrossGL output numbers the SRV after the two buffers."""
+    """The HLSL generator emits a read-only SRV at t2 for a UAV that the program only reads."""
+    if result.feature in UAV_READS:
+        texture = result.feature.group
+        if translated:
+            return texture[2:], result.feature.spelling, "t2"
+        return texture, result.feature.spelling, "u8"
     register = "t2" if translated and result.direction == "output" else "t4"
     return _TEXTURES[result.feature.group], result.feature.spelling, register
 
@@ -71,15 +88,15 @@ def reference(feature: Feature, names, data, threads, words, unwritten):
     if len(data) != 1 or data[0].ndim != 1 or data[0].size < threads:
         return None
     expected = np.full(threads * words, unwritten, np.uint32)
+    array = feature.group in {"Texture2DArrayMS", "RWTexture2DMSArray"}
     if feature.spelling == "GetDimensions":
         if names != ("fin",) or data[0].dtype != np.float32:
             return None
         # Width, height, optional array count and samples are all distinct.
-        size = (7, 3, 4) if feature.group == "Texture2DMS" else (7, 3, 2, 4)
+        size = (7, 3, 2, 4) if array else (7, 3, 4)
         values = np.tile(np.array(size, np.uint32), threads)
         rule = "four-sample texture extent"
     elif feature.spelling == "Load":
-        array = feature.group == "Texture2DArrayMS"
         count = threads + (3 if array else 2)
         if (
             names != ("iin",)

@@ -18,12 +18,17 @@ from tools.coverage.model import Result
 
 WARP = "d3d12-warp"
 CASES = hlsl_multisample.QUERIES + hlsl_multisample.LOADS
+UAV_CASES = hlsl_multisample.UAV_READS
 
 
 def _row(feature, direction):
     source = probes.build(feature, "hlsl").source
     target = source.replace("main(", "CSMain(")
-    if direction == "output":
+    if feature in UAV_CASES:
+        target = target.replace("RWTexture2DMS", "Texture2DMS").replace(
+            "register(u8)", "register(t2)"
+        )
+    elif direction == "output":
         target = target.replace("register(t4)", "register(t2)")
     return Result(feature, direction, "supported", sources=(source, target))
 
@@ -31,14 +36,23 @@ def _row(feature, direction):
 def _run(monkeypatch, row, fault=None, role=1):
     monkeypatch.delenv("CROSSTL_COVERAGE_EXECUTIONS", raising=False)
     monkeypatch.setattr(runner, "provision", lambda _: SimpleNamespace(available=True))
-    array = row.feature.group == "Texture2DArrayMS"
+    array = row.feature.group in {"Texture2DArrayMS", "RWTexture2DMSArray"}
+    writable = row.feature in UAV_CASES
     texture = "Texture2DMSArray" if array else "Texture2DMS"
     registers = ["t4", "t2" if row.direction == "output" else "t4"]
+    if writable:
+        registers = ["u8", "t2"]
     launches = []
 
     def validate(path, *args, **kwargs):
         index = int("CSMain(" in path.read_text())
-        binding = texture, row.feature.spelling, registers[index]
+        uav = writable and index == 0
+        assert kwargs["profile"] == ("cs_6_7" if uav else validators.HLSL_PROFILE)
+        binding = (
+            "RW" + texture if uav else texture,
+            row.feature.spelling,
+            registers[index],
+        )
         if fault == "reflection" and index == role:
             return [], {}
         return [], {"sampleQuery": binding}
@@ -50,13 +64,24 @@ def _run(monkeypatch, row, fault=None, role=1):
             directory = Path(job["directory"])
             index = int("CSMain(" in Path(job["artifact"]).read_text())
             launches.append(index)
-            (srv,) = job["extras"]
-            assert srv["register"] == registers[index]
+            (view,) = job["extras"]
+            assert view["register"] == registers[index]
+            uav = writable and index == 0
+            if uav and fault in {"unavailable", "driver-rejected"}:
+                results.append(
+                    {
+                        "status": fault,
+                        "message": (
+                            "D3D12 multisample UAV: requires OPTIONS14.WriteableMSAATexturesSupported"
+                        ),
+                    }
+                )
+                continue
             uploaded = directory / "input.bin"
             if row.feature.spelling == "Load":
-                assert srv["kind"] == "sample-load"
-                assert srv["extent"] == [4, 4, 4 if array else 1]
-                assert srv["dimension"] == (11 if array else 10)
+                assert view["kind"] == "sample-load"
+                assert view["extent"] == [4, 4, 4 if array else 1]
+                assert view["dimension"] == (11 if array else 10) + (4 if uav else 0)
                 data = np.fromfile(uploaded, np.int32)
                 coordinates = [
                     tuple(data[i : i + (4 if array else 3)]) for i in range(64)
@@ -71,10 +96,12 @@ def _run(monkeypatch, row, fault=None, role=1):
                     pixels.extend([1 + x, 5 + y, 9 + (layer or [0])[0], 13 + sample])
                 values = np.float16(pixels).astype(np.float32).view(np.uint32)
             elif row.feature.spelling == "GetDimensions":
-                assert srv["extent"] == [7, 3, 2 if array else 1]
+                assert view["extent"] == [7, 3, 2 if array else 1]
+                assert view["dimension"] == (9 if array else 8) + (4 if uav else 0)
                 values = np.tile(np.uint32([7, 3, 2, 4] if array else [7, 3, 4]), 64)
             else:
-                assert srv["extent"] == [7, 3, 2 if array else 1]
+                assert view["extent"] == [7, 3, 2 if array else 1]
+                assert view["dimension"] == (9 if array else 8) + (4 if uav else 0)
                 indices = np.fromfile(uploaded, np.int32)[:64]
                 assert set(indices) == {0, 1, 2, 3}
                 pattern = np.float32(
@@ -110,7 +137,7 @@ def _run(monkeypatch, row, fault=None, role=1):
     return judged, launches
 
 
-@pytest.mark.parametrize("feature", CASES, ids=lambda f: f.name)
+@pytest.mark.parametrize("feature", CASES + UAV_CASES, ids=lambda f: f.name)
 @pytest.mark.parametrize("direction", ["input", "output"])
 def test_each_complete_readback_uses_the_declared_texture(
     monkeypatch, feature, direction
@@ -138,7 +165,7 @@ def test_each_complete_readback_uses_the_declared_texture(
 @pytest.mark.parametrize("role", [0, 1])
 @pytest.mark.parametrize(
     "feature",
-    [hlsl_multisample.QUERIES[-1], hlsl_multisample.LOADS[-1]],
+    [hlsl_multisample.QUERIES[-1], hlsl_multisample.LOADS[-1], UAV_CASES[-1]],
     ids=lambda f: f.name,
 )
 def test_both_views_need_independent_verified_results(
@@ -163,8 +190,18 @@ def test_fixed_sample_zero_cannot_pass_even_if_both_programs_agree(
     assert (changed.runtime, changed.outcome) == (WARP, "wrong")
 
 
-def _generated():
-    for feature in CASES:
+@pytest.mark.parametrize("feature", UAV_CASES, ids=lambda f: f.name)
+@pytest.mark.parametrize("reason", ["unavailable", "driver-rejected"])
+def test_an_srv_readback_cannot_replace_a_missing_uav_run(monkeypatch, feature, reason):
+    row = _row(feature, "input")
+    judged, launches = _run(monkeypatch, row, reason)
+    assert launches == [0, 1]
+    assert not judged.runtime and reason in judged.unrun
+    assert "WriteableMSAATexturesSupported" in judged.unrun
+
+
+def _generated(features=CASES):
+    for feature in features:
         for generate in (coverage.run_input, coverage.run_output):
             row = generate(feature, "hlsl")
             assert row.outcome == "supported" and len(row.sources) == 2, row
@@ -180,7 +217,7 @@ def _fault(row):
         # Swap the first coordinate and sample. Both remain in bounds.
         location = (
             "int3(a1, a0.yz)"
-            if row.feature.group == "Texture2DArrayMS"
+            if row.feature.group in {"Texture2DArrayMS", "RWTexture2DMSArray"}
             else "int2(a1, a0.y)"
         )
         changed = target.replace("Load(a0, a1)", f"Load({location}, a0.x)")
@@ -225,6 +262,37 @@ def test_dxc_confirms_queries_and_refuses_a_mixed_texel_load(tmp_path):
                 reflect(text.replace("Load(a0, a1)", f"Load(a0, {sample})"), "main")
                 is None
             )
+
+
+@pytest.mark.skipif(not validators.tool("dxc").available, reason="requires DXC")
+def test_the_signed_uav_is_read_without_stores_before_the_srv_translation(tmp_path):
+    path, binary = tmp_path / "probe.hlsl", tmp_path / "shader.dxil"
+
+    def reflect(text, native):
+        path.write_text(text)
+        commands, details = validators.validate(
+            path,
+            "hlsl",
+            binary,
+            "main" if native else "CSMain",
+            profile="cs_6_7" if native else validators.HLSL_PROFILE,
+        )
+        assert all(command.status == "accepted" for command in commands), commands
+        return details.get("sampleQuery")
+
+    for row in _generated(UAV_CASES):
+        native, translated = row.sources
+        assert reflect(native, True) == hlsl_multisample.binding(row, False)
+        assert reflect(translated, False) == hlsl_multisample.binding(row, True)
+        assert reflect(_fault(row).sources[1], False) == hlsl_multisample.binding(
+            row, True
+        )
+        assert reflect(native.replace("register(u8)", "register(u7)"), True) is None
+        if row.feature.spelling == "Load":
+            changed = native.replace(
+                "outp[i] = r;", "obj.sample[a1][a0] = r; outp[i] = r;"
+            )
+            assert changed != native and reflect(changed, True) is None
 
 
 @pytest.mark.skipif(not validators.tool("dxc").available, reason="requires DXC")
@@ -273,3 +341,24 @@ def test_multisample_queries_on_warp():
     for i, result in enumerate(judged):
         expected = "supported" if i < len(rows) else "wrong"
         assert (result.runtime, result.outcome) == (WARP, expected), result
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="requires native runtime",
+)
+def test_multisample_uav_reads_on_warp():
+    provided = runner.provision(WARP)
+    if not provided.available:
+        pytest.skip(provided.reason)
+    rows = list(_generated(UAV_CASES))
+    judged, used = execution.run(rows + [_fault(row) for row in rows], WARP, workers=1)
+    assert used == [WARP] and len(judged) == 2 * len(rows)
+    for original, changed in zip(judged[: len(rows)], judged[len(rows) :], strict=True):
+        if not original.runtime:
+            for result in (original, changed):
+                assert not result.runtime and "unavailable" in result.unrun
+                assert "D3D12 multisample UAV: requires" in result.unrun
+        else:
+            assert (original.runtime, original.outcome) == (WARP, "supported"), original
+            assert (changed.runtime, changed.outcome) == (WARP, "wrong"), changed

@@ -38,10 +38,12 @@ public:
 // structured buffer, or 0; and the mip levels of a texture a shader reads (0 counts as 1). A texture's allocation holds
 // its texels with no row padding, one subresource after another in Direct3D's order: every level of the first array
 // slice, then those of the next. Dimensions 8 and 9 are four-sample query-only SRVs. Dimensions 10 and 11 are
-// four-sample SRVs filled by a sample-frequency draw. Neither kind uses a backing upload allocation.
+// four-sample SRVs filled by a sample-frequency draw. Dimensions 12 to 15 are their UAV counterparts,
+// subject to the selected device's writable MSAA capability. None uses a backing upload allocation.
 enum TextureDimension : uint32_t {
     Texture1D = 1, Texture1DArray, Texture2D, Texture2DArray, Texture3D, TextureCube, TextureCubeArray,
-    Texture2DMSQuery, Texture2DMSArrayQuery, Texture2DMSLoad, Texture2DMSArrayLoad
+    Texture2DMSQuery, Texture2DMSArrayQuery, Texture2DMSLoad, Texture2DMSArrayLoad,
+    Image2DMSQuery, Image2DMSArrayQuery, Image2DMSLoad, Image2DMSArrayLoad
 };
 struct View {
     uint32_t kind, slot, allocation, stride;
@@ -54,9 +56,12 @@ struct View {
     bool continues() const { return (kind & 16u) != 0; }
     bool sampler() const { return resource_kind() == 3; }
     bool texture() const { return dimension != 0; }
-    bool sample_query() const { return dimension == Texture2DMSQuery || dimension == Texture2DMSArrayQuery; }
-    bool sample_load() const { return dimension == Texture2DMSLoad || dimension == Texture2DMSArrayLoad; }
-    bool multisample() const { return sample_query() || sample_load(); }
+    bool multisample() const { return dimension >= Texture2DMSQuery && dimension <= Image2DMSArrayLoad; }
+    bool sample_uav() const { return dimension >= Image2DMSQuery && dimension <= Image2DMSArrayLoad; }
+    bool sample_load() const {
+        return dimension == Texture2DMSLoad || dimension == Texture2DMSArrayLoad ||
+               dimension == Image2DMSLoad || dimension == Image2DMSArrayLoad;
+    }
     bool typed() const { return format != 0 && dimension == 0 && !sampler(); }
     uint32_t element_size() const { return raw() ? 4u : typed() ? element_bytes : stride; }
     uint32_t mip_levels() const { return levels ? levels : 1u; }
@@ -197,8 +202,11 @@ View read_view(std::istream& input, const Request& request, const std::vector<Vi
     } else if (view.multisample()) {
         // Only the fixed query and draw fixtures omit the upload. Keep the formats, shapes and access disjoint.
         bool draws = view.sample_load();
-        auto layers = view.dimension == Texture2DMSArrayQuery ? 2u : view.dimension == Texture2DMSArrayLoad ? 4u : 1u;
-        if (view.kind != 9 || view.allocation || view.stride || view.offset || view.length || view.counter ||
+        bool array = view.dimension == Texture2DMSArrayQuery || view.dimension == Texture2DMSArrayLoad ||
+                     view.dimension == Image2DMSArrayQuery || view.dimension == Image2DMSArrayLoad;
+        auto layers = array ? (draws ? 4u : 2u) : 1u;
+        if (view.kind != (view.sample_uav() ? 10u : 9u) ||
+            view.allocation || view.stride || view.offset || view.length || view.counter ||
             view.format != (draws ? 10u : 28u) || view.element_bytes != (draws ? 8u : 4u) || view.levels != 1 ||
             view.width != (draws ? 4u : 7u) || view.height != (draws ? 4u : 3u) || view.layers != layers)
             throw std::runtime_error("invalid multisample view");
@@ -581,6 +589,48 @@ ComPtr<ID3D12RootSignature> root_signature(ID3D12Device* device, const D3D12_ROO
     return root;
 }
 
+struct UnsupportedSampleUAV : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+void require_sample_uav(ID3D12Device* device, const View& view) {
+    // Shader Model 6.7 does not imply support for writable multisample textures.
+    constexpr auto model = static_cast<D3D_SHADER_MODEL>(0x67);
+    D3D12_FEATURE_DATA_SHADER_MODEL shader = {model};
+    auto status = device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader, sizeof(shader));
+    if (status == E_INVALIDARG || (SUCCEEDED(status) && shader.HighestShaderModel < model))
+        throw UnsupportedSampleUAV("requires Shader Model 6.7");
+    check(status, "CheckFeatureSupport shader model");
+
+    // D3D12_FEATURE_D3D12_OPTIONS14 is 43. Older SDK headers predate the three-BOOL
+    // D3D12_FEATURE_DATA_D3D12_OPTIONS14 record, even when the runtime can answer it.
+    struct {
+        BOOL advanced_texture_ops, writeable_msaa_textures, independent_stencil_masks;
+    } options = {};
+    status = device->CheckFeatureSupport(static_cast<D3D12_FEATURE>(43), &options, sizeof(options));
+    if (status == E_INVALIDARG || (SUCCEEDED(status) && !options.writeable_msaa_textures))
+        throw UnsupportedSampleUAV("requires OPTIONS14.WriteableMSAATexturesSupported");
+    check(status, "CheckFeatureSupport OPTIONS14");
+
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT format = {};
+    format.Format = static_cast<DXGI_FORMAT>(view.format);
+    check(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof(format)),
+          "CheckFeatureSupport multisample format");
+    if (!(format.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) ||
+        (view.sample_load() && !(format.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD)))
+        throw UnsupportedSampleUAV("requires typed UAV format support for the requested operation");
+    D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS quality = {};
+    quality.Format = format.Format;
+    quality.SampleCount = 4;
+    check(device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &quality, sizeof(quality)),
+          "CheckFeatureSupport multisample quality");
+    if (!quality.NumQualityLevels) throw UnsupportedSampleUAV("requires a four-sample texture format");
+}
+
+D3D12_RESOURCE_STATES sample_state(const View& view) {
+    return view.sample_uav() ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+}
+
 // A buffer copy cannot initialize a multisampled texture. Draw a covering triangle per slice.
 // SV_SampleIndex forces the pixel shader to run separately at each sample. All four channels
 // are distinct small integers, exact in RGBA16F and after the probe's float4 Load.
@@ -669,7 +719,7 @@ struct SampleRenderer {
             target.ptr += runtime.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         }
         list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
-        runtime.transition(texture, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        runtime.transition(texture, D3D12_RESOURCE_STATE_RENDER_TARGET, sample_state(view));
     }
 };
 
@@ -697,8 +747,9 @@ ComPtr<ID3D12Resource> upload_texture(Device& runtime, SampleRenderer& renderer,
     if (view.multisample()) {
         // Metadata probes use the standard sample pattern and never read the texture's contents.
         description.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        if (view.sample_uav()) description.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         description.SampleDesc = {4, view.sample_load() ? 0u : UINT32_MAX};
-        auto state = view.sample_load() ? D3D12_RESOURCE_STATE_RENDER_TARGET : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        auto state = view.sample_load() ? D3D12_RESOURCE_STATE_RENDER_TARGET : sample_state(view);
         check(runtime.device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &description, state,
                                                       nullptr, IID_PPV_ARGS(&texture)), "CreateCommittedResource multisample");
         if (view.sample_load()) renderer.fill(runtime, texture.Get(), view);
@@ -816,6 +867,12 @@ void create_unordered_access_view(ID3D12Device* device, const View& view, ID3D12
                                   ID3D12Resource* texture, ID3D12Resource* counter,
                                   D3D12_CPU_DESCRIPTOR_HANDLE cpu) {
     D3D12_UNORDERED_ACCESS_VIEW_DESC descriptor = {};
+    if (view.sample_uav()) {
+        // The default UAV inherits the resource's typed format and multisample
+        // dimension and exposes all slices at mip zero (the only level).
+        device->CreateUnorderedAccessView(texture, nullptr, nullptr, cpu);
+        return;
+    }
     if (view.texture()) {
         // read_view admits no cube UAV.
         descriptor.Format = static_cast<DXGI_FORMAT>(view.format);
@@ -879,6 +936,9 @@ void execute(const Request& request, std::ostream& output, const AdapterIdentity
     debug.attach(runtime.device.Get());
     // Inspect this process after device creation, not the Python launcher.
     write_runtime_libraries(runtime_path);
+    for (const auto& dispatch : request.dispatches)
+        for (const auto& view : dispatch.views)
+            if (view.sample_uav()) require_sample_uav(runtime.device.Get(), view);
     progress.enter("allocations");
     // Textures and their upload buffers stay alive until the dispatch that reads them completes.
     std::vector<ComPtr<ID3D12Resource>> buffers, uploads, textures;
@@ -1059,6 +1119,11 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Direct3D 12 execution requires Windows");
 #endif
         return 0;
+#ifdef _WIN32
+    } catch (const UnsupportedSampleUAV& error) {
+        std::cerr << "unavailable D3D12 multisample UAV: " << error.what() << '\n';
+        return 3;
+#endif
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

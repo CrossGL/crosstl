@@ -346,6 +346,44 @@ def test_load_views_request_the_draw_without_a_fake_upload(
     assert checked.status == "accepted", checked.log
 
 
+@pytest.mark.parametrize("method", ["GetDimensions", "GetSamplePosition", "Load"])
+@pytest.mark.parametrize("array", [False, True])
+def test_multisample_uavs_keep_distinct_descriptors(
+    tmp_path, d3d12_request_parser, method, array
+):
+    texture = "RWTexture2DMSArray" if array else "RWTexture2DMS"
+    path = tmp_path / "read.hlsl"
+    path.write_text(_kernel(f"{texture}<float4> obj : register(u8);"))
+    found = interface(path, "hlsl", 1, d3d12_sample_query=(texture, method, "u8"))
+    allocations, views = directx_resources.views(found["extras"], 2)
+    assert not allocations
+    if method == "Load":
+        layout = (10, 8, 15 if array else 14, 4, 4, 4 if array else 1)
+    else:
+        layout = (28, 4, 13 if array else 12, 7, 3, 2 if array else 1)
+    assert views == [_view(10, 8, 0, 0, 0, *layout, 0, 1)]
+    request = tmp_path / "uav.bin"
+    request.write_bytes(
+        _request(
+            [bytes(16), bytes(64)],
+            [
+                _view(2, 0, 0, 4, 16),
+                _view(2, 1, 1, 16, 64),
+                *views,
+            ],
+        )
+    )
+    checked = run([d3d12_request_parser, request, "--validate"])
+    assert checked.status == "accepted", checked.log
+    for wrong in (
+        ("Texture2DMS", method, "t2"),
+        (texture, method, "u7"),
+        (texture, "Store", "u8"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            interface(path, "hlsl", 1, d3d12_sample_query=wrong)
+
+
 @pytest.mark.parametrize(
     "declaration",
     [
@@ -369,7 +407,7 @@ def test_a_query_requires_the_exact_read_only_view(tmp_path, declaration):
 @pytest.mark.parametrize(
     ("views", "message"),
     [
-        # A multisample query rejects UAV access, alternate shapes or mips and texel data.
+        # A multisample SRV query rejects UAV access, alternate shapes or mips and texel data.
         ([_view(10, 4, 0, 0, 0, 28, 4, 8, 7, 3, 1, 0, 1)], "invalid multisample"),
         ([_view(9, 4, 0, 0, 0, 28, 4, 9, 7, 3, 1, 0, 1)], "invalid multisample"),
         ([_view(9, 4, 0, 0, 0, 28, 4, 8, 7, 3, 1, 0, 2)], "invalid multisample"),
@@ -380,6 +418,11 @@ def test_a_query_requires_the_exact_read_only_view(tmp_path, declaration):
         ([_view(10, 4, 0, 0, 0, 10, 8, 10, 4, 4, 1, 0, 1)], "invalid multisample"),
         ([_view(9, 4, 0, 0, 0, 10, 8, 11, 4, 4, 4, 0, 2)], "invalid multisample"),
         ([_view(9, 4, 0, 0, 0, 10, 8, 11, 4, 4, 2, 0, 1)], "invalid multisample"),
+        # A multisample UAV requires the UAV kind and its exact shape. A counter is invalid.
+        ([_view(9, 8, 0, 0, 0, 28, 4, 12, 7, 3, 1, 0, 1)], "invalid multisample"),
+        ([_view(10, 8, 0, 0, 0, 28, 4, 13, 7, 3, 1, 0, 1)], "invalid multisample"),
+        ([_view(10, 8, 0, 0, 0, 10, 8, 14, 4, 4, 1, 1, 1)], "invalid multisample"),
+        ([_view(10, 8, 0, 0, 0, 10, 8, 15, 4, 4, 4, 0, 2)], "invalid multisample"),
         # A cube texture has no unordered-access view.
         ([_view(2 | 8, 0, 0, 0, 16 * 96, 2, 16, 6, 4, 4, 6)], "invalid texture view"),
         ([_view(1 | 8, 0, 0, 0, 16 * 15, 2, 16, 3, 4, 4, 1)], "length does not match"),

@@ -1782,8 +1782,22 @@ The 64 lanes cover every x, y and sample combination on the plain texture.
 On the array they visit every texel and every combination of y, layer and
 sample. The host checks the signed DXIL for a single in-bounds load and
 requires all 256 native output words and the remaining padding to match the
-drawn values and initial padding before comparing the translation. Writable
-multisample textures remain outside this check.
+drawn values and initial padding before comparing the translation.
+
+The same three read operations on `RWTexture2DMS` and `RWTexture2DMSArray`
+use an unordered access view at u8 in the original program. CrossGL emits a
+read-only view at t2 when the program never writes the image. Check both
+views in the signed DXIL and reject any texture store. Only the original
+UAV requires Shader Model 6.7. Both views receive the same dimensions,
+sample pattern and, for `Load`, rendered colors.
+
+The worker checks the actual device for
+[writable multisample support](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_7_Advanced_Texture_Ops.html)
+through `OPTIONS14.WriteableMSAATexturesSupported` before creating the UAV.
+It also checks the shader model, four-sample format and typed UAV access.
+If the device lacks a required capability, the row stays unmeasured even
+when the read-only translation executes. Driver rejections and dispatch
+errors keep their own diagnostics. These comparisons do not cover stores.
 
 ### 4. The CrossGL IR is measured as its own row
 
