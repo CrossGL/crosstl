@@ -27,6 +27,7 @@ __all__ = [
     "METAL_LIBRARY_MATH_FUNCTIONS",
     "declared_in_several_namespaces",
     "nominated_namespaces_in_scope",
+    "using_directive_visible_at",
 ]
 
 # Math functions of the Metal standard library (Metal Shading Language Specification, section 6.5, Math Functions)
@@ -58,6 +59,16 @@ def declared_in_several_namespaces(overloads: Iterable[object]) -> bool:
         str(getattr(function, "namespace", "") or "") for function in overloads
     }
     return len(namespaces) > 1
+
+
+def using_directive_visible_at(directive: dict, offset: int | None) -> bool:
+    """A using-directive applies after its declaration and until the end of its enclosing block."""
+    if offset is None:
+        return True
+    location = directive.get("source_location")
+    start = location.get("offset") if isinstance(location, dict) else None
+    end = directive.get("scope_end_offset")
+    return (start is None or start < offset) and (end is None or offset < end)
 
 
 def _components(namespace: str) -> list[str]:

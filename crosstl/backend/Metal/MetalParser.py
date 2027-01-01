@@ -251,6 +251,8 @@ class MetalParser(
         self.qualified_namespace_aliases = {}
         self.namespace_scope_stack = []
         self.declared_namespaces = set()
+        # Only potential namespace references need a source span for local using-directives.
+        self.namespace_variable_names = set()
         self.using_namespace_directives = []
         self.using_declarations = []
         self.last_struct_type_aliases = []
@@ -385,6 +387,8 @@ class MetalParser(
         node.internal_linkage = any(not scope for scope in self.namespace_scope_stack)
         name = getattr(node, "name", None)
         if name:
+            if namespace and isinstance(node, VariableNode):
+                self.namespace_variable_names.add(name)
             node.qualified_name = f"{namespace}::{name}" if namespace else name
         return node
 

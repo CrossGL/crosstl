@@ -10,6 +10,7 @@ from ..MetalAst import (
     StructNode,
     TypeAliasNode,
 )
+from ..namespaced_functions import using_directive_visible_at
 from ..partial_struct_specializations import (
     UndecidedPartialSpecialization,
     partial_specialization_for_owner,
@@ -290,18 +291,7 @@ class MetalAliasTemplateMixin:
             declaration_context = directive.get("declaration_context")
             if declaration_context and declaration_context not in context_labels:
                 continue
-            location = directive.get("source_location") or {}
-            directive_offset = (
-                location.get("offset") if isinstance(location, dict) else None
-            )
-            if (
-                use_offset is not None
-                and directive_offset is not None
-                and directive_offset >= use_offset
-            ):
-                continue
-            end = directive.get("scope_end_offset")
-            if end is not None and use_offset is not None and use_offset >= end:
+            if not using_directive_visible_at(directive, use_offset):
                 continue
             target = self.normalize_qualified_type_name(directive.get("target"))
             if not target:

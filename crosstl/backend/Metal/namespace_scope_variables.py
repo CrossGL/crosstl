@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Iterable, Sequence
 
+from .namespaced_functions import using_directive_visible_at
+
 __all__ = ["MetalNamespaceLookupError", "resolve_namespace_scope_variables"]
 
 _SKIPPED_FIELDS = frozenset({"parent", "source_location", "annotations"})
@@ -124,7 +126,7 @@ class _Resolver:
             (
                 _normalized(directive.get("namespace") or ""),
                 _normalized(directive.get("target") or ""),
-                directive.get("declaration_context"),
+                directive,
             )
             for directive in getattr(ast, "using_namespace_directives", None) or []
             if isinstance(directive, dict) and directive.get("target")
@@ -154,13 +156,18 @@ class _Resolver:
                 return candidate
         return None
 
-    def used_namespaces(self, namespace: str, context: str | None) -> list[str]:
+    def used_namespaces(
+        self, namespace: str, context: str | None, use_offset: int | None
+    ) -> list[str]:
         """Namespaces nominated by the using-directives of ``namespace`` (and of the function ``context``)."""
         nominated = []
-        for directive_namespace, target, declaration_context in self.directives:
+        for directive_namespace, target, directive in self.directives:
             if directive_namespace != namespace:
                 continue
+            declaration_context = directive.get("declaration_context")
             if declaration_context and declaration_context != context:
+                continue
+            if not using_directive_visible_at(directive, use_offset):
                 continue
             target = self.expand_alias(target)
             for scope in (
@@ -172,7 +179,9 @@ class _Resolver:
                     break
         return nominated
 
-    def unqualified(self, name: str, namespace: str, context: str | None) -> str:
+    def unqualified(
+        self, name: str, namespace: str, context: str | None, use_offset: int | None
+    ) -> str:
         for scope in _namespace_chain(namespace):
             candidate = _join(scope, name)
             if candidate in self.emitted:
@@ -180,7 +189,7 @@ class _Resolver:
             found = sorted(
                 {
                     _join(used, name)
-                    for used in self.used_namespaces(scope, context)
+                    for used in self.used_namespaces(scope, context, use_offset)
                     if _join(used, name) in self.emitted
                 }
             )
@@ -201,7 +210,9 @@ class _Resolver:
         if "::" in name:
             target = self.qualified(name, namespace)
         elif name in self.ambiguous and not any(name in scope for scope in scopes):
-            target = self.unqualified(name, namespace, context)
+            location = getattr(node, "source_location", None)
+            offset = location.get("offset") if isinstance(location, dict) else None
+            target = self.unqualified(name, namespace, context, offset)
         else:
             return
         if target is not None:
