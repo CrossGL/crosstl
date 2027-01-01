@@ -37,6 +37,7 @@ from . import (
     vulkan_geometry,
     vulkan_mesh,
     vulkan_projections,
+    vulkan_sampling,
     wgsl_queries,
     wgsl_samples,
 )
@@ -488,7 +489,9 @@ def _output_verdict(
 
 def _runs(feature: Feature, language: str) -> bool:
     """Whether :mod:`.execution` can run ``feature``'s probes in ``language``, or :mod:`.linking` link them."""
-    if feature.language == language and execution.vulkan_draws.supports(feature):
+    if feature.language == language and (
+        execution.vulkan_draws.supports(feature) or vulkan_sampling.supports(feature)
+    ):
         return True
     return (feature.stage == "compute" and execution.runs(language)) or linking.links(
         feature, language
@@ -582,6 +585,12 @@ def _with_sources(
         return replace(
             result, outcome="wrong", detail=f"{prefix}{entries.OUTPUT}\n{detail}"
         )
+    if vulkan_sampling.supports(result.feature):
+        if not original or not original.accepted or not generated.accepted:
+            return replace(
+                result, unrun="Sampling requires both original Rust compiler checks"
+            )
+        return _sample_sources(result, native, translated)
     row = _graphics_sources(result, native, translated)
     if execution.opengl_sampler_pairs.direct(row):
         return _sampler_draw(row)
@@ -625,6 +634,22 @@ def _graphics_sources(result: Result, native: str, translated: str) -> Result:
             # Keep the same feature key. Both original programs must still run.
             result = replace(result, companion_sources=control.sources)
     return replace(result, sources=(native, translated))
+
+
+def _sample_sources(row, native, translated):
+    """Preserve both ordinary Rust checks before selecting the device profile."""
+    profile = rustgpu.FRAGMENT_CORE
+    for role, source in (("native", native), ("translated", translated)):
+        checked = _validated("rust", source, "fragment", "", profile)
+        if not checked.accepted:
+            return replace(
+                row, unrun=f"Cannot validate {role} Rust sampling draw\n{checked.log}"
+            )
+    build = functools.partial(vulkan_sampling.gradient, probes.DIALECTS)
+    extra = _draw_sources(row, "fragment", "sampling gradient", build, profile, profile)
+    if not extra.sources:
+        return extra
+    return replace(extra, sources=(native, translated), companion_sources=extra.sources)
 
 
 def _sampler_draw(row: Result) -> Result:
@@ -849,8 +874,10 @@ def run_output(feature: Feature, language: str) -> Result:
         try:
             if language == "spirv":
                 native = spirv_input.build(feature)
-            elif reference and glsl_fences.applies(feature):
-                # Use exactly the program whose successful verdict supplied the tree.
+            elif reference and (
+                glsl_fences.applies(feature) or vulkan_sampling.supports(feature)
+            ):
+                # Use exactly the program that supplied the successful compiler verdict.
                 native = reference
             else:
                 native = _output_reference(feature, language)

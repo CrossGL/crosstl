@@ -399,7 +399,7 @@ def _ray_stages(job, stage):
 
 
 def execute_vulkan_draw(job):
-    """Draw a descriptor-free graphics fixture with a fresh readback."""
+    """Draw a graphics fixture with a fresh readback."""
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     colors = job["colors"]
     depth = job.get("depth", False)
@@ -445,6 +445,7 @@ def execute_vulkan_draw(job):
         )
     fragment_routes = {
         "helper-invocation": ("--draw-helper", 1),
+        "texture": ("--draw-texture", 1),
         "layer": ("--draw-layers", 2),
         "viewport-index": ("--draw-viewports", 1),
         "view-index": ("--draw-views", 3),
@@ -541,6 +542,12 @@ def execute_vulkan_draw(job):
             route, "--evaluate-" + route
         )
     elif route:
+        if route == "texture" and (
+            job.get("geometry_shader") or job.get("vulkan_memory_model") is not True
+        ):
+            raise ValueError(
+                "A sampling draw requires the Vulkan memory model without geometry"
+            )
         mode, layers = fragment_routes[route]
     elif reader is not None:
         if not isinstance(reader, str) or not reader or point or depth or colors != 1:
@@ -562,6 +569,12 @@ def execute_vulkan_draw(job):
         job["entry"],
         output,
     ]
+    if route == "texture":
+        directory = output.parent
+        args.extend(
+            f"{i}:inout:{directory / name}" for i, name in enumerate(buffer_files(1))
+        )
+        args.append(f"res:{directory / 'resources.txt'}")
     if reader is not None:
         args.append(reader)
     if capture is not None:

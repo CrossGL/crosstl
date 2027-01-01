@@ -1,0 +1,153 @@
+"""A valid sample operation does not prove the rest of the fragment is safe to run."""
+
+import pytest
+
+from tests.conformance import vulkan_resources
+from tests.conformance.interface import InterfaceChanged
+from tools.coverage import vulkan_sample_interface as sampling
+
+_MODULE = """OpCapability Shader
+OpCapability VulkanMemoryModel
+OpExtension "SPV_KHR_vulkan_memory_model"
+OpMemoryModel Logical Vulkan
+OpEntryPoint Fragment %main "probe" %color
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %color Location 0
+OpDecorate %fin DescriptorSet 0
+OpDecorate %fin Binding 0
+OpDecorate %in Block
+OpDecorate %x ArrayStride 4
+OpMemberDecorate %in 0 Offset 0
+OpDecorate %outp DescriptorSet 0
+OpDecorate %outp Binding 1
+OpDecorate %out Block
+OpDecorate %y ArrayStride 16
+OpMemberDecorate %out 0 Offset 0
+OpDecorate %tex DescriptorSet 0
+OpDecorate %tex Binding 8
+%float = OpTypeFloat 32
+%v = OpTypeVector %float 4
+%v2 = OpTypeVector %float 2
+%u = OpTypeInt 32 0
+%zero = OpConstant %u 0
+%one = OpConstant %u 1
+%z = OpConstant %float 0
+%clear = OpConstantComposite %v %z %z %z %z
+%p = OpTypePointer Output %v
+%color = OpVariable %p Output
+%x = OpTypeRuntimeArray %float
+%y = OpTypeRuntimeArray %v
+%in = OpTypeStruct %x
+%out = OpTypeStruct %y
+%pi = OpTypePointer StorageBuffer %in
+%po = OpTypePointer StorageBuffer %out
+%px = OpTypePointer StorageBuffer %x
+%py = OpTypePointer StorageBuffer %y
+%pf = OpTypePointer StorageBuffer %float
+%pv = OpTypePointer StorageBuffer %v
+%fin = OpVariable %pi StorageBuffer
+%outp = OpVariable %po StorageBuffer
+%image = OpTypeImage %float 2D 2 0 0 1 Unknown
+%combined = OpTypeSampledImage %image
+%ptr = OpTypePointer UniformConstant %combined
+%tex = OpVariable %ptr UniformConstant
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%main = OpFunction %void None %fn
+%start = OpLabel
+%a = OpInBoundsAccessChain %px %fin %zero
+%b = OpInBoundsAccessChain %py %outp %zero
+%i = OpInBoundsAccessChain %pf %a %zero
+%j = OpInBoundsAccessChain %pf %a %one
+%o = OpInBoundsAccessChain %pv %b %zero
+%s = OpLoad %float %i
+%t = OpLoad %float %j
+%coord = OpCompositeConstruct %v2 %s %t
+%sampler = OpLoad %combined %tex
+%r = OpImageSampleImplicitLod %v %sampler %coord
+OpStore %o %r
+OpStore %color %clear
+OpReturn
+OpFunctionEnd
+"""
+
+
+def test_requires_the_original_descriptor_layout_and_requested_fragment_inputs():
+    [texture] = sampling.entry(_MODULE, "probe", 8, None, varying=False)
+    assert texture["type"] == vulkan_resources.COMBINED and texture["dimension"] == "2D"
+    for args in (
+        ("probe", 8, 2, False),
+        ("main", 8, None, False),
+        ("probe", 8, None, True),
+    ):
+        with pytest.raises(InterfaceChanged):
+            sampling.entry(_MODULE, *args[:3], varying=args[3])
+
+
+@pytest.mark.parametrize("image,sampler", [(8, 9), (8, 2), (2, 3)])
+def test_accept_only_the_separate_descriptors_for_this_role(image, sampler):
+    split = (
+        _MODULE.replace(
+            "%tex Binding 8",
+            f"%tex Binding {image}\nOpDecorate %sample DescriptorSet 0\nOpDecorate %sample Binding {sampler}",
+        )
+        .replace(
+            "%ptr = OpTypePointer UniformConstant %combined",
+            "%sampler_type = OpTypeSampler\n%sp = OpTypePointer UniformConstant %sampler_type\n"
+            "%sample = OpVariable %sp UniformConstant\n%ptr = OpTypePointer UniformConstant %image",
+        )
+        .replace(
+            "%sampler = OpLoad %combined %tex",
+            "%src = OpLoad %image %tex\n%sm = OpLoad %sampler_type %sample\n"
+            "%sampler = OpSampledImage %combined %src %sm",
+        )
+    )
+    records = sampling.entry(split, "probe", image, sampler, varying=False)
+    assert {r["type"]: r["binding"] for r in records} == {
+        vulkan_resources.SAMPLED: image,
+        vulkan_resources.SAMPLER: sampler,
+    }
+    with pytest.raises(InterfaceChanged):
+        sampling.entry(split, "probe", sampler, image, varying=False)
+    with pytest.raises(InterfaceChanged):
+        sampling.entry(
+            split.replace("%src %sm", "%sm %src"),
+            "probe",
+            image,
+            sampler,
+            varying=False,
+        )
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("OpCapability Shader", "OpCapability Shader\nOpCapability Geometry"),
+        ("OriginUpperLeft", "EarlyFragmentTests"),
+        ("Logical Vulkan", "Logical GLSL450"),
+        ("%fin Binding 0", "%fin Binding 3"),
+        ("%fin Binding 0", "%fin Binding 0\nOpDecorate %fin Binding 0"),
+        ("OpVariable %p Output", "OpVariable %p Output %clear"),
+        ("%outp DescriptorSet 0", "%outp DescriptorSet 1"),
+        ("%x ArrayStride 4", "%x ArrayStride 16"),
+        ("%out 0 Offset 0", "%out 0 Offset 16"),
+        ("%color Location 0", "%color Location 1"),
+        ("%tex Binding 8", "%tex Binding 9"),
+        ("%float 2D 2 0 0", "%float 2D 2 1 0"),
+        ("%pf %a %one", "%pf %a %zero"),
+        ("%pv %b %zero", "%pv %b %one"),
+        ("%pv %b %zero", "%pv %b %t"),
+        ("OpLoad %float %i", "OpLoad %float %i Aligned 8"),
+        ("OpStore %o %r", "OpStore %o %r\nOpStore %i %t"),
+        ("OpStore %o %r", "OpStore %o %clear"),
+        ("OpStore %color %clear", ""),
+        ("%sampler %coord", "%sampler %coord Bias %z"),
+        ("%sampler %coord", "%tex %coord"),
+        ("OpImageSampleImplicitLod", "OpImageSampleExplicitLod"),
+        ("OpStore %o %r", "OpKill"),
+    ],
+)
+def test_reject_changed_layout_unsafe_storage_or_an_unobserved_sample(before, after):
+    assert _MODULE.count(before) == 1
+    with pytest.raises(InterfaceChanged):
+        sampling.entry(_MODULE.replace(before, after), "probe", 8, None, varying=False)

@@ -33,6 +33,12 @@
 //   Modes vertices and instances vary an index. Modes base-vertex, base-instance and draw-index require --draw-parameters.
 //   Fixed stages (entry main) forward each position to a pixel in row two. The point-size, clip-distance and
 //   cull-distance modes also capture a scalar in row three. All other pixels keep the clear color.
+//
+// usage: vkrun --draw-texture <vertex.spv> <fragment.spv> <fragment-entry> <color>
+//             0:inout:<input> 1:inout:<output> res:<manifest> --vulkan-memory-model
+//   One fragment samples an RGBA32F texture into output[0]. The 4x4 color attachment
+//   verifies the invocation footprint. Each storage buffer includes a 32-word guard.
+//
 // usage: vkrun --draw-samples <vertex.spv> <fragment.spv> <fragment-entry> <output> <extract.spv> [--vulkan-memory-model]
 //   Draw the same triangles at four samples per pixel. A second subpass reads each sample into a separate
 //   4x4 RGBA32F image. The output contains the four tightly packed images in sample-index order.
@@ -259,6 +265,29 @@ static Res *read_manifest(const char *path, int *n) {
   return res;
 }
 
+// The fragment reflection checks the exact pair for each source and translation.
+// Reject any manifest outside those layouts before creating a descriptor set.
+static int sample_resources(const Res *res, int count) {
+  uint32_t image = 0, sampler = 0;
+  if (count != 1 && count != 2) return 0;
+  for (int j = 0; j < count; ++j) {
+    const Res *r = &res[j];
+    if (r->set || r->count != 1 || r->compares) return 0;
+    if (r->type == VK_DESCRIPTOR_TYPE_SAMPLER) {
+      if (*r->path || count != 2) return 0;
+      sampler = r->binding;
+      continue;
+    }
+    if (r->type != (count == 1 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) ||
+        !*r->path || r->format != VK_FORMAT_R32G32B32A32_SFLOAT || r->image_type != VK_IMAGE_TYPE_2D ||
+        r->view_type != VK_IMAGE_VIEW_TYPE_2D || r->width != 4 || r->height != 4 || r->depth != 1 ||
+        r->layers != 1 || r->samples != 1 || r->levels != 2) return 0;
+    image = r->binding;
+  }
+  if (count == 1) return image == 8;
+  return (image == 8 && (sampler == 9 || sampler == 2)) || (image == 2 && sampler == 3);
+}
+
 // Create the images and texel buffers of `r`, with the staging buffer its images are copied from.
 static void create_resource(VkPhysicalDevice pd, VkDevice dev, Res *r, int readback) {
   if (r->type == VK_DESCRIPTOR_TYPE_SAMPLER) return;
@@ -353,7 +382,7 @@ static VkImageLayout final_layout(const Res *r) {
 }
 
 // Record the copies of `r`'s texels into its images, or their clearing, with the layout transitions around them.
-static void upload_resource(VkCommandBuffer cb, const Res *r) {
+static void upload_resource(VkCommandBuffer cb, const Res *r, VkPipelineStageFlags stage) {
   if (!is_image(r->type)) return;
   for (uint32_t e = 0; e < r->count; e++) {
     VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -387,8 +416,7 @@ static void upload_resource(VkCommandBuffer cb, const Res *r) {
     b.newLayout = final_layout(r);
     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 1,
-                         &b);
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, stage, 0, 0, NULL, 0, NULL, 1, &b);
   }
 }
 
@@ -518,6 +546,13 @@ typedef struct {
 } PatchStages;
 
 typedef struct {
+  VkPipelineLayout layout;
+  VkDescriptorSet set;
+  const Res *resources;
+  int count;
+} TextureProbe;
+
+typedef struct {
   uint32_t colors;
   int depth;
   DrawRoute route;
@@ -527,6 +562,7 @@ typedef struct {
   const GeometryInput *primitive;
   PatchStages patch;
   const char *task;
+  const TextureProbe *texture;
 } DrawPass;
 
 // The callee probe selects a symbol in a single-entry module. Check the
@@ -607,6 +643,8 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
     viewport[i] = (VkViewport){(float)(i * width), 0, (float)width, (float)area.extent.height, 0, 1};
     scissors[i] = (VkRect2D){{(int32_t)(i * width), 0}, {width, area.extent.height}};
   }
+  // Texture probes store to a constant index. Only one invocation may commit stores.
+  if (pass.texture) scissors[0].extent = (VkExtent2D){1, 1};
   // Map (0,0), (1,0), (0,1) to (1,1), (4,1), (1,3). Keep all
   // sample centers strictly off the triangle edges and leave 13 clear pixels.
   if (mesh_probe(pass.route)) {
@@ -678,6 +716,8 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
   if (pass.reader) {
     pipeline.subpass = 1;
     pipeline.layout = pass.reader;
+  } else if (pass.texture) {
+    pipeline.layout = pass.texture->layout;
   } else {
     CHECK(vkCreatePipelineLayout(dev, &layout, NULL, &pipeline.layout));
   }
@@ -819,7 +859,7 @@ static PositionFeedback capture_emissions(VkPhysicalDevice pd, VkDevice dev, VkC
 static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi, const char *vertex_path,
                  const char *fragment, const char *entry, const char *output, uint32_t colors, int depth, DrawRoute route,
                  const char *unpack, const char *geometry, const GeometryInput *primitive, PatchStages patch,
-                 const char *task) {
+                 const char *task, const TextureProbe *texture) {
   const VkExtent3D extent = {4, 4, 1};
   const VkDeviceSize plane = sizeof(float) * extent.width * extent.height;
   const uint32_t outputs = unpack ? 4 : colors;
@@ -947,7 +987,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   VkFramebuffer frame;
   CHECK(vkCreateFramebuffer(dev, &fbi, NULL, &frame));
   VkRect2D area = {{0, 0}, {extent.width, extent.height}};
-  DrawPass probe = {colors, depth, route, unpack != NULL, VK_NULL_HANDLE, geometry, primitive, patch, task};
+  DrawPass probe = {colors, depth, route, unpack != NULL, VK_NULL_HANDLE, geometry, primitive, patch, task, texture};
   VkPipeline pipe = graphics_pipeline(dev, vertex_path, fragment, entry, render, area, probe);
   SampleReader reader = {0};
   VkPipeline reader_pipe = VK_NULL_HANDLE;
@@ -971,9 +1011,15 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   VkRenderPassBeginInfo start = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, render, frame, area, count, clear};
   PositionFeedback feedback = {0};
   if (primitive && primitive->feedback) feedback = capture_emissions(pd, dev, cb, primitive->streams);
+  if (texture)
+    for (int i = 0; i < texture->count; ++i)
+      upload_resource(cb, &texture->resources[i], VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
   vkCmdBeginRenderPass(cb, &start, VK_SUBPASS_CONTENTS_INLINE);
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-  if (mesh_draw(route)) {
+  if (texture) {
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, texture->layout, 0, 1, &texture->set, 0, NULL);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+  } else if (mesh_draw(route)) {
 #ifdef VK_EXT_mesh_shader
     PFN_vkCmdDrawMeshTasksEXT emit = (PFN_vkCmdDrawMeshTasksEXT)vkGetDeviceProcAddr(dev, "vkCmdDrawMeshTasksEXT");
     if (!emit) {
@@ -1013,6 +1059,11 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
     vkCmdDraw(cb, 12, 1, 0, 1);
   }
   vkCmdEndRenderPass(cb);
+  if (texture) {
+    VkMemoryBarrier stores = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                         0, 1, &stores, 0, NULL, 0, NULL);
+  }
   if (feedback.positions) {
     VkMemoryBarrier xfb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
                            VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT, VK_ACCESS_HOST_READ_BIT};
@@ -1647,7 +1698,10 @@ int main(int argc, char **argv) {
   if (draw_parameters) --argc;
   const int geometry_shader = !capture && !primitive && !evaluate && colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
   if (geometry_shader) --argc;
-  const int vulkan_memory_model = colors && argc == 7 + extra && !strcmp(argv[argc - 1], "--vulkan-memory-model");
+  const int texture = argc > 1 && !strcmp(argv[1], "--draw-texture");
+  const int graphics = colors || texture;
+  const int vulkan_memory_model = ((colors && argc == 7 + extra) || (texture && argc == 10)) &&
+                                  !strcmp(argv[argc - 1], "--vulkan-memory-model");
   if (vulkan_memory_model) --argc;
   if (colors ? (argc != 6 + extra || !*argv[4] || !*argv[5] || (extra && !*argv[6]) ||
                 (evaluate && (!*argv[7] || !*argv[8]))) : argc < 7) {
@@ -1655,12 +1709,21 @@ int main(int argc, char **argv) {
     return 1;
   }
   const char *extra_stage = extra ? argv[argc - 1] : NULL;
+  if (texture && (!vulkan_memory_model || argc != 9 || !*argv[2] || !*argv[3] || !*argv[4] || !*argv[5] ||
+                  strncmp(argv[6], "0:inout:", 8) || strncmp(argv[7], "1:inout:", 8) ||
+                  strncmp(argv[8], "res:", 4) || !argv[8][4] || !argv[6][8] || !argv[7][8] ||
+                  strchr(argv[6] + 8, ':') || strchr(argv[7] + 8, ':') ||
+                  strlen(argv[6] + 8) >= sizeof(((Buf *)0)->path) || strlen(argv[7] + 8) >= sizeof(((Buf *)0)->path) ||
+                  !strcmp(argv[6] + 8, argv[7] + 8) || !strcmp(argv[5], argv[6] + 8) || !strcmp(argv[5], argv[7] + 8))) {
+    printf("error invalid texture draw arguments\n");
+    return 1;
+  }
   PatchStages patch = {0};
   if (evaluate) patch = (PatchStages){argv[6], argv[7], control_probe, full_patch ? 32u : 3u};
   argc -= extra;
   const char *spv_path = argv[1], *entry = argv[2];
   uint32_t gx = 0, gy = 0, gz = 0;
-  if (!colors && !ray) {
+  if (!graphics && !ray) {
     gx = (uint32_t)atoi(argv[3]);
     gy = (uint32_t)atoi(argv[4]);
     gz = (uint32_t)atoi(argv[5]);
@@ -1743,6 +1806,10 @@ int main(int argc, char **argv) {
     }
   }
 
+  if (texture && !sample_resources(res, nr)) {
+    printf("error expected one sampled RGBA32F texture and one sampler\n");
+    return 1;
+  }
   if (readback && (nr != 1 || res->levels != 1 || res->samples != 1 ||
                    (res->type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE &&
                     !(res->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER && res->count == 1)))) {
@@ -1818,7 +1885,7 @@ int main(int argc, char **argv) {
   vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq, qf);
   uint32_t qfi = 0;
   for (uint32_t i = 0; i < nq; i++)
-    if (qf[i].queueFlags & (colors ? VK_QUEUE_GRAPHICS_BIT : VK_QUEUE_COMPUTE_BIT)) {
+    if (qf[i].queueFlags & (graphics ? VK_QUEUE_GRAPHICS_BIT : VK_QUEUE_COMPUTE_BIT)) {
       qfi = i;
       break;
     }
@@ -1826,7 +1893,7 @@ int main(int argc, char **argv) {
     printf("unavailable no compute queue for %s shaders\n", ray_kind(ray));
     return VKRUN_UNAVAILABLE;
   }
-  if (colors && (!nq || !(qf[qfi].queueFlags & VK_QUEUE_GRAPHICS_BIT))) {
+  if (graphics && (!nq || !(qf[qfi].queueFlags & VK_QUEUE_GRAPHICS_BIT))) {
     printf("unavailable no graphics queue\n");
     return VKRUN_UNAVAILABLE;
   }
@@ -1911,7 +1978,7 @@ int main(int argc, char **argv) {
   // spelling of the shared feature structure for headers predating KHR promotion.
   VkPhysicalDeviceComputeShaderDerivativesFeaturesNV derivative_modes = {
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_NV};
-  if (!colors && derivatives && props.apiVersion >= VK_API_VERSION_1_1) {
+  if (!graphics && derivatives && props.apiVersion >= VK_API_VERSION_1_1) {
     dexts[enabled++] = "VK_KHR_compute_shader_derivatives";
     derivative_modes.pNext = features.pNext;
     features.pNext = &derivative_modes;
@@ -1986,6 +2053,10 @@ int main(int argc, char **argv) {
 #endif
   features.features.robustBufferAccess = VK_FALSE;
   f13.robustImageAccess = VK_FALSE;
+  if (texture && !features.features.fragmentStoresAndAtomics) {
+    printf("unavailable the device cannot write a fragment storage buffer\n");
+    return VKRUN_UNAVAILABLE;
+  }
   if (helper_query && (props.apiVersion < VK_API_VERSION_1_3 || !f13.shaderDemoteToHelperInvocation)) {
     printf("unavailable the device cannot query fragment helper invocations through Vulkan 1.3\n");
     return VKRUN_UNAVAILABLE;
@@ -2116,18 +2187,21 @@ int main(int argc, char **argv) {
   if (colors) {
     draw(pd, dev, q, qfi, argv[2], argv[3], argv[4], argv[5], colors, depth, route,
          multisample ? extra_stage : NULL, (capture || primitive || evaluate) ? extra_stage : NULL, primitive, patch,
-         task ? extra_stage : NULL);
+         task ? extra_stage : NULL, NULL);
     return finish(pd, props, 0);
   }
-  size_t spv_n = 0;
-  uint32_t *spv = read_file(spv_path, &spv_n);
-  if (!spv) {
-    printf("error cannot read %s\n", spv_path);
-    return 1;
+  VkShaderModule sm = VK_NULL_HANDLE;
+  if (!texture) {
+    size_t spv_n = 0;
+    uint32_t *spv = read_file(spv_path, &spv_n);
+    if (!spv) {
+      printf("error cannot read %s\n", spv_path);
+      return 1;
+    }
+    VkShaderModuleCreateInfo smci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, spv_n, spv};
+    CHECK(vkCreateShaderModule(dev, &smci, NULL, &sm));
+    free(spv);
   }
-  VkShaderModuleCreateInfo smci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, spv_n, spv};
-  VkShaderModule sm;
-  CHECK(vkCreateShaderModule(dev, &smci, NULL, &sm));
 
   size_t push_n = 0;
   void *push = NULL;
@@ -2158,12 +2232,13 @@ int main(int argc, char **argv) {
   // Binding i < nb is buffer i, binding nb + j resource j; each set's layout lists its own.
   VkDescriptorSetLayoutBinding *lb = calloc((size_t)(nb + nr + 1), sizeof *lb);
   uint32_t pool[VK_DESCRIPTOR_TYPE_STORAGE_BUFFER + 1] = {0};
+  VkShaderStageFlags stage = texture ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
   for (int i = 0; i < nb; i++) {
     lb[i].binding = bufs[i].binding;
     lb[i].descriptorType = bufs[i].uniform ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     // A table has one layout entry but still consumes and writes one descriptor per element.
     lb[i - bufs[i].element].descriptorCount++;
-    lb[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    lb[i].stageFlags = stage;
     pool[lb[i].descriptorType] += 1;
   }
   uint32_t storage_count = pool[VK_DESCRIPTOR_TYPE_STORAGE_BUFFER];
@@ -2183,7 +2258,7 @@ int main(int argc, char **argv) {
     l->binding = res[j].binding;
     l->descriptorType = (VkDescriptorType)res[j].type;
     l->descriptorCount = res[j].count;
-    l->stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    l->stageFlags = stage;
     pool[res[j].type] += res[j].count;
   }
   VkDescriptorSetLayout *dsl = calloc(n_sets, sizeof *dsl);
@@ -2209,8 +2284,8 @@ int main(int argc, char **argv) {
   if (specialize)
     cpci.stage.pSpecializationInfo = &info;
   cpci.layout = pl;
-  VkPipeline pipe;
-  CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe));
+  VkPipeline pipe = VK_NULL_HANDLE;
+  if (!texture) CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe));
 
   for (int i = 0; i < nb; i++) {
     size_t n = 0;
@@ -2219,6 +2294,10 @@ int main(int argc, char **argv) {
       data = read_file(bufs[i].path, &n);
       if (!data) {
         printf("error cannot read %s\n", bufs[i].path);
+        return 1;
+      }
+      if (texture && n != (4 + 32) * sizeof(float)) {
+        printf("error expected four data words and 32 guard words\n");
         return 1;
       }
       if (!bufs[i].size) bufs[i].size = n;
@@ -2267,6 +2346,10 @@ int main(int argc, char **argv) {
   VkSampler samplers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};  // the second one compares
   for (int j = 0; j < nr; j++) {
     create_resource(pd, dev, &res[j], readback != NULL);
+    if (texture && is_image(res[j].type) && res[j].element != (4 * 4 + 2 * 2) * 4 * sizeof(float)) {
+      printf("error expected two levels of a 4x4 texture\n");
+      return 1;
+    }
     VkSampler *sampler = &samplers[res[j].compares != 0];
     if (*sampler == VK_NULL_HANDLE && (res[j].type == VK_DESCRIPTOR_TYPE_SAMPLER ||
                                        res[j].type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)) {
@@ -2329,6 +2412,14 @@ int main(int argc, char **argv) {
     x->pImageInfo = info;
   }
   vkUpdateDescriptorSets(dev, (uint32_t)(nb + nr), w, 0, NULL);
+  if (texture) {
+    TextureProbe probe = {pl, ds[0], res, nr};
+    draw(pd, dev, q, qfi, argv[2], argv[3], argv[4], argv[5], 1, 0, DRAW_TILES,
+         NULL, NULL, NULL, patch, NULL, &probe);
+    for (int i = 0; i < nb; ++i)
+      write_memory(dev, bufs[i].mem, bufs[i].size, bufs[i].path);
+    return finish(pd, props, 0);
+  }
 
   VkQueryPoolCreateInfo qpci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2, 0};
   VkQueryPool qp;
@@ -2343,7 +2434,7 @@ int main(int argc, char **argv) {
   VkCommandBufferBeginInfo cbbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL,
                                    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
   CHECK(vkBeginCommandBuffer(cb, &cbbi));
-  for (int j = 0; j < nr; j++) upload_resource(cb, &res[j]);
+  for (int j = 0; j < nr; j++) upload_resource(cb, &res[j], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
   vkCmdResetQueryPool(cb, qp, 0, 2);
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
   vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, n_sets, ds, 0, NULL);
