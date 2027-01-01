@@ -36,7 +36,13 @@ def _serve(channel):
         if (
             job["operation"] != "execute"
             or job["adapter"]
-            not in ("vulkan", "vulkan_draw", "vulkan_callable", "vulkan_miss")
+            not in (
+                "vulkan",
+                "vulkan_draw",
+                "vulkan_callable",
+                "vulkan_miss",
+                "vulkan_payload",
+            )
             or job["runtime"] != "vulkan-lavapipe"
         ):
             raise ValueError("Expected a host lavapipe execution")

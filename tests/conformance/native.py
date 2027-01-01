@@ -329,14 +329,25 @@ def execute_vulkan_miss(job):
     return _ray_pair(job, "miss")
 
 
+def execute_vulkan_payload(job):
+    """Run one caller and collect the incoming ray and payload from a fixed miss stage."""
+    return _ray_pair(job, "payload")
+
+
 def _ray_pair(job, stage):
     seed = job["seed"]
     if type(seed) is not int or not 0 <= seed <= 0xFFFFFFFF:
         raise ValueError("Expected a binary32 seed word")
     if type(job.get("vulkan_memory_model", False)) is not bool:
         raise ValueError("Expected a Boolean Vulkan memory model selection")
+    for option in ("scene_first", "ray_query"):
+        if option in job and (stage != "payload" or type(job[option]) is not bool):
+            raise ValueError(
+                f"Expected a Boolean {option} selection on a payload launch"
+            )
+    secondary = "callable" if stage == "callable" else "miss"
     if not all(
-        isinstance(job[key], str) and job[key] for key in ("binary", stage, "entry")
+        isinstance(job[key], str) and job[key] for key in ("binary", secondary, "entry")
     ):
         raise ValueError("Expected two modules and a ray pipeline entry")
 
@@ -347,9 +358,9 @@ def _ray_pair(job, stage):
         path.unlink(missing_ok=True)
     args = [
         os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun"),
-        "--ray-miss" if miss else "--callable",
+        "--callable" if stage == "callable" else f"--ray-{stage}",
         job["binary"],
-        job[stage],
+        job[secondary],
         job["entry"],
         output,
         trace,
@@ -357,6 +368,10 @@ def _ray_pair(job, stage):
     ]
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
+    if job.get("scene_first"):
+        args.append("--scene-first")
+    if job.get("ray_query"):
+        args.append("--ray-query")
     identity = _run_vulkan(job, args)
     for path, words in ((output, 12 if miss else 8), (trace, 34)):
         if not path.is_file() or path.stat().st_size != words * 4:
