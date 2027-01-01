@@ -1,1 +1,0 @@
-- A Metal kernel's buffer, texture or constant may have the name of a function of its file, such as `luminance`. GLSL output declared both under one name, which glslang refuses, and so did HLSL output for functions that no kernel calls. The function gets another name now, and the host finds the argument by its own.

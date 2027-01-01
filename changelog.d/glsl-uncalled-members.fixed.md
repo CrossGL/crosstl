@@ -1,1 +1,0 @@
-- OpenGL: leave out functions that no entry point reaches when they call a member function that is left out, too. The GLSL called an undeclared function.

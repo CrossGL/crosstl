@@ -1,1 +1,0 @@
-- Metal output: an array of samplers whose states the program fixes stays a constant with these states. It had become an argument that the host has to fill.

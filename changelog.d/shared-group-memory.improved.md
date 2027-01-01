@@ -1,3 +1,0 @@
-- Large Metal files translate faster to every target: a header's functions that call no constrained template no longer take part in reading the types of a program. PyTorch's `GroupNorm.metal` to HLSL takes a fifth less time.
-- HLSL, SPIR-V, WGSL and Slang output declares a threadgroup array that several kernels of a file declare alike only once, and the helpers that take it are written once instead of once for each kernel. The HLSL of PyTorch's `GroupNorm.metal` is a third smaller.
-- A helper that reinterprets pointers but is called by no kernel no longer changes how the kernels of its file are translated.

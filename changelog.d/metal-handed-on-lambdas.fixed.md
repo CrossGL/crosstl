@@ -1,1 +1,0 @@
-- Metal function templates can pass a lambda that they are given on to other templates.

@@ -1,1 +1,0 @@
-The direct Rust code generator preserves the sign and precision of binary32 `expm1` and `log1p` near zero, including mixed vector lanes. Large positive `expm1` arguments retain precision up to the overflow boundary.

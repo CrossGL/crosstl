@@ -1,1 +1,0 @@
-- Metal functions with an unnamed reference to an array, such as `template <typename T, int N> constexpr int count(const constant T (&)[N])`, are now read. The parser stopped at the declarator.

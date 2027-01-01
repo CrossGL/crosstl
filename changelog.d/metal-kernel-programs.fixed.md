@@ -1,4 +1,0 @@
-- More of what MLX's and PyTorch's Metal kernels do with pointers translates instead of being refused. An array of pointers may be filled from its own elements or from a pointer that was moved before, and one pointer or one value may be given where a function expects an array. The bytes of a local number may go to a function, an array that is also read as another type may be changed through a saved pointer, and an atomic may be read through a pointer into one of several buffers.
-- HLSL and GLSL output passes a member of a union to a function that changes it, and OpenCL C and Mojo output passes components of a vector or structure as pointers.
-- A Metal structure with the name of a kernel no longer clashes with it in Slang output.
-- The Metal reader understands `using raytracing::instance_acceleration_structure;` and other single names of the ray tracing library.

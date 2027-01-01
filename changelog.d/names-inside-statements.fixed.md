@@ -1,3 +1,0 @@
-- SPIR-V output used the wrong variable after a `for (int v = 0; ...)`, or a `switch` whose case declares `v` without braces, when an outer variable or parameter has the same name: later reads and writes of the outer `v` went to the inner one.
-- WGSL output of a function with a local variable that hides a parameter passed by reference was refused.
-- `shadow.sample_compare(s, uv, reference, level(0), int2(1, 1))` in Metal was refused in HLSL, OpenGL, SPIR-V, WGSL and Slang output, which took the level for an offset.

@@ -1,1 +1,0 @@
-Arithmetic on stage indices and ray values has the sign of the source language: GLSL's vertex, instance, view, sample, draw and hit indices are signed, most of HLSL's, Slang's, Metal's and WGSL's unsigned, where a translation used the target's sign. `float2 a = WorldRayOrigin();` no longer gives invalid code.

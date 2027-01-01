@@ -1,1 +1,0 @@
-Templates that take a buffer of their type, as `T first(RWStructuredBuffer<T> b)`, are translated to every target. Slang's `Load<T>`, `Store<T>`, `__intCast<T>` and `__realCast<T>` work in generic functions.

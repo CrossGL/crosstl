@@ -1,1 +1,0 @@
-A pointer to the components of a local Metal vector (`(thread float*)&vector`) can be passed on and stepped in HLSL, GLSL, WGSL and Rust output, and kernels that open the `mpp::tensor_ops` namespace no longer leave Apple's header in the output. MLX's NAX kernels for attention, matrix products, quantized products and gated delta updates translate to HLSL, GLSL and SPIR-V.

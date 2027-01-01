@@ -1,1 +1,0 @@
-DirectX project checks and host reflection now include every generated vertex and fragment entry when a shader has multiple entries of one stage. A helper that already uses the default entry name keeps its original role.

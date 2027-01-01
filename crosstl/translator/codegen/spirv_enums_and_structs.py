@@ -5,6 +5,7 @@ from typing import Optional
 
 from ..ast import (
     ArrayAccessNode,
+    ArrayLiteralNode,
     ArrayNode,
     BinaryOpNode,
     ConstructorNode,
@@ -1505,9 +1506,17 @@ class SpirvEnumStructMixin:
                 components.append(self.default_value_for_type(member_type))
                 continue
 
-            value = self.process_expression_with_expected_type(
-                value_expr, member_type.type.base_type
-            )
+            # Build each dimension with its declared element type. Once constructed,
+            # an array of signed literals cannot be cast to an array of unsigned values.
+            if (
+                isinstance(value_expr, ArrayLiteralNode)
+                and self.array_type_info_from_type(member_type) is not None
+            ):
+                value = self.process_array_literal(value_expr, member_type)
+            else:
+                value = self.process_expression_with_expected_type(
+                    value_expr, member_type.type.base_type
+                )
             if value is None:
                 return None
             components.append(self.convert_value_to_type(value, member_type))

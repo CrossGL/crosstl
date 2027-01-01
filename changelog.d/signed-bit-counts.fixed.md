@@ -1,1 +1,0 @@
-The result of `bitCount`, `findLSB` and `findMSB` is a signed integer in SPIR-V and Metal output, as in GLSL, so `findMSB(u) < 0` is true for zero. Metal's `popcount` of an unsigned number is read as unsigned.

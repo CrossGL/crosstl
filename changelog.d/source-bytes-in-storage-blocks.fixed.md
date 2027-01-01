@@ -1,1 +1,0 @@
-`narrow_buffer_layout="source"` keeps the bytes of GLSL storage blocks with 8- and 16-bit members in OpenGL, SPIR-V and WGSL output. It was ignored for blocks. Swizzles of a 16-bit and a 32-bit vector in one structure no longer read each other's bytes.

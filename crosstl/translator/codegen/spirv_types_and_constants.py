@@ -759,9 +759,12 @@ class SpirvTypeConstantMixin:
 
     def register_acceleration_structure_type(self, type_name: str) -> SpirvId:
         """Create and register the opaque SPIR-V acceleration-structure type."""
-        cache_key = (str(type_name), "acceleration_structure")
+        # All source spellings denote the same opaque type. SPIR-V forbids duplicate declarations.
+        cache_key = ("acceleration_structure",)
         if cache_key in self.resource_types:
-            return self.resource_types[cache_key]
+            opaque = self.resource_types[cache_key]
+            self.resource_types[str(type_name)] = opaque
+            return opaque
 
         self.require_capability("RayQueryKHR")
         self.require_extension("SPV_KHR_ray_query")

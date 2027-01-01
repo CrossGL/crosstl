@@ -1,9 +1,0 @@
-- Metal input: function constants of vector types work in SPIR-V, HLSL, GLSL, WGSL and Slang, one constant for each lane: `constant float2 v [[function_constant(4)]];` becomes `v_x` with the id 4 and `v_y` with the first free id. WGSL has 64-bit integers as `n_low` and `n_high`.
-- Metal input: every use of `is_function_constant_defined(c)` works, not only `is_function_constant_defined(c) ? c : 3`. The other targets have a Boolean constant `c_is_defined` for the answer. It was refused as an undeclared function.
-- SPIR-V output: a specialization constant can have a negative default, or one that is computed (`-N`, `1 << 4`).
-- SPIR-V output: constants computed from a specialization constant with float arithmetic, or converted between integers and floats, are computed where they are read. They were refused or gave invalid SPIR-V. The same holds for half constants in GLSL, and for vectors that other constants read in WGSL.
-- GLSL output: a float constant that follows a function constant without a default compiles to SPIR-V.
-- SPIR-V, HLSL and GLSL output: an array sized by a specialization constant that is a float (`float a[int(scale)]`) is refused with that reason. HLSL and GLSL output were invalid.
-- HLSL and GLSL output: a buffer with the name of a specialization constant, and in GLSL of any constant, has another name.
-- Metal output: 8-bit and 16-bit function constants keep their types, which Metal compares with the host's, and a default that names another constant no longer precedes it.
-- A local variable or parameter with the name of a constant no longer changes what other constants give that follow it (CUDA, HIP, OpenCL, Mojo and Rust output).

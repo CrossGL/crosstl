@@ -1,1 +1,0 @@
-- HLSL output that samples textures of integers (`texture2d<uint>.sample`, `usampler2D`) is compiled with Shader Model 6.7, the first that has it, and is offered for Direct3D 12 only.

@@ -1,1 +1,0 @@
-HLSL constant buffers whose member lies behind the last column of a matrix translate to SPIR-V when the matrix is in a structure or an array of matrices, WGSL output copies arrays of numbers out of a constant buffer, and `row_major float1x4` no longer gives invalid HLSL.

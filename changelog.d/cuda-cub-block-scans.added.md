@@ -1,1 +1,0 @@
-Translate scalar 32-bit integer sums from CUDA CUB BlockScan across the entire thread block. Inclusive and exclusive prefixes can cross warp boundaries, and a separately selected kernel can use its own block size.

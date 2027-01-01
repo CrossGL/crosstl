@@ -1,1 +1,0 @@
-- Metal output reads the corners of the hit triangle, `gl_HitTriangleVertexPositionsEXT` in GLSL and `TriangleObjectPositions()` in HLSL, from the primitive data of the geometry, in hit shaders and in ray queries. HLSL output takes the whole array as an argument too.

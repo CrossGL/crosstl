@@ -1,2 +1,0 @@
-- OpenGL: constants of 8- and 16-bit integers are written without `bitfieldExtract`, which glslang refuses in a constant (`constant uchar L = uchar(300)`), and hold the value of their type (`constant uchar K = 300` is 44).
-- The enumerators of 8- and 16-bit enumerations keep their names as constants, and conversions of literals to 8 and 16 bits are plain numbers: `t[Habitat_Snow]` instead of `t[(uint(uint(3)) & 255u)]`.

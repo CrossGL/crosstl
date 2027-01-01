@@ -93,6 +93,52 @@ def test_a_library_is_one_spirv_module(tmp_path):
     _accepted("spirv", code, "closest-hit")
 
 
+@pytest.mark.parametrize(
+    "scene_type", ["accelerationStructureEXT", "RaytracingAccelerationStructure"]
+)
+def test_a_trace_helper_keeps_the_scene_variable_in_the_entry_interface(
+    tmp_path, scene_type
+):
+    source = """
+    shader SceneTrace {
+        SCENE_TYPE scene @binding(2);
+        struct Payload { float distance; };
+        struct Attributes { vec2 bary; };
+        void trace(RaytracingAccelerationStructure handle, RayDesc ray, inout Payload p) {
+            TraceRay(handle, 0, 255, 0, 1, 0, ray, p);
+        }
+        ray_generation {
+            void main() {
+                RayDesc ray;
+                ray.Origin = vec3(0); ray.Direction = vec3(0, 0, 1);
+                ray.TMin = 0; ray.TMax = 10;
+                Payload p; p.distance = 0;
+                trace(scene, ray, p);
+            }
+        }
+        ray_intersection {
+            void main() {
+                Attributes a; a.bary = vec2(0);
+                bool hit = ReportHit(1.0, 0, a);
+            }
+        }
+    }
+    """
+    path = tmp_path / "scene.cgl"
+    path.write_text(source.replace("SCENE_TYPE", scene_type))
+    code = crosstl.translate(str(path), "vulkan", format_output=False)
+    assert code.count("OpTypeAccelerationStructureKHR") == 1
+    assert "OpTraceRayKHR" in code and "OpReportIntersectionKHR" in code
+    (scene,) = re.findall(r"OpDecorate (%\w+) Binding 2$", code, re.M)
+    (payload,) = re.findall(r"(%\w+) = OpVariable %\w+ RayPayloadKHR$", code, re.M)
+    (attribute,) = re.findall(r"(%\w+) = OpVariable %\w+ HitAttributeKHR$", code, re.M)
+    # Both entry points are named main. Only the first reads the scene. The loaded handle is not an interface.
+    interfaces = dict(re.findall(r'OpEntryPoint (\w+) %\w+ "main"(.*)', code))
+    assert set(interfaces["RayGenerationKHR"].split()) == {scene, payload}
+    assert set(interfaces["IntersectionKHR"].split()) == {attribute}
+    _accepted("spirv", code, "ray-generation")
+
+
 @pytest.mark.parametrize("target, language", [("opengl", "glsl"), ("vulkan", "spirv")])
 def test_each_shader_of_a_library_can_be_chosen(tmp_path, target, language):
     shaders = crosstl.translate_entries(

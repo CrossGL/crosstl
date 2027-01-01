@@ -1,1 +1,0 @@
-- Metal templates that call themselves behind `if constexpr`, such as `loop<start + 1, stop>()`, are instantiated until the condition ends them. They were refused for asking for too many instances.

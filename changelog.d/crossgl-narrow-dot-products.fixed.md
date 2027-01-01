@@ -1,1 +1,0 @@
-The dot product of integer vectors in CrossGL is computed in integers in every output, with 32 bits for vectors of 8- and 16-bit integers as in OpenCL C. GLSL's `dot` of integer vectors is computed in `float` in OpenGL output too, so large products no longer overflow.

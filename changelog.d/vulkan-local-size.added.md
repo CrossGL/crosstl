@@ -1,1 +1,0 @@
-- Let a Vulkan reference declare a fixed two-dimensional local size. Check both axes against the shader and dispatch only complete workgroups.

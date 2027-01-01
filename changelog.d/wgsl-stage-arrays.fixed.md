@@ -1,2 +1,0 @@
-- WGSL output reads and assigns whole arrays of a stage structure, `o.uv = v.uv` with `float2 uv[2] : TEXCOORD0`, passes them to functions, and builds such a structure, also one with a matrix, `O o = (O)0`. It named members that its structure does not have.
-- WGSL output accepts a member or an element as the second argument of `modf` and `frexp`, `modf(x, parts.whole)`.

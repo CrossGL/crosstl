@@ -1,1 +1,0 @@
-OpenGL and DirectX software matrix multiplication now accepts Metal half and bfloat16 thread fragments as inputs to a float32 multiply-accumulate. The translator widens values after their original narrow conversion and preserves the accumulator and lane mapping.

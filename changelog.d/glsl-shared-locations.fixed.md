@@ -1,1 +1,0 @@
-GLSL stage inputs and outputs that share a location through `component` translate to HLSL, WGSL and Slang, which have no such qualifier. The elements of an array of fragment outputs keep their attachment numbers in HLSL, Metal and Slang.

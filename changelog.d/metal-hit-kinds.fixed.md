@@ -1,1 +1,0 @@
-- `HIT_KIND_TRIANGLE_FRONT_FACE`, `HIT_KIND_TRIANGLE_BACK_FACE` and their GLSL names reached Metal output as names that Metal does not have. They are printed as their values, 254 and 255.

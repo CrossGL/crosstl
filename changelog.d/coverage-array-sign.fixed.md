@@ -1,1 +1,0 @@
-GLSL and GLSL ES array coverage now preserves negative zero when the selected element scales a negative input by zero. The native reference can check the translated kernel even on devices that fold the product to positive zero.

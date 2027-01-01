@@ -1,1 +1,0 @@
-CUDA and HIP functions that differ only in a narrow integer, such as `f(unsigned char)` and `f(unsigned)`, keep their own names in Metal output, which wrote two functions with one signature. A call with an `unsigned char` or `unsigned short` takes the overload for `int`, as in C++, also in Metal and Slang output, which took the one for `unsigned`.

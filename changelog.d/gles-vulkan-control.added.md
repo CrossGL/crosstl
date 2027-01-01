@@ -1,1 +1,0 @@
-Compare tessellation control and per-patch outputs between OpenGL ES and Vulkan in both directions for GLSL and SPIR-V. Check all three control points, tessellation levels and guard regions on four independently supplied patches.

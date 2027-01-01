@@ -1,1 +1,0 @@
-- A threadgroup pointer that chooses between an array and the address of a single vector, structure or 16-bit number, `c ? &best : list`, is translated for every target without pointers.

@@ -1,1 +1,0 @@
-HLSL, GLSL and the other targets without templates now get the constants that an instantiated Metal template reads from its type, such as `numeric_limits<T>::digits` and `is_wide_v<T>`. They were refused as undeclared names.

@@ -1,1 +1,0 @@
-- `get_width()` of a Metal `texture_buffer` no longer asks for a mip level, which GLSL, HLSL and Metal output refused.

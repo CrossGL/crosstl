@@ -1,4 +1,0 @@
-- Metal, CUDA and HIP functions that search a buffer and return `&nodes[i]` or `nullptr` translate to HLSL, GLSL, SPIR-V, WGSL and Slang, also when a loop condition, `&&`, `||` or `?:` calls them. They were refused.
-- A buffer pointer that walks a linked list until it is null (`p = next[p - nodes] < 0 ? nullptr : nodes + next[p - nodes]`), that starts as null and is set in a loop, or that a `for` header moves, translates to the same targets.
-- `p = n++ < 2 ? a : b` with two buffers evaluates `n++` once in HLSL, GLSL, SPIR-V, WGSL and Slang. It ran once for each part of the pointer, so the program read the wrong element.
-- A pointer that is set from a condition on itself (`p = p ? p + 1 : nodes`) reads its old value for all of its parts.

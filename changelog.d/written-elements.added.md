@@ -1,1 +1,0 @@
-- Assignments, `++` and `--` can be used as values on buffers whose elements the target lays out differently, such as `o[s[0].count++] = x` with `packed_float3` members in Metal, in SPIR-V, HLSL, OpenGL and WGSL output.

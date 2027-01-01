@@ -1,1 +1,0 @@
-CUDA and HIP imports now resolve `__func__` and `__FUNCTION__` to the source function name in device diagnostics. This keeps the original name when CrossTL specializes a template or extracts a lambda (#5482).

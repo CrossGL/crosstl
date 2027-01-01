@@ -1,1 +1,0 @@
-- Programs that pass the address of a number or an atomic in threadgroup memory to a function, `count(&total)`, are translated once instead of twice for HLSL, GLSL and SPIR-V. PyTorch's `Sort.metal` takes about half the time for HLSL.

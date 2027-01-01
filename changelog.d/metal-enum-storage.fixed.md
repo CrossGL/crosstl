@@ -1,2 +1,0 @@
-- Metal input: a structure with an enumeration keeps Metal's layout in HLSL, GLSL, SPIR-V, WGSL, Slang and Rust output. The members behind a `float3` were read at other bytes, and an enumeration with an underlying type such as `uchar` took four bytes. `sizeof` of such a type is known too.
-- All inputs: enumerations of `unsigned int`, or with enumerators above `INT_MAX`, compare, divide and convert as unsigned numbers in every target. They were signed, and invalid constants in GLSL and WGSL.

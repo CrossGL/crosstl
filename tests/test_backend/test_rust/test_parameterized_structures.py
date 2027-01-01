@@ -4,6 +4,7 @@ import pytest
 
 import crosstl
 from tests.kernel_value_helpers import kernel_values
+from tools.coverage import validators
 
 TARGETS = ("vulkan", "directx", "opengl")
 KERNEL = """#![no_std]
@@ -66,6 +67,22 @@ def test_each_use_of_a_structure_has_its_own_arguments(tmp_path, target):
 """
     values = _values(tmp_path, GRID, body, target, [2, 5, 0, 0, 0, 0])
     assert values == [2, 5, 7, 5.25, 11, 11]
+
+
+def test_spirv_grid_literals_have_the_declared_element_type(tmp_path):
+    # A driver may execute the signed cells as unsigned and return the right
+    # bits even though the array does not match the structure's member type.
+    source = tmp_path / "grid.rs"
+    body = """
+    let g = Grid::<2, u32> { cells: [[1, 2], [3, 4]] };
+    o[0] = g.at(1, 0) as f32;
+    """
+    source.write_text(KERNEL.format(items=GRID, body=body))
+    code = crosstl.translate(str(source), backend="vulkan", format_output=False)
+    if not validators.available("spirv"):
+        pytest.skip("needs spirv-as and spirv-val")
+    verdict = validators.validate("spirv", code)
+    assert verdict.accepted, verdict.log
 
 
 @pytest.mark.parametrize("target", TARGETS)

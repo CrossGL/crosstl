@@ -1,1 +1,0 @@
-- GLSL buffer blocks called `Output` in Metal output of fragment, vertex and ray tracing stages: a helper function that wrote the block got a second parameter called `output`.

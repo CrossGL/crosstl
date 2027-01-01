@@ -1,1 +1,0 @@
-HLSL and Slang functions of whole matrices, such as `max(m, 0.0)`, `abs(m)`, `lerp`, `mad` and `isnan`, compile and give the right values in OpenGL, Metal, SPIR-V, WGSL and Slang output, and HLSL output no longer reads a transposed element of their results.

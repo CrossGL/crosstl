@@ -1,1 +1,0 @@
-OpenGL output keeps a `break`, `continue` or `return` in a loop whose variable is declared before the loop, as in `for (k = 0; k < 4; k++) { if (k > 1) break; }`. It was left out, so the loop ran too long or never ended.

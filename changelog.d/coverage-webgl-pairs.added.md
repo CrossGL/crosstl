@@ -1,1 +1,0 @@
-Compare WebGL 2 operator, type and control-flow probes against their desktop GLSL and GLSL ES translations using Chromium and Mesa, including branch side effects, uniform layouts and all four color channels.
