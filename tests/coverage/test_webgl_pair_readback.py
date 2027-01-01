@@ -1,4 +1,4 @@
-"""Compare Chromium WebGL 2 originals with real desktop and embedded GL targets."""
+"""Compare Chromium WebGL 2 and Mesa programs on their native APIs."""
 
 import itertools
 import os
@@ -739,3 +739,71 @@ def test_centroid_at_partial_pixels_on_the_browser_and_both_egl_contexts(monkeyp
             if verdict == "wrong":
                 assert execution.failure(row.detail) == execution.DIVERGED
                 assert "Component 12 " in row.detail
+
+
+def test_glsl_es_fragments_and_their_webgl_translations():
+    from tools.coverage import webgl_from_gles
+
+    # Damage the input and output identically as well as independently.
+    # Even when the resulting images agree, neither satisfies the host.
+    changes = {
+        "discard": ("discard;", ";", 0),
+        "flat-interpolation": ("vec4(uv,", "vec4(uv.yx,", 0),
+        "fragment": ("vec4(uv,", "vec4(uv.yx,", 4),
+        "fragment-coordinate": ("gl_FragCoord.z", "0.75", 2),
+        "fragment-depth": ("0.25", "0.375", 0),
+        "front-facing": ("gl_FrontFacing", "true", 66),
+        "multiple-render-targets": ("uv.x, 1.0, 1.0", "uv.x, 0.0, 1.0", 66),
+        "point-coordinate": ("uv.x, 1.0", "uv.y, 1.0", 2),
+    }
+    assert changes.keys() == webgl_from_gles.NAMES
+    cases = []
+    for name, (before, after, _) in changes.items():
+        row = pairs.run_pair(
+            _catalog("gles")[name], "gles", "webgl", _catalog("webgl")[name]
+        )
+        assert execution.executable(row), row
+        native, shader = row.sources
+        old = before.replace("uv", "cgl_location_0")
+        new = after.replace("uv", "cgl_location_0")
+        assert native.count(before) == shader.count(old) == 1
+        bad_native = native.replace(before, after)
+        bad_shader = shader.replace(old, new)
+        cases.extend(
+            (
+                row,
+                replace(row, sources=(native, bad_shader)),
+                replace(row, sources=(bad_native, shader)),
+                replace(row, sources=(bad_native, bad_shader)),
+            )
+        )
+    # The companion binds location zero only, regardless of translated names.
+    row = next(r for r in cases if r.feature.name == "fragment")
+    native, shader = row.sources
+    cases.append(
+        replace(
+            row, sources=(native, shader.replace("cgl_location_0", "cgl_location_1"))
+        )
+    )
+    results, used = execution.run(cases)
+    assert set(used) == set(webgl_from_gles.DEVICES)
+    assert len(results) == len(cases)
+    assert [r.sources for r in results] == [r.sources for r in cases]
+    for index, (name, (_, _, slot)) in enumerate(changes.items()):
+        good, bad, source, both = results[4 * index : 4 * index + 4]
+        assert good.feature.name == name
+        assert good.runtime == bad.runtime == webgl_from_gles.RUNTIME
+        assert good.outcome == "supported" and not good.unrun
+        assert "OpenGL ES 3.2" in good.detail and "SwiftShader" in good.detail
+        assert bad.outcome == "wrong" and execution.DIVERGED in bad.detail
+        assert f"Component {slot} is " in bad.detail
+        assert source.unrun == both.unrun
+        for changed in (source, both):
+            assert changed.outcome == "supported" and not changed.runtime
+            assert (
+                f"native probe diverged from the expected output\nComponent {slot} is "
+                in changed.unrun
+            )
+    assert results[-1].outcome == "wrong"
+    assert results[-1].runtime == webgl_from_gles.RUNTIME
+    assert execution.REJECTED in results[-1].detail

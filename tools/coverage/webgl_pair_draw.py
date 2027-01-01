@@ -214,10 +214,13 @@ def _framebuffer(gl, colors, stack, clear=_SENTINEL, *, depth=False):
         gl("glClearBufferfv", None, _U, _I, _P)(0x1800, i, (ct.c_float * 4)(*clear))
 
 
-def _qualifier(feature):
-    return {"flat-interpolation": "flat ", "centroid-interpolation": "centroid "}.get(
-        feature, ""
-    )
+def _qualifier(version, feature):
+    location = "layout(location = 0) " if version == "#version 320 es" else ""
+    interpolation = {
+        "flat-interpolation": "flat ",
+        "centroid-interpolation": "centroid ",
+    }.get(feature, "")
+    return interpolation + location
 
 
 def _control(version, feature):
@@ -229,7 +232,7 @@ in vec2 uv;
 layout(location = 0) out vec4 color;
 void main() {{ color = vec4(uv, float(gl_ViewID_OVR), 1.0); }}
 """
-    qualifier = _qualifier(feature)
+    qualifier = _qualifier(version, feature)
     return f"""{version}
 precision highp float;
 {qualifier}in vec2 uv;
@@ -241,16 +244,16 @@ void main() {{ color = vec4(uv, 0.0, 1.0); }}
 def _vertex(version, feature):
     if feature == "view-index":
         version += "\n#extension GL_OVR_multiview2 : require\nlayout(num_views = 2) in;"
+    qualifier = _qualifier(version, feature)
     if feature == "point-coordinate":
-        return version + """
-out vec2 uv;
-void main() {
+        return f"""{version}
+{qualifier}out vec2 uv;
+void main() {{
     uv = vec2(0.75, 0.25);
     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
     gl_PointSize = 4.0;
-}
+}}
 """
-    qualifier = _qualifier(feature)
     # Match the WebGL edge x + y = 3.625 in the four-pixel viewport.
     shrink = "\n    uv *= 0.453125;" if feature == "centroid-interpolation" else ""
     return f"""{version}
@@ -509,7 +512,17 @@ def draw(driver, api, identity, job):
     if not version or version.startswith("OpenGL ES") != es:
         return {"unrun": "unexpected GL context"}
     stage = "vertex" if job["feature"] in webgl_pairs.VERTICES else "fragment"
-    if not source.startswith(_version(es, job["feature"])):
+    if job.get("native_es"):
+        from . import webgl_from_gles
+
+        if not (
+            es
+            and version.startswith("OpenGL ES 3.2 ")
+            and job["feature"] in webgl_from_gles.NAMES
+            and source.startswith("#version 320 es\n")
+        ):
+            return {"unrun": "unexpected native OpenGL ES fragment profile"}
+    elif not source.startswith(_version(es, job["feature"])):
         return {"unrun": f"unexpected translated {stage} version"}
     if job["feature"] == "view-index":
         from . import webgl_views

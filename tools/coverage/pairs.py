@@ -984,7 +984,10 @@ def run_pair(
         feature.language == source
         and partner.language == target
         and not driver
-        and execution.webgl_pairs.matches(feature, partner)
+        and (
+            execution.webgl_pairs.matches(feature, partner)
+            or execution.webgl_from_gles.matches(feature, partner)
+        )
     ):
         return _webgl_pair(result("supported"), probe, translated)
     if target == "spirv":

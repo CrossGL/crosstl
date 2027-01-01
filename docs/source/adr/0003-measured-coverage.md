@@ -906,6 +906,15 @@ For fragment depth, require the active depth output and run four depth-equality
 draws. Each draw must leave exactly one column colored. Check guard pixels on
 every attachment and pass.
 
+In the reverse direction, llvmpipe executes the GLSL ES 3.20 source and
+SwiftShader executes its unmodified WebGL 2 translation. The vertex helpers
+supply the same UV coordinates at location zero on ES and through
+`cgl_location_0` on WebGL. Compare the fragment stage, fragment coordinates,
+face orientation, flat interpolation, point coordinates, depth, multiple
+render targets and discard against the same independent pixel expectations.
+An incorrect native image leaves the translation unmeasured. Replay this
+direction with `--runtimes opengles-llvmpipe-to-webgl2-swiftshader`.
+
 For centroid interpolation, both APIs resolve a four-sample floating-point image.
 Only the sample at (3/8, 1/8) is covered on each of the four diagonal edge
 pixels. Check Mesa's sample positions and draw a control to establish this

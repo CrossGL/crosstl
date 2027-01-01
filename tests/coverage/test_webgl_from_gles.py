@@ -1,0 +1,162 @@
+"""Exact routes, shader roles and withheld results on the reverse WebGL path."""
+
+from dataclasses import replace
+
+import pytest
+
+from tools.coverage import execution, linking, webgl
+from tools.coverage import webgl_from_gles as host
+from tools.coverage import webgl_pairs
+from tools.coverage.model import Feature, Result
+
+
+def _row():
+    return Result(
+        Feature("gles", "stage", "fragment", None, stage="fragment"),
+        "pair",
+        "supported",
+        into="webgl",
+        sources=("#version 320 es\noriginal", "#version 300 es\ntranslation"),
+    )
+
+
+def test_only_the_eight_exact_fragment_profiles_are_eligible():
+    row = _row()
+    feature = row.feature
+    partner = replace(feature, language="webgl")
+    assert host.matches(feature, partner)
+    assert execution.executable(row)
+    for name, category in webgl_pairs.FRAGMENTS.items():
+        left = replace(feature, name=name, category=category)
+        right = replace(partner, name=name, category=category)
+        expected = name not in {"centroid-interpolation", "view-index"}
+        assert host.matches(left, right) == expected
+        assert execution.executable(replace(row, feature=left)) == expected
+    for option in (
+        {"stage": "vertex"},
+        {"category": "function"},
+        {"target": "tint"},
+        {"spelling": "same"},
+        {"counterpart": "alt"},
+        {"extension": "GL_FOO"},
+        {"name": "unknown"},
+    ):
+        assert not host.matches(replace(feature, **option), partner)
+        assert not host.matches(feature, replace(partner, **option))
+        assert not execution.executable(
+            replace(row, feature=replace(feature, **option))
+        )
+    for other in (
+        replace(row, direction="output"),
+        replace(row, into="glsl"),
+        replace(row, feature=replace(feature, language="glsl")),
+        replace(row, partner_target="alternate"),
+        replace(row, reference="webgl"),
+        replace(row, companion_sources=row.sources),
+        replace(row, sources=row.sources[::-1]),
+        replace(row, sources=(row.sources[0], row.sources[0])),
+        replace(row, sources=()),
+    ):
+        assert not host.accepts(other)
+        (replay,), used = execution.run([replace(other, runtime=host.RUNTIME)], "none")
+        assert not used and not replay.runtime
+
+
+@pytest.mark.parametrize(
+    "selected", ["none", *host.DEVICES, webgl_pairs.device("gles")]
+)
+def test_a_replay_requires_both_devices_in_the_correct_order(selected):
+    row = replace(_row(), runtime=host.RUNTIME)
+    (result,), used = execution.run([row], selected)
+    assert result.unrun == host.NOT_SELECTED
+    assert not result.runtime and not used
+
+
+@pytest.mark.parametrize(
+    "selected", ["available", host.RUNTIME, ",".join(host.DEVICES)]
+)
+def test_each_device_receives_exactly_its_own_source(monkeypatch, selected):
+    row = _row()
+    values = list(webgl._pixels(row.feature.name))
+
+    def native(api, jobs, root):
+        assert api == "opengles"
+        (job,) = jobs
+        assert job["webgl_pair"] == row.sources[0] and job["native_es"] is True
+        return {
+            job["id"]: {"version": "OpenGL ES 3.2 Mesa", "values": values}
+        }, host.DEVICES[0]
+
+    def browser(items):
+        ((_, translated),) = items
+        assert translated.sources == (row.sources[1],)
+        return "Chromium", [[{"values": values}]], ""
+
+    monkeypatch.setattr(linking, "_link_chunk", native)
+    monkeypatch.setattr(webgl, "read_batch", browser)
+    (result,), used = execution.run([row], selected)
+    assert result.sources == row.sources and not result.unrun
+    assert result.runtime == host.RUNTIME and set(used) == set(host.DEVICES)
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["es", "browser", "profile", "native", "translated", "batch", "pixel", "context"],
+)
+def test_incomplete_readbacks_never_retain_a_prior_match(monkeypatch, missing):
+    row = replace(_row(), runtime=host.RUNTIME)
+    values = list(webgl._pixels(row.feature.name))
+    version = "OpenGL ES 3.1 Mesa" if missing == "profile" else "OpenGL ES 3.2 Mesa"
+    device = "opengl-llvmpipe" if missing == "es" else host.DEVICES[0]
+    records = {} if missing == "native" else {0: {"version": version, "values": values}}
+    monkeypatch.setattr(linking, "_link_chunk", lambda *_: (records, device))
+    replies = [[{"values": values}]]
+    if missing == "batch":
+        replies = []
+    if missing == "translated":
+        replies = [[]]
+    if missing == "pixel":
+        replies = [[{"values": values[:-1]}]]
+    if missing == "context":
+        replies = [[{"unrun": "no floating-point framebuffer"}]]
+    browser = "" if missing == "browser" else "Chromium"
+    monkeypatch.setattr(webgl, "read_batch", lambda _: (browser, replies, ""))
+    (result,), used = execution.run([row], host.RUNTIME)
+    assert (
+        result.outcome == "supported"
+        and result.unrun
+        and not result.runtime
+        and not used
+    )
+
+
+@pytest.mark.parametrize("name", sorted(host.NAMES))
+def test_reverse_pairs_keep_exactly_the_two_compiler_checked_fragments(
+    monkeypatch, name
+):
+    from tools.coverage import pairs, runner, validators
+
+    feature = Feature("gles", webgl_pairs.FRAGMENTS[name], name, None, stage="fragment")
+    partner = replace(feature, language="webgl")
+    checked, saved = [], {}
+    monkeypatch.setattr(validators, "available", lambda *_: True)
+    monkeypatch.setattr(runner, "_keep", lambda f, d, l, n, s: saved.update({n: s}))
+
+    def validate(language, source, stage, *args):
+        checked.append((language, source, stage))
+        return validators.Verdict(True)
+
+    monkeypatch.setattr(runner, "_validated", validate)
+    row = pairs.run_pair(feature, "gles", "webgl", partner)
+    assert execution.executable(row)
+    assert row.sources == (saved["probe.frag"], saved["translated.frag"])
+    assert ("gles", row.sources[0], "fragment") in checked
+    assert ("webgl", row.sources[1], "fragment") in checked
+
+    def reject_original(language, source, stage, *args):
+        return validators.Verdict(language != "gles", "native failure")
+
+    monkeypatch.setattr(runner, "_validated", reject_original)
+    blocked = pairs.run_pair(feature, "gles", "webgl", partner)
+    assert not execution.executable(blocked)
+    assert "native failure" in blocked.unrun
