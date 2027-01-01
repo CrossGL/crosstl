@@ -303,3 +303,56 @@ def test_delimiter_setup_depends_on_scan_rules_instead_of_source_count(monkeypat
         assert search(code, offset, ";", track_angles=False) == code.index(";", offset)
 
     assert expressions.escape.call_count <= 4
+
+
+@pytest.mark.parametrize("first", ["namespace", "lexical"])
+def test_namespace_and_ordinary_braces_share_the_literal_scan(monkeypatch, first):
+    processor = MetalPreprocessor()
+    source = (
+        'namespace outer { const char *s = "} namespace fake {"; '
+        "namespace /* } */ inner::detail { void f() { } } }"
+    )
+    calls = []
+    read_string = processor._read_string
+
+    def counted(text, start):
+        calls.append(start)
+        return read_string(text, start)
+
+    monkeypatch.setattr(processor, "_read_string", counted)
+    if first == "namespace":
+        processor._find_namespace_spans(source)
+    else:
+        processor._find_lexical_brace_scopes(source)
+
+    inner = source.index("void f()") - 1, source.rindex("} }")
+    outer = source.index("{") + 1, len(source) - 1
+    assert processor._find_namespace_spans(source) == [
+        (*inner, "outer::inner::detail"),
+        (*outer, "outer"),
+    ]
+    assert processor._find_lexical_brace_scopes(source) == [
+        (0, len(source)),
+        (source.index("f() {") + len("f() {"), source.index("} }")),
+        inner,
+        outer,
+    ]
+    assert calls == [source.index('"')]
+
+
+def test_complete_nested_namespaces_keep_offsets_under_an_unclosed_parent():
+    processor = MetalPreprocessor()
+    source = (
+        "xnamespace wrong {} namespace先 wrong {} // namespace wrong {\n"
+        "namespace A { namespace { namespace B { int x; } } namespace C {}"
+    )
+    first = source.index(" int x;")
+    anonymous = source.index(" namespace B")
+    assert processor._find_namespace_spans(source) == [
+        (first, source.index("}", first), "A::B"),
+        (anonymous, source.index("} namespace C"), "A"),
+        (len(source) - 1, len(source) - 1, "A::C"),
+    ]
+    assert processor._source_analysis(source).anonymous_namespace_spans == [
+        (anonymous, source.index("} namespace C"))
+    ]

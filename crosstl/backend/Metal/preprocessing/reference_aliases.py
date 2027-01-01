@@ -34,7 +34,6 @@ from .support import (
     LEXICAL_SCOPE_CACHE_LIMIT,
     METAL_COMMENT_LITERAL_RE,
     METAL_RECEIVER_DECLARATION_RE,
-    METAL_SCOPE_DELIMITER_RE,
     MetalStructMethodError,
     _MetalLexicalScopeLookup,
     _MetalReceiverContract,
@@ -1355,34 +1354,19 @@ class MetalReferenceAliasMixin:
 
     def _scan_lexical_brace_scopes(self, code: str) -> List[Tuple[int, int]]:
         scopes: List[Tuple[int, int]] = [(0, len(code))]
-        brace_stack: List[int] = []
-        i = 0
-        while i < len(code):
-            match = METAL_SCOPE_DELIMITER_RE.search(code, i)
-            if match is None:
-                break
-            i = match.start()
-            if code[i] in "\"'":
-                _literal, consumed = self._read_string(code, i)
-                i += consumed
-                continue
-            if code.startswith("//", i):
-                newline = code.find("\n", i + 2)
-                if newline == -1:
-                    break
-                i = newline + 1
-                continue
-            if code.startswith("/*", i):
-                comment_end = code.find("*/", i + 2)
-                if comment_end == -1:
-                    break
-                i = comment_end + 2
-                continue
-            if code[i] == "{":
-                brace_stack.append(i)
-            elif code[i] == "}" and brace_stack:
-                scopes.append((brace_stack.pop() + 1, i))
-            i += 1
+        # The mask keeps original offsets. Advance the two brace searches
+        # independently so neither rescans the text between distant braces.
+        masked = self._mask_comments_and_literals(code)
+        starts: List[int] = []
+        opening = masked.find("{")
+        closing = masked.find("}")
+        while closing != -1:
+            while 0 <= opening < closing:
+                starts.append(opening + 1)
+                opening = masked.find("{", opening + 1)
+            if starts:
+                scopes.append((starts.pop(), closing))
+            closing = masked.find("}", closing + 1)
         return scopes
 
     def _innermost_lexical_scope(
