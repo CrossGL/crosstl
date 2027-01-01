@@ -145,6 +145,19 @@ def validator_commands(
     return (tool,) if tool else ()
 
 
+def _preview_probe(language: str, category: str) -> bool:
+    return language == "hlsl" and category in ("function", "method")
+
+
+def _preview_checker(language: str, feature: dict) -> str:
+    if (
+        _preview_probe(language, feature["category"])
+        and feature.get("validation_target") == validators.HLSL_PREVIEW
+    ):
+        return "dxc-preview"
+    return ""
+
+
 def _rust_validator(profile: object) -> str:
     if isinstance(profile, str) and "spirv-val" in validators.toolchain(
         "rust", profile
@@ -156,10 +169,14 @@ def _rust_validator(profile: object) -> str:
 def validator_items(
     language: str, item: str, feature: dict, *, pair: bool
 ) -> tuple[str, ...]:
-    """Preserve the profile of a Rust check and recognize older reports without it."""
+    """List compiler evidence for this program, including earlier checker identities."""
     commands = validator_commands(language, None if pair else feature)
     if language == "rust" and (checker := _rust_validator(feature.get("rust_profile"))):
         commands += ("spirv-val", checker)
+    # DXC was the family marker for all earlier HLSL timeouts. A named
+    # preview outage additionally needs proof of the actual executable.
+    if not pair and (preview := _preview_checker(language, feature)):
+        commands += (preview,)
     return tuple(f"validator/{command}/{item}" for command in commands)
 
 
@@ -180,7 +197,7 @@ class _Probe:
     mesh_profile: bool = False
     reference_compiler: str = ""
     validation_target: str = ""
-    missing_tool: str = ""
+    validation_tool: str = ""
 
     def uniform_failure(self) -> bool:
         """This reference uses uniform arrays instead of the input row's storage buffers."""
@@ -383,10 +400,10 @@ class _Probe:
             else f"{self.language}/{self.direction}"
         )
         device = f"{self.check}/{self.runtime}/" if self.runtime else ""
-        if self.check == "timeout":
+        if self.validation_tool:
+            device = f"validator/{self.validation_tool}/"
+        elif self.check == "timeout":
             device = f"validator/{validators.TOOLS[self.language]}/"
-        elif self.missing_tool:
-            device = f"validator/{self.missing_tool}/"
         return f"{device}{route}/{self.category}/{self.name}"
 
     def possible_validators(self) -> tuple[str, ...]:
@@ -394,6 +411,8 @@ class _Probe:
         commands = validator_commands(self.language)
         if self.language == "rust":
             return (*commands, "spirv-val")
+        if not self.source and _preview_probe(self.language, self.category):
+            return (*commands, "dxc-preview")
         if not self.source and _slang_source(self.language, self.category, self.name):
             return (*commands, *validators.SLANG_SOURCE_TARGETS.values())
         return commands
@@ -404,7 +423,7 @@ class _Probe:
             if self.reason == f"{tool} is not installed":
                 if self.language == "rust" and tool == "spirv-val":
                     tool = _rust_validator(feature.get("rust_profile")) or tool
-                return replace(self, missing_tool=tool)
+                return replace(self, validation_tool=tool)
         return self
 
     def observe_validator(
@@ -656,6 +675,8 @@ def _report(
         if probe.runtime and probe.validation_target:
             compiler = validators.SLANG_SOURCE_TARGETS[probe.validation_target]
             cause += f" (slangc output checked as {probe.validation_target.upper()} by {compiler})"
+        if probe.check == "timeout" and probe.validation_tool == "dxc-preview":
+            cause = "DXC Preview for Shader Model 6.10 reported " + cause
         groups[cause].append(probe.description())
     listed = []
     for reason, names in sorted(
@@ -1337,6 +1358,7 @@ def previous_validator_items(
     secondary = {
         "probe/slang/validator": tuple(validators.SLANG_SOURCE_TARGETS.values()),
         "probe/rust/validator": ("spirv-val",),
+        "probe/hlsl/validator": ("dxc-preview",),
         "pair-check/spirv-val": ("spirv-val",),
     }
     if mixed and key not in secondary:
@@ -1384,7 +1406,7 @@ def previous_validator_items(
                 )
                 for line in checks
             ):
-                return replace(probe, missing_tool=tool).item
+                return replace(probe, validation_tool=tool).item
         return item
 
     return frozenset(map(previous, items))
@@ -1466,7 +1488,11 @@ def rows(
             probe.observe_validator(row, feature, observed, seen)
             if timed_out(row, feature):
                 groups[make_key("probe", language, "validator")].append(
-                    replace(probe, check="timeout")
+                    replace(
+                        probe,
+                        check="timeout",
+                        validation_tool=_preview_checker(language, feature),
+                    )
                 )
                 continue
             if feature["outcome"] == "untested":
