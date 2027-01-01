@@ -247,12 +247,25 @@ def _rename_enumeration_aliases(code: str) -> str:
         [*_USING_NAME.finditer(masked), *_TYPEDEF_NAME.finditer(masked)],
         key=lambda match: match.start(),
     )
+    competing = set()
+    if aliases and "namespace" in masked:
+        # An enum and an alias in another namespace can share a name.
+        # Substituting that name at a later use loses the declaring scope.
+        names = re.finditer(
+            rf"\busing\s+({_IDENT})\s*=|\btypedef\b[^;{{}}]*\b({_IDENT})\s*;",
+            masked,
+        )
+        competing = {m[1] or m[2] for m in names} & enumerations
     targets = {}
     for alias in aliases:
         target = alias["type"]
         if target in targets:
             target = targets[target]
         if target not in enumerations or alias["name"] in targets:
+            continue
+        if target in competing and re.compile(r"\busing\s+namespace\b").search(
+            masked, alias.end(), _scope_end(masked, alias.end())
+        ):
             continue
         declaration = re.escape(alias.group())
         without = re.sub(declaration, "", masked, count=1)

@@ -1,6 +1,7 @@
 """Type aliases, alias templates and struct member aliases."""
 
 import re
+from contextlib import contextmanager
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
 from ..aliased_member_owners import resolve_member_alias_type
@@ -112,6 +113,23 @@ class MetalAliasTemplateMixin:
         self.alias_template_using_namespaces = list(
             getattr(ast, "using_namespace_directives", []) or []
         )
+        self._block_aliases = set()
+        if any(
+            "scope_end_offset" in item for item in self.alias_template_using_namespaces
+        ):
+            self._block_aliases = self.scalar_alias_names | {
+                name.rsplit("::", 1)[-1] for name in declarations
+            }
+        self._alias_use = None
+        self._block_owners = {}
+        if self._block_aliases:
+            for table in (
+                self.alias_template_structs_by_qualified_name,
+                self.type_alias_enum_declarations,
+            ):
+                for owner, nodes in table.items():
+                    if owner.rsplit("::", 1)[-1] in self._block_aliases:
+                        self._block_owners[owner] = nodes
         # The Metal standard library declares ``metal`` and its nested ``fast`` and ``precise`` namespaces.
         self.alias_template_namespaces = {
             "metal",
@@ -258,7 +276,68 @@ class MetalAliasTemplateMixin:
         self.scalar_alias_bindings[key] = binding
         return binding
 
+    def _enter_namespace_import(self, statement):
+        offset = getattr(statement, "namespace_use_offset", None)
+        if offset is None or not self._block_aliases:
+            return
+        if (
+            self._alias_use is not None
+            and self._alias_use[0] is self.current_type_resolution_context
+            and self._alias_use[1] == offset
+        ):
+            return
+        # An import can change sizeof(Word), but cannot change an existing
+        # variable or local alias declared in terms of Word.
+        for types in (self.current_variable_types, self.local_struct_type_aliases):
+            for name, declared in types.items():
+                if isinstance(declared, str):
+                    types[name] = self._bound_declaration_type(declared)
+                    if (
+                        types is self.local_struct_type_aliases
+                        and self.type_aliases.get(name) == declared
+                    ):
+                        self.type_aliases[name] = types[name]
+        self._alias_use = self.current_type_resolution_context, offset
+
+    def _bound_aggregate_owner(self, name):
+        # An imported alias can hide a concrete type of the same name.
+        if self._block_owners and name not in self.local_type_alias_names:
+            for tier in self._alias_lookup_tiers(name):
+                visible = [
+                    key
+                    for key in tier
+                    if any(
+                        self.declaration_visible_at_current_offset(node)
+                        for node in self._block_owners.get(key, ())
+                    )
+                ]
+                if visible:
+                    return "::" + visible[0] if len(visible) == 1 else None
+        return None
+
+    def _bound_declaration_type(self, declared):
+        base, bracket, extent = declared.partition("[")
+        return self._bind_alias_names(base, self._block_aliases) + bracket + extent
+
+    @contextmanager
+    def _struct_declaration_scope(self, struct_node):
+        """Member types and extents see the struct's imports, even inside sizeof."""
+        previous = self.current_type_resolution_context
+        local = self.local_type_alias_names
+        self.current_type_resolution_context = struct_node
+        self.local_type_alias_names = set()
+        try:
+            yield
+        finally:
+            self.current_type_resolution_context = previous
+            self.local_type_alias_names = local
+
     def alias_resolution_offset(self):
+        # Looking up an alias target temporarily enters its declaration context.
+        # Only the function containing this statement sees the local import.
+        position = getattr(self, "_alias_use", None)
+        if position is not None and position[0] is self.current_type_resolution_context:
+            return position[1]
         return self.alias_source_offset(self.current_type_resolution_context)
 
     def alias_resolution_shadow_names(self):

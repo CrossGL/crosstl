@@ -11,6 +11,7 @@ from ...switch_clauses import record_default_position
 from ..local_aggregate_declarators import split_block_aggregate_declaration
 from ..MetalAst import (
     AssignmentNode,
+    ASTNode,
     BlockNode,
     BreakNode,
     CaseNode,
@@ -48,9 +49,32 @@ class MetalStatementParsingMixin:
         for directive in self.using_namespace_directives[first:]:
             directive.setdefault("scope_end_offset", end)
 
+    def _statement_list(self, first, stop):
+        """Keep a lookup position after each change to the visible namespace imports."""
+        statements = []
+        offset = None
+        while self.current_token[0] not in stop:
+            # Nested statements inherit their parent's position until they
+            # encounter a directive of their own.
+            if first != len(self.using_namespace_directives):
+                offset = getattr(self.current_token, "offset", None)
+                first = len(self.using_namespace_directives)
+            statement = self.parse_statement()
+            if statement is None:
+                continue
+            if offset is not None:
+                nodes = statement if isinstance(statement, list) else (statement,)
+                for node in nodes:
+                    if isinstance(node, ASTNode):
+                        node.namespace_use_offset = offset
+            if isinstance(statement, list):
+                statements.extend(statement)
+            else:
+                statements.append(statement)
+        return statements
+
     def parse_block(self):
         first = len(self.using_namespace_directives)
-        statements = []
         initial_scope_names = (
             self.pending_block_scope_names.pop()
             if self.pending_block_scope_names
@@ -60,12 +84,7 @@ class MetalStatementParsingMixin:
         self.local_type_scopes.append(set())
         self.eat("LBRACE")
         try:
-            while self.current_token[0] != "RBRACE":
-                statement = self.parse_statement()
-                if isinstance(statement, list):
-                    statements.extend(statement)
-                elif statement is not None:
-                    statements.append(statement)
+            statements = self._statement_list(first, ("RBRACE",))
             self._end_using_directives(first)
             self.eat("RBRACE")
             return statements
@@ -768,27 +787,14 @@ class MetalStatementParsingMixin:
         try:
             while self.current_token[0] not in ["RBRACE", "EOF"]:
                 if self.current_token[0] == "CASE":
-                    cases.append(self.parse_case_statement())
+                    cases.append(self.parse_case_statement(first))
                 elif self.current_token[0] == "DEFAULT":
                     self.eat("DEFAULT")
                     self.eat("COLON")
-                    default_statements = []
                     default_index = len(cases)
-
-                    # A clause keeps its own jumps: one without a break falls through.
-                    while self.current_token[0] not in [
-                        "CASE",
-                        "DEFAULT",
-                        "RBRACE",
-                        "EOF",
-                    ]:
-                        statement = self.parse_statement()
-                        if isinstance(statement, list):
-                            default_statements.extend(statement)
-                        elif statement is not None:
-                            default_statements.append(statement)
-
-                    default = default_statements
+                    default = self._statement_list(
+                        first, ("CASE", "DEFAULT", "RBRACE", "EOF")
+                    )
                 else:
                     raise MetalSyntaxError(
                         "Unexpected token in switch statement: "
@@ -803,18 +809,14 @@ class MetalStatementParsingMixin:
         finally:
             self.known_types.difference_update(self.local_type_scopes.pop())
 
-    def parse_case_statement(self):
+    def parse_case_statement(self, first=0):
+        start = self.current_token
         self.eat("CASE")
         value = self.parse_expression()
+        # Case labels share the scope of the switch, including earlier clauses.
+        if first != len(self.using_namespace_directives) and isinstance(value, ASTNode):
+            value.namespace_use_offset = getattr(start, "offset", None)
         self.eat("COLON")
 
-        statements = []
-
-        while self.current_token[0] not in ["CASE", "DEFAULT", "RBRACE", "EOF"]:
-            statement = self.parse_statement()
-            if isinstance(statement, list):
-                statements.extend(statement)
-            elif statement is not None:
-                statements.append(statement)
-
+        statements = self._statement_list(first, ("CASE", "DEFAULT", "RBRACE", "EOF"))
         return CaseNode(value, statements)

@@ -518,6 +518,10 @@ class MetalOverloadResolutionMixin:
         refuse_unresolved_local_alias_type(self, text)
         decltype_type = self.resolve_metal_decltype_type(text)
         is_local_alias = text in self.local_type_alias_names
+        if is_local_alias:
+            enum = self._local_enum_owner(text)
+            if enum is not None:
+                return self.sanitize_identifier(enum)
         is_type_alias = text in self.type_aliases
         is_materialized_type = any(
             text in bindings for bindings in self.template_type_bindings

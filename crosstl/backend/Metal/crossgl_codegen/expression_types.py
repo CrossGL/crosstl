@@ -1045,7 +1045,13 @@ class MetalExpressionTypeMixin:
             member_types = self.struct_member_types.get(object_type)
             if not member_types:
                 return None
-            return member_types.get(str(expr.member))
+            member_type = member_types.get(str(expr.member))
+            if member_type and getattr(self, "_alias_use", None) is not None:
+                owner = self.struct_declarations.get(object_type)
+                if owner is not None:
+                    with self._struct_declaration_scope(owner):
+                        return self._bound_declaration_type(member_type)
+            return member_type
         if isinstance(expr, AssignmentNode):
             return self.expression_metal_type(expr.left)
         if isinstance(expr, BinaryOpNode):
