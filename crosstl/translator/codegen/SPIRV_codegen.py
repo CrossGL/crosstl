@@ -11,6 +11,7 @@ from ..ast import (
     BlockNode,
     ConstructorNode,
     CooperativeMatrixOpNode,
+    ForNode,
     FunctionCallNode,
     IdentifierNode,
     IfNode,
@@ -871,16 +872,49 @@ class VulkanSPIRVCodeGen(
         function_node,
         parameter_name: str,
     ) -> bool:
-        visited = set()
+        """Decide whether to bind a parameter while actual arguments still use the caller's scope."""
+        # Caller locals (and its generic arguments) cannot decide which branch
+        # the helper takes. Start with the same names as inline expansion.
+        constants = self.literal_int_constants.copy()
+        for param in self.function_parameters(function_node):
+            constants.pop(getattr(param, "name", None), None)
+        constants.update(
+            self.generic_literal_int_constants(
+                getattr(function_node, "_generic_substitutions", None)
+            )
+        )
 
-        def references(value) -> bool:
+        def sequence(statements, scope):
+            outer, _ = scope
+            visible = outer
+            for statement in statements:
+                if references(statement, scope):
+                    return True
+                if not isinstance(statement, VariableNode):
+                    continue
+                if statement.name not in visible and not statement.qualifiers:
+                    continue
+                if visible is outer:
+                    visible = outer.copy()
+                visible.pop(statement.name, None)
+                literal = self.function_local_int_constant(
+                    statement, statement.var_type, visible
+                )
+                if literal is not None:
+                    visible[statement.name] = literal
+                # The same condition node may also appear under another binding.
+                scope = (visible, set())
+            return False
+
+        def references(value, scope) -> bool:
             if value is None or isinstance(value, (str, int, float, bool)):
                 return False
             if isinstance(value, dict):
-                return any(references(child) for child in value.values())
+                return any(references(child, scope) for child in value.values())
             if isinstance(value, (list, tuple, set)):
-                return any(references(child) for child in value)
+                return sequence(value, scope)
 
+            visible, visited = scope
             value_id = id(value)
             if value_id in visited:
                 return False
@@ -890,21 +924,31 @@ class VulkanSPIRVCodeGen(
             ):
                 return True
             if isinstance(value, IfNode):
-                if references(value.if_condition):
+                if references(value.if_condition, scope):
                     return True
                 literal_condition = evaluate_literal_int_expression(
-                    value.if_condition,
-                    self.active_literal_int_constants(),
+                    value.if_condition, visible
                 )
                 if literal_condition is None:
-                    return references(value.if_body) or references(value.else_body)
+                    return references(value.if_body, scope) or references(
+                        value.else_body, scope
+                    )
                 selected = value.if_body if literal_condition != 0 else value.else_body
-                return references(selected)
+                return references(selected, scope)
+            if isinstance(value, ForNode):
+                init = value.init if isinstance(value.init, list) else [value.init]
+                return sequence(
+                    (*init, value.condition, value.update, value.body), scope
+                )
             if not hasattr(value, "__dict__"):
                 return False
-            return any(references(child) for child in vars(value).values())
+            return any(
+                references(child, scope)
+                for field, child in vars(value).items()
+                if field not in {"annotations", "parent"}
+            )
 
-        return references(getattr(function_node, "body", []))
+        return references(getattr(function_node, "body", []), (constants, set()))
 
     def process_expression(self, expr) -> Optional[SpirvId]:
         """Process a CrossGL expression."""
