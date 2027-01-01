@@ -748,6 +748,15 @@ Both sides must pass all three checks, including the untouched tail of the captu
 buffer. Without Vulkan transform feedback the result stays unmeasured. The extra
 draws do not add features or increase the denominator.
 
+The HLSL and Slang `clip(float2)` rows and their two translation pairs keep their
+storage-buffer compiler probes. Drawing those would give every fragment the same inputs
+and output slot. Instead, draw the same overload with the interpolated coordinates of
+a 4 × 4 image shifted by (0.375, 0.625). Either negative component must discard the
+fragment. Zero survives. Check all 64 color words and 16 depth words against the host
+before comparing the translation. The six surviving pixels write their coordinates
+and the raster depth. Returning the clear color at a discarded pixel would still write
+depth and fail this check.
+
 Derivative rows and pairs keep their ordinary compiler and IR probes. Uniform input would give
 zero gradients and drawing them would race on a single output buffer element. The Vulkan check
 uses a separate fragment shader for the same overload. Four adjacent 2×2 quads have different

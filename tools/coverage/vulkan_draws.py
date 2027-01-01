@@ -15,6 +15,7 @@ from . import (
     rustgpu,
     validators,
     vulkan_callables,
+    vulkan_clip,
     vulkan_control,
     vulkan_derivatives,
     vulkan_geometry,
@@ -423,6 +424,8 @@ def expected(
     """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
 
+    if name == vulkan_clip.LABEL:
+        return np.fromiter(vulkan_clip.pixels(), dtype="<f4").view("<u4")
     if vulkan_interpolants.opcode(language, name):
         values = vulkan_interpolants.pixels(
             language, name, _SAMPLE_LOCATIONS, _SAMPLE_CLEAR
@@ -1513,6 +1516,10 @@ def _first_control_patch(name, key):
     return 2 if name == vulkan_control.EVEN and key.startswith("visible-") else 0
 
 
+def _has_depth(name):
+    return name in _DEPTH_ATTACHMENT or name == vulkan_clip.LABEL
+
+
 def _readback(
     job,
     record,
@@ -1602,7 +1609,7 @@ def _readback(
             label = f"stream {i//32} position {i%32//4} component {i%4}"
         elif key.startswith("feedback-"):
             label = f"geometry feedback position {i//4} component {i%4}"
-        elif (name in _DEPTH_ATTACHMENT or stencil) and i >= 64:
+        elif (_has_depth(name) or stencil) and i >= 64:
             pixel = i - 64
             aspect = "stencil" if stencil else "depth"
             label = f"{aspect} pixel ({pixel%4}, {pixel//4})"
@@ -2095,7 +2102,7 @@ def run(items, selection, root: Path):
                 vulkan_memory_model=profile in rustgpu.DRAW_FLAGS,
                 geometry_shader=module.geometry and not topology,
                 draw_parameters=module.parameters,
-                depth=name in _DEPTH_ATTACHMENT,
+                depth=_has_depth(name),
                 point=name == "point-coordinate",
                 standard_samples=name in _STANDARD_SAMPLES,
                 route=route,
