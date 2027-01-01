@@ -103,7 +103,6 @@ from .hlsl_array_value_arguments import HlslArrayValueArguments
 from .hlsl_image_formats import SLANG_WIDE_IMAGE_TYPES, texel_shape
 from .hlsl_matrix_initializers import without_double_transpose
 from .hlsl_matrix_orientation import HLSLMatrixOrientation
-from .hlsl_storage_array_elements import HlslStorageArrayElements
 from .lowering_refusals import LoweringRefusalMixin
 from .match_utils import infer_match_expression_result_type
 from .metal_fragment_interlock import lower_metal_fragment_interlocks
@@ -113,6 +112,7 @@ from .sampler_pairs import canonicalize_separate_textures
 from .selected_operands import computes_with_selection
 from .signed_input_reads import plain_signed_input
 from .slang_block_registers import SlangBlockRegisters
+from .slang_boolean_buffers import SlangStorageElements
 from .slang_bound_uniforms import bind_uniform_structures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
 from .slang_builtin_input_members import lower_slang_builtin_input_members
@@ -367,6 +367,7 @@ class SlangCodeGen(
         self.stencil_names = set()
         self.slang_scalar_buffer_names = set()
         self.current_function_return_type = None
+        self.slang_parameters = ()
         self.current_shader_type = None
         self.current_expression_expected_type = None
         self.slang_expected_value_node = None
@@ -411,7 +412,7 @@ class SlangCodeGen(
         self.required_byteaddress_atomic_helpers = set()
         self.slang_array_values = HlslArrayValueArguments(self)
         self.slang_block_registers = SlangBlockRegisters(self, None)
-        self.slang_storage_array_elements = HlslStorageArrayElements(self)
+        self.slang_storage_array_elements = SlangStorageElements(self)
         self.slang_three_component_access = SlangThreeComponentAccess()
         self.slang_byteaddress_temp_variable_index = 0
         self.slang_mesh_payload_parameter_types = set()
@@ -758,7 +759,7 @@ class SlangCodeGen(
             self.required_byteaddress_atomic_helpers = set()
             self.slang_array_values = HlslArrayValueArguments(self)
             self.slang_block_registers = SlangBlockRegisters(self, ast)
-            self.slang_storage_array_elements = HlslStorageArrayElements(self)
+            self.slang_storage_array_elements = SlangStorageElements(self)
             self.slang_three_component_access = SlangThreeComponentAccess()
             self.slang_byteaddress_temp_variable_index = 0
             self.slang_mesh_payload_parameter_types = set()
@@ -1323,6 +1324,7 @@ class SlangCodeGen(
         saved_buffer_resource_types = self.buffer_resource_types.copy()
         saved_buffer_resource_accesses = self.buffer_resource_accesses.copy()
         saved_function_return_type = self.current_function_return_type
+        saved_parameters = self.slang_parameters
         saved_shader_type = self.current_shader_type
         saved_identifier_aliases = self.identifier_aliases.copy()
         saved_hull_output_rewrite = self.current_hull_output_rewrite
@@ -1354,6 +1356,7 @@ class SlangCodeGen(
         effective_param_list = self.slang_filtered_stage_parameters(
             param_list, hull_output_rewrite
         )
+        self.slang_parameters = effective_param_list
         if shader_type:
             self.validate_slang_ray_stage_parameters(
                 node, shader_type, effective_param_list
@@ -1453,6 +1456,7 @@ class SlangCodeGen(
         self.buffer_resource_types = saved_buffer_resource_types
         self.buffer_resource_accesses = saved_buffer_resource_accesses
         self.current_function_return_type = saved_function_return_type
+        self.slang_parameters = saved_parameters
         self.current_shader_type = saved_shader_type
         self.identifier_aliases = saved_identifier_aliases
         self.current_hull_output_rewrite = saved_hull_output_rewrite

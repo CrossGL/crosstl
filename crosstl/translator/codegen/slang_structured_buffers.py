@@ -10,6 +10,7 @@ from .array_utils import split_array_type_suffix
 from .slang_structured_atomics import (
     FLOAT_ATOMICS,
     INTEGER_ATOMICS,
+    inner_place,
     structured_buffer_atomic_location,
 )
 
@@ -146,10 +147,17 @@ class SlangStructuredBuffersMixin:
             return None
         resource = self.structured_buffer_atomic_target_resource_type(target.object)
         if not self.is_writable_structured_buffer_resource_type(resource):
-            return None
-        # A bare Boolean buffer element has no field with integer storage.
-        if self.structured_buffer_element_type(resource) == vector:
-            return None
+            # Slang can inline a helper and pass the buffer member by reference.
+            root = target.object
+            while isinstance(root, (MemberAccessNode, ArrayAccessNode)):
+                root = inner_place(root)
+            name = getattr(root, "name", None)
+            if not name or not any(
+                getattr(param, "name", None) == name
+                and self.slang_parameter_direction_qualifiers(param) & {"out", "inout"}
+                for param in self.slang_parameters
+            ):
+                return None
 
         value = f"bool{len(mask)}"
         if node.operator != "=" and self.convert_type(
@@ -524,6 +532,7 @@ class SlangStructuredBuffersMixin:
 
         buffer = self.generate_expression(args[0])
         value = self.generate_expression(args[1])
+        value = self.slang_storage_array_elements.append_value(value, buffer_type)
         return f"{buffer}.Append({value})"
 
     def buffer_consume_expression(self, args):
@@ -548,7 +557,9 @@ class SlangStructuredBuffersMixin:
             )
 
         buffer = self.generate_expression(args[0])
-        return f"{buffer}.Consume()"
+        return self.slang_storage_array_elements.consumed_value(
+            f"{buffer}.Consume()", buffer_type
+        )
 
     def buffer_counter_expression(self, func_name, args):
         """``IncrementCounter()`` / ``DecrementCounter()``, which Slang keeps on an ``RWStructuredBuffer``."""
@@ -649,6 +660,9 @@ class SlangStructuredBuffersMixin:
                 "    uint stride;\n"
                 "    buffer.GetDimensions(count, stride);\n"
             )
+        buffer_type = self.slang_storage_array_elements.wrapped_resource_type(
+            buffer_type
+        )
         return (
             f"uint {helper_name}({buffer_type} buffer)\n"
             "{\n"
@@ -817,6 +831,9 @@ class SlangStructuredBuffersMixin:
                 )
             receiver_expr = self.generate_expression(receiver)
             args_expr = ", ".join(self.generate_expression(arg) for arg in args)
+            args_expr = self.slang_storage_array_elements.append_value(
+                args_expr, receiver_type
+            )
             return f"{receiver_expr}.{member}({args_expr})"
 
         if member == "Consume":
@@ -838,6 +855,8 @@ class SlangStructuredBuffersMixin:
                     result_type or "uint",
                 )
             receiver_expr = self.generate_expression(receiver)
-            return f"{receiver_expr}.{member}()"
+            return self.slang_storage_array_elements.consumed_value(
+                f"{receiver_expr}.{member}()", receiver_type
+            )
 
         return None
