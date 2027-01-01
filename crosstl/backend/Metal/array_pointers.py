@@ -47,6 +47,7 @@ from .MetalAst import (
     UnaryOpNode,
     VariableNode,
 )
+from .source_nodes import source_nodes
 from .vector_pointers import (
     cast_vector,
     component_lanes,
@@ -163,20 +164,7 @@ def _children(node):
 
 
 def _nodes(root):
-    seen = set()
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if id(node) in seen or isinstance(node, type):
-            continue
-        seen.add(id(node))
-        if isinstance(node, (list, tuple)):
-            stack.extend(node)
-        elif isinstance(node, dict):
-            stack.extend(node.values())
-        elif hasattr(node, "__dict__"):
-            yield node
-            stack.extend(value for _field, value in _children(node))
+    return source_nodes(root, reverse_items=True, ignored=_NOT_CHILDREN)
 
 
 def _is_declaration(node):
