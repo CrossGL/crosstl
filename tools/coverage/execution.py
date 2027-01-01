@@ -1991,7 +1991,7 @@ def _execute(
                 result.feature, names, data, THREADS, WORDS, _UNWRITTEN
             )
             if word_reference is None:
-                skipped[index] = "cannot verify the HLSL multisample query inputs"
+                skipped[index] = "cannot verify the HLSL multisample probe inputs"
                 continue
         dxil_barrier = None
         glsl_exchange = _glsl_barrier(result)
@@ -2401,7 +2401,7 @@ def _execute(
             or isinstance(receiver, SlangWordProbe)
         ):
             # Each job checks the Slang pointer, descriptor or multisample
-            # query interface before dispatch. Other layouts were checked above.
+            # probe interface before dispatch. Other layouts were checked above.
             continue
         rebound[index] = rebinding(
             runs_as,
@@ -2540,7 +2540,7 @@ def _judge(
         return replace(result, unrun=_unran("its native probe", native))
     sample_query = not via_spirv and hlsl_multisample.accepts(result, "d3d12-warp")
     if typed or read_again or sample_query:
-        label = "multisample query" if sample_query else "typed buffer"
+        label = "multisample probe" if sample_query else "typed buffer"
         if read_again:
             label = (
                 "byte-address buffer"

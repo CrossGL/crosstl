@@ -1736,9 +1736,23 @@ On WARP, the read-only HLSL `Texture2DMS` and `Texture2DMSArray` queries use a
 7 by 3 texture with four samples and, for arrays, two layers. The distinct
 dimensions make a swapped output observable. The host checks all 64 results
 against that shape or the standard four-sample positions at the uploaded
-indices. Both signed DXIL modules must query the expected view. A buffer copy
-cannot initialize a multisample texture, so any texel load still requires a
-separate fixture. Writable multisample textures also remain outside this check.
+indices. Both signed DXIL modules must query the expected view.
+
+The two read-only `Load` probes use a separate 4 by 4 RGBA16F image with four
+samples and either one or four layers. A buffer copy cannot initialize a
+multisampled texture. The worker draws a triangle covering each slice, using
+`SV_SampleIndex` to write a distinct color to each sample. Its four channels
+encode x, y, layer and sample in disjoint ranges of small exact integers.
+Only these requests use a Direct3D graphics queue. The worker transitions
+the image from render target to compute shader input before the dispatch.
+
+Each lane takes three or four consecutive indices from a cyclic sequence.
+The 64 lanes cover every x, y and sample combination on the plain texture.
+On the array they visit every texel and every combination of y, layer and
+sample. The host checks the signed DXIL for a single in-bounds load and
+requires all 256 native output words and the remaining padding to match the
+drawn values and initial padding before comparing the translation. Writable
+multisample textures remain outside this check.
 
 ### 4. The CrossGL IR is measured as its own row
 

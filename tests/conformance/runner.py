@@ -318,7 +318,9 @@ def prepare(
             if case.d3d12_sample_query is not None and (
                 reflection.get("sampleQuery") != case.d3d12_sample_query
             ):
-                raise InterfaceChanged("Cannot verify the multisample query in DXIL")
+                raise InterfaceChanged(
+                    "Cannot verify the multisample operation in DXIL"
+                )
             if case.d3d12_cbv is not None:
                 slot, space = (
                     (0, 0) if isinstance(case.d3d12_cbv, str) else case.d3d12_cbv

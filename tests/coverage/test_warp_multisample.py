@@ -1,8 +1,10 @@
-"""The WARP query fixture can report dimensions and sample positions without loading texels."""
+"""Only the WARP Load probes may inspect multisample texels, after a per-sample draw."""
 
 import json
 import os
+import re
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,7 +17,7 @@ from tools.coverage import runner as coverage
 from tools.coverage.model import Result
 
 WARP = "d3d12-warp"
-CASES = hlsl_multisample.QUERIES
+CASES = hlsl_multisample.QUERIES + hlsl_multisample.LOADS
 
 
 def _row(feature, direction):
@@ -50,11 +52,29 @@ def _run(monkeypatch, row, fault=None, role=1):
             launches.append(index)
             (srv,) = job["extras"]
             assert srv["register"] == registers[index]
-            assert srv["extent"] == [7, 3, 2 if array else 1]
             uploaded = directory / "input.bin"
-            if row.feature.spelling == "GetDimensions":
+            if row.feature.spelling == "Load":
+                assert srv["kind"] == "sample-load"
+                assert srv["extent"] == [4, 4, 4 if array else 1]
+                assert srv["dimension"] == (11 if array else 10)
+                data = np.fromfile(uploaded, np.int32)
+                coordinates = [
+                    tuple(data[i : i + (4 if array else 3)]) for i in range(64)
+                ]
+                triples = set(product(range(4), repeat=3))
+                assert {p[:3] for p in coordinates} == triples
+                assert {p[-3:] for p in coordinates} == triples
+                pixels = []
+                for x, y, *layer, sample in coordinates:
+                    if fault == "resolve" and (role == "both" or index == role):
+                        sample = 0
+                    pixels.extend([1 + x, 5 + y, 9 + (layer or [0])[0], 13 + sample])
+                values = np.float16(pixels).astype(np.float32).view(np.uint32)
+            elif row.feature.spelling == "GetDimensions":
+                assert srv["extent"] == [7, 3, 2 if array else 1]
                 values = np.tile(np.uint32([7, 3, 2, 4] if array else [7, 3, 4]), 64)
             else:
+                assert srv["extent"] == [7, 3, 2 if array else 1]
                 indices = np.fromfile(uploaded, np.int32)[:64]
                 assert set(indices) == {0, 1, 2, 3}
                 pattern = np.float32(
@@ -116,13 +136,31 @@ def test_each_complete_readback_uses_the_declared_texture(
     ["bit", "padding", "guard", "short", "input", "reflection", "device", "runtime"],
 )
 @pytest.mark.parametrize("role", [0, 1])
-def test_both_queries_need_independent_verified_results(monkeypatch, fault, role):
-    result, launches = _run(monkeypatch, _row(CASES[-1], "output"), fault, role)
+@pytest.mark.parametrize(
+    "feature",
+    [hlsl_multisample.QUERIES[-1], hlsl_multisample.LOADS[-1]],
+    ids=lambda f: f.name,
+)
+def test_both_views_need_independent_verified_results(
+    monkeypatch, fault, role, feature
+):
+    result, launches = _run(monkeypatch, _row(feature, "output"), fault, role)
     assert launches == ([1 - role] if fault == "reflection" else [0, 1])
     if role == 0 or fault in {"reflection", "device", "runtime"}:
         assert not result.runtime and result.unrun
     else:
         assert result.runtime == WARP and result.outcome == "wrong"
+
+
+@pytest.mark.parametrize("feature", hlsl_multisample.LOADS, ids=lambda f: f.name)
+def test_fixed_sample_zero_cannot_pass_even_if_both_programs_agree(
+    monkeypatch, feature
+):
+    row = _row(feature, "input")
+    shared, _ = _run(monkeypatch, row, "resolve", "both")
+    assert not shared.runtime and "its native probe" in shared.unrun
+    changed, _ = _run(monkeypatch, row, "resolve", 1)
+    assert (changed.runtime, changed.outcome) == (WARP, "wrong")
 
 
 def _generated():
@@ -138,6 +176,14 @@ def _fault(row):
     if row.feature.spelling == "GetDimensions":
         constructor = f"uint{len(row.feature.signature.params)}("
         changed = target.replace(constructor + "a0, a1,", constructor + "a1, a0,")
+    elif row.feature.spelling == "Load":
+        # Swap the first coordinate and sample. Both remain in bounds.
+        location = (
+            "int3(a1, a0.yz)"
+            if row.feature.group == "Texture2DArrayMS"
+            else "int2(a1, a0.y)"
+        )
+        changed = target.replace("Load(a0, a1)", f"Load({location}, a0.x)")
     else:
         changed = target.replace("GetSamplePosition(a0)", "GetSamplePosition(a0 ^ 1)")
     assert changed != target
@@ -164,6 +210,52 @@ def test_dxc_confirms_queries_and_refuses_a_mixed_texel_load(tmp_path):
     text = probes.build(CASES[1], "hlsl").source
     load = "r + obj.Load(int2(0, 0), a0).xy"
     assert reflect(text.replace("outp[i] = r;", f"outp[i] = {load};"), "main") is None
+    for feature in hlsl_multisample.LOADS:
+        text = probes.build(feature, "hlsl").source
+        expected = reflect(text, "main")
+        assert expected and expected[1] == "Load"
+        for sample in ("a0.x", "0"):
+            assert (
+                reflect(text.replace("Load(a0, a1)", f"Load(a0, {sample})"), "main")
+                == expected
+            )
+        assert reflect(text.replace("register(u0)", "register(u3)"), "main") is None
+        for sample in ("a1 + 4", "iin[i + 4u]", "4", "-1"):
+            assert (
+                reflect(text.replace("Load(a0, a1)", f"Load(a0, {sample})"), "main")
+                is None
+            )
+
+
+@pytest.mark.skipif(not validators.tool("dxc").available, reason="requires DXC")
+def test_draw_shaders_retain_sample_frequency_and_layer(tmp_path):
+    from tests.conformance.process import run
+    from tests.conformance.runtimes import REPOSITORY
+
+    worker = (REPOSITORY / "crosstl/project/directx_runtime_worker.cpp").read_text()
+    shader = tmp_path / "draw.hlsl"
+    shader.write_text(re.search(r'R"hlsl\((.*?)\)hlsl"', worker, re.DOTALL).group(1))
+    dxc = validators.tool("dxc").command
+    # The draw pushes exactly one layer at b0, visible only to the pixel shader.
+    root, signature = tmp_path / "root.hlsl", tmp_path / "root.bin"
+    root.write_text(
+        '#define DRAW "RootConstants(num32BitConstants=1, b0, visibility=SHADER_VISIBILITY_PIXEL)"\n'
+    )
+    built = run([*dxc, "-T", "rootsig_1_0", "-E", "DRAW", root, "-Fo", signature])
+    assert built.status == "accepted", built.log
+    for entry, profile in (("vertex", "vs_6_0"), ("pixel", "ps_6_0")):
+        binary = tmp_path / f"{entry}.dxil"
+        built = run([*dxc, "-T", profile, "-E", entry, shader, "-WX", "-Fo", binary])
+        assert built.status == "accepted" and validators.dxil_is_signed(
+            binary
+        ), built.log
+        verified = run([*dxc, "-dumpbin", "-verifyrootsignature", signature, binary])
+        assert verified.status == "accepted", verified.log
+    dump = run([*dxc, "-dumpbin", binary], separate_stderr=True)
+    assert dump.status == "accepted"
+    assert "call i32 @dx.op.sampleIndex" in dump.log
+    assert "call %dx.types.CBufRet.i32 @dx.op.cbufferLoadLegacy" in dump.log
+    assert dump.log.count("call void @dx.op.storeOutput.f32") == 4
 
 
 @pytest.mark.skipif(

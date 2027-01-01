@@ -1,4 +1,4 @@
-"""Exact WARP checks of read-only HLSL multisample texture metadata."""
+"""Exact WARP checks of read-only HLSL multisample texture queries and loads."""
 
 from .model import VOID, Feature, Param, Result, Signature, Type
 
@@ -20,6 +20,29 @@ QUERIES = tuple(
         ("GetSamplePosition", Signature(Type("float", (2,)), (Param(Type("int")),))),
     )
 )
+LOADS = tuple(
+    Feature(
+        "hlsl",
+        "method",
+        f"{owner}.Load",
+        Signature(
+            Type("float", (4,)),
+            (Param(Type("int", (width,))), Param(Type("int"))),
+        ),
+        group=owner,
+        crossgl="Load",
+        spelling="Load",
+    )
+    for owner, width in (("Texture2DMS", 2), ("Texture2DArrayMS", 3))
+)
+
+# The probe reads a sliding window of three or four consecutive integers. This
+# cyclic de Bruijn sequence contains every triple of two-bit indices exactly once.
+# A plain view reads every (x, y, sample). An array reads every (x, y, layer)
+# and every (y, layer, sample), so all four samples occur in all four layers.
+_COORDINATES = tuple(
+    map(int, "0001002003011012013021022023031032033111211312212313213322232333")
+)
 
 
 def accepts(result: Result, runtime: str) -> bool:
@@ -31,7 +54,7 @@ def accepts(result: Result, runtime: str) -> bool:
         and not result.storage_format
         and not result.storage_offset
         and not result.partner_target
-        and result.feature in QUERIES
+        and result.feature in QUERIES + LOADS
     )
 
 
@@ -55,6 +78,27 @@ def reference(feature: Feature, names, data, threads, words, unwritten):
         size = (7, 3, 4) if feature.group == "Texture2DMS" else (7, 3, 2, 4)
         values = np.tile(np.array(size, np.uint32), threads)
         rule = "four-sample texture extent"
+    elif feature.spelling == "Load":
+        array = feature.group == "Texture2DArrayMS"
+        count = threads + (3 if array else 2)
+        if (
+            names != ("iin",)
+            or data[0].dtype != np.int32
+            or threads != len(_COORDINATES)
+            or data[0].size < count
+            or words < 4
+        ):
+            return None
+        indices = data[0][:count]
+        indices[:] = (_COORDINATES * 2)[:count]
+        x, y = indices[:threads], indices[1 : threads + 1]
+        layers = indices[2 : threads + 2] if array else np.zeros_like(x)
+        samples = indices[-threads:]
+        # SampleRenderer draws one full-screen triangle per slice. Its four
+        # integer-valued channels are exact in both RGBA16F and float32.
+        texels = np.column_stack((x + 1, y + 5, layers + 9, samples + 13))
+        values = texels.astype(np.float32).reshape(-1).view(np.uint32)
+        rule = "drawn four-sample texture values"
     else:
         if names != ("iin",) or data[0].dtype != np.int32:
             return None

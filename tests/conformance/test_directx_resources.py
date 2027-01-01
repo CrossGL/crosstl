@@ -324,6 +324,29 @@ def test_query_views_need_no_texel_upload(
 
 
 @pytest.mark.parametrize(
+    "texture,dimension,layers", [("Texture2DMS", 10, 1), ("Texture2DMSArray", 11, 4)]
+)
+def test_load_views_request_the_draw_without_a_fake_upload(
+    tmp_path, d3d12_request_parser, texture, dimension, layers
+):
+    path = tmp_path / "load.hlsl"
+    path.write_text(_kernel(f"{texture}<float4> obj : register(t2);"))
+    found = interface(path, "hlsl", 1, d3d12_sample_query=(texture, "Load", "t2"))
+    allocations, views = directx_resources.views(found["extras"], 2)
+    assert not allocations
+    assert views == [_view(9, 2, 0, 0, 0, 10, 8, dimension, 4, 4, layers, 0, 1)]
+    request = tmp_path / "load.bin"
+    request.write_bytes(
+        _request(
+            [bytes(16), bytes(64)],
+            [_view(2, 0, 0, 4, 16), _view(2, 1, 1, 16, 64), *views],
+        )
+    )
+    checked = run([d3d12_request_parser, request, "--validate"])
+    assert checked.status == "accepted", checked.log
+
+
+@pytest.mark.parametrize(
     "declaration",
     [
         "RWTexture2DMS<float4> obj : register(u4);",
@@ -351,6 +374,12 @@ def test_a_query_requires_the_exact_read_only_view(tmp_path, declaration):
         ([_view(9, 4, 0, 0, 0, 28, 4, 9, 7, 3, 1, 0, 1)], "invalid multisample"),
         ([_view(9, 4, 0, 0, 0, 28, 4, 8, 7, 3, 1, 0, 2)], "invalid multisample"),
         ([_view(9, 4, 0, 0, 84, 28, 4, 8, 7, 3, 1, 0, 1)], "invalid multisample"),
+        # A rendered view cannot alias an upload, use query formats, expose a UAV or add mips.
+        ([_view(9, 4, 0, 0, 8, 10, 8, 10, 4, 4, 1, 0, 1)], "invalid multisample"),
+        ([_view(9, 4, 0, 0, 0, 28, 4, 10, 4, 4, 1, 0, 1)], "invalid multisample"),
+        ([_view(10, 4, 0, 0, 0, 10, 8, 10, 4, 4, 1, 0, 1)], "invalid multisample"),
+        ([_view(9, 4, 0, 0, 0, 10, 8, 11, 4, 4, 4, 0, 2)], "invalid multisample"),
+        ([_view(9, 4, 0, 0, 0, 10, 8, 11, 4, 4, 2, 0, 1)], "invalid multisample"),
         # A cube texture has no unordered-access view.
         ([_view(2 | 8, 0, 0, 0, 16 * 96, 2, 16, 6, 4, 4, 6)], "invalid texture view"),
         ([_view(1 | 8, 0, 0, 0, 16 * 15, 2, 16, 3, 4, 4, 1)], "length does not match"),
