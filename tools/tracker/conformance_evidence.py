@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import PurePosixPath
 
 
 def _digest(value) -> bool:
@@ -55,6 +56,60 @@ def _execution_error(row: dict) -> str:
     )
 
 
+def _compiler_pair(row: dict, validation: list[dict]) -> bool:
+    """Match the two commands from conformance.validators to one runner.prepare cell.
+
+    DXC reflects on the compiled binary. Likewise, spirv-val checks the assembled module.
+    Tool paths can be overridden and Windows reports are also read on Linux.
+    """
+    commands = [step.get("command") for step in validation]
+    if len(commands) != 2 or not all(
+        isinstance(cmd, list)
+        and cmd
+        and all(isinstance(arg, str) and arg.strip() for arg in cmd)
+        for cmd in commands
+    ):
+        return False
+    build, check = commands
+    target, config = row["target"], row["config"]
+    if config not in {"strict", "relaxed"}:
+        return False
+    if target == "hlsl":
+        if (
+            len(build) < 10
+            or build[2] != "-T"
+            or build[4] != "-E"
+            or build[6] != "-HV"
+            or build[8] != "-Fo"
+            or build.count("-Fo") != 1
+            or ("-Gis" in build) != (config == "strict")
+            or check != [build[0], "-dumpbin", build[9]]
+        ):
+            return False
+        source, output = build[1], build[9]
+        shader, binary = "shader.hlsl", "shader.dxil"
+    else:
+        environment = ["--target-env", row["environment"]]
+        if (
+            len(build) != 6
+            or build[1:3] != environment
+            or build[4] != "-o"
+            or check[1:3] != environment
+            or check[3:-1] not in ([], ["--scalar-block-layout"])
+            or check[-1] != build[-1]
+        ):
+            return False
+        source, output = build[3], build[5]
+        shader, binary = "shader.spvasm", "shader.spv"
+    # A pair from a different case, route or configuration cannot verify this shader.
+    artifact = PurePosixPath(source.replace("\\", "/"))
+    return (
+        artifact.parts[-4:] == (row["case"], target, row["route"], shader)
+        and PurePosixPath(output.replace("\\", "/"))
+        == artifact.parent / config / binary
+    )
+
+
 def _error(row: dict) -> str:
     outcome = row["outcome"]
     translation = row.get("translation")
@@ -88,6 +143,8 @@ def _error(row: dict) -> str:
         )
     ):
         return "missing or failed compiler check"
+    if row["target"] in {"hlsl", "spirv"} and not _compiler_pair(row, validation):
+        return "incomplete or mismatched compiler checks"
     if row["runtime"].startswith("compile-only@"):
         if (
             outcome == "compiled-only"
