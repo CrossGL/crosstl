@@ -1127,11 +1127,15 @@ class DirectXAtomicResourceMixin:
         return f" : register({register})"
 
     def resource_register_suffix(self, register_prefix, binding, node):
-        return self.resource_register_suffix_for_space(
+        suffix = self.resource_register_suffix_for_space(
             register_prefix,
             binding,
             self.explicit_resource_register_space(node),
         )
+        source = (getattr(node, "annotations", None) or {}).get("vulkan.source_binding")
+        if source is not None:
+            suffix += f" /* Vulkan set {source[0]} binding {source[1]} */"
+        return suffix
 
     def storage_image_format_prefix(self, mapped_type, node):
         if not self.is_hlsl_rw_texture_type(mapped_type):
