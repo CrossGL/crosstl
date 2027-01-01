@@ -171,3 +171,40 @@ def test_the_mlx_gate_requires_the_reference_library_to_pass_the_reproducer():
     assert "--require 1.0.19" in summary
     # The step records every exit code, so only the summary decides the outcome.
     assert execute.rstrip().endswith("exit 0")
+
+
+def test_the_matrix_retries_downloads_without_preloading_a_warp_library():
+    import yaml
+
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    job = workflow["jobs"]["warp-conformance"]
+    steps = {s.get("name"): s for s in job["steps"]}
+    install = steps["Install pinned DXC"]
+    assert install["uses"] == "./.github/actions/install-windows-d3d12"
+    assert install["with"] == {"dxc-only": "true"}
+
+    path = WORKFLOW.parents[2] / install["uses"] / "action.yml"
+    action = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert action["inputs"]["dxc-only"]["default"] == "false"
+    dxc, warp = action["runs"]["steps"]
+    assert "if" not in dxc
+    assert warp["if"] == "inputs.dxc-only != 'true'"
+    assert "d3d10warp.dll" not in dxc["run"]
+    assert "dxc_2026_05_27.zip" in dxc["run"]
+    assert (
+        "cf658aacf070d3045e31b8f1f8a696c2945f37c1095019481ef7c513368db3b4" in dxc["run"]
+    )
+
+    controls = steps["Execute the controls on every WARP library"]["run"]
+    assert controls.index("A WARP library is already installed") < controls.index(
+        "Invoke-WebRequest"
+    )
+    for script in (dxc["run"], controls):
+        retry = script.index("for ($attempt = 1;")
+        request = script.index("Invoke-WebRequest", retry)
+        failure = script.index("catch", request)
+        check = script.index("Get-FileHash", failure)
+        assert "break" in script[request:failure]
+        assert "throw" in script[failure:check]
+        assert "Start-Sleep" in script[failure:check]
+        assert check < script.index("Expand-Archive")
