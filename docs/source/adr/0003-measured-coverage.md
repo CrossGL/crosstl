@@ -923,6 +923,17 @@ worker. Both must pass the same counter and guard checks. Only a valid reference
 establish a translation error. The detail records both contexts and any desktop replay
 at a lower shader version. Original compiler validation still uses the published sources.
 
+For `memoryBarrierAtomicCounter` between desktop GLSL and GLSL ES, each API checks both
+the original zero stores and a separate two-invocation exchange in one workgroup.
+The native shader uses the counter fence. The translated shader widens it to
+`memoryBarrier`. Both invocations increment one counter, then synchronize and read
+the total. The host verifies both returned words, the final counter and all guards
+at three starting values, including unsigned wraparound. It inspects the glslang
+trees before dispatch, since a correct sum alone cannot establish ordering.
+A confirmed missing fence or workgroup barrier in the translated exchange
+is reported only after a verified native run. It earns no execution credit.
+An incomplete schedule or a native mismatch leaves the comparison unmeasured.
+
 Pairs for `texture`, `textureOffset`, `textureProj` and `textureProjOffset` keep the original
 buffer-based fragment programs. One triangle over a single-sample, one-pixel viewport gives
 the output slot one writer. The worker checks the stored sample, the colour attachment,
