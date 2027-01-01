@@ -1760,15 +1760,26 @@ def _is_view(node):
 
 
 def _point_references(program):
-    """Declare the local references to reinterpreted memory (``S& s = *(S*)p``) as pointers to it."""
+    """Declare local references to reinterpreted memory (``S& s = *(S*)p``) as pointers to it.
+
+    Return the functions that take an address, including addresses this rewrite introduces.
+    Indexing pointer parameters can change the operand of ``&`` but cannot add the operator.
+    """
+    addressed = []
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        nodes = list(function_body_nodes(function))
         declared = {}
-        for node in nodes:
+        takes_address = False
+        for node in function_body_nodes(function):
             if isinstance(node, A.VariableNode):
                 declared.setdefault(node.name, []).append(node)
+            elif (
+                not takes_address
+                and isinstance(node, A.UnaryOpNode)
+                and node.operator == "&"
+            ):
+                takes_address = True
         for name, declarations in declared.items():
             node = declarations[0]
             if (
@@ -1786,6 +1797,10 @@ def _point_references(program):
                     {name: A.UnaryOpNode("*", A.IdentifierNode(name))},
                 )
                 node.initial_value = A.UnaryOpNode("&", node.initial_value)
+                takes_address = True
+        if takes_address:
+            addressed.append(function)
+    return addressed
 
 
 def _opened_unions(program):
@@ -2006,11 +2021,9 @@ _HOLDERS = {
 }
 
 
-def _index_addressed_loads(program):
-    """Write ``&buffer_load(b, i).member`` as ``&b[i].member``: the address of the element, not of a copy."""
-    for function in program_function_nodes(program):
-        if not isinstance(getattr(function, "body", None), A.BlockNode):
-            continue
+def _index_addressed_loads(functions):
+    """Write ``&buffer_load(b, i).member`` as ``&b[i].member`` in functions that take addresses."""
+    for function in functions:
         for node in list(function_body_nodes(function)):
             if not (isinstance(node, A.UnaryOpNode) and node.operator == "&"):
                 continue
@@ -2317,9 +2330,9 @@ def lowered_program(work, target, source, blocks=frozenset()):
     if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl", "directx"}:
         shared_arrays = pass_workgroup_arrays(work)
     aim_references(work)
-    _point_references(work)
+    addressed = _point_references(work)
     _index_pointer_parameters(work)
-    _index_addressed_loads(work)
+    _index_addressed_loads(addressed)
     _open_unions(work)
     _point_moved_buffers(work)
     index_pointer_arrays(work)
