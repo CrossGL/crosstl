@@ -1040,3 +1040,67 @@ def test_glsl_es_fragment_functions_and_their_original_colors(tmp_path):
     for i in (59, 60, 61):
         assert checked[i].runtime == host.RUNTIME and checked[i].outcome == "wrong"
         assert execution.failure(checked[i].detail) == execution.REBOUND
+
+
+def test_unmodified_vulkan_fragments_and_their_webgl_translations():
+    runtime = "vulkan-lavapipe-to-webgl2-swiftshader"
+    rows = []
+    clean, faults, broken_links, zero_signs = [], [], [], []
+
+    def change(row, before, after):
+        original, translated = row.sources
+        assert original.count(before) == translated.count(before) == 1
+        a, b = original.replace(before, after), translated.replace(before, after)
+        faults.append(len(rows))
+        for texts in ((original, b), (a, translated), (a, b)):
+            rows.append(replace(row, sources=texts))
+
+    for source in ("glsl", "hlsl", "slang", "wgsl"):
+        catalog = _catalog(source)
+        varying = "cgl_location_0" if source == "glsl" else "uv"
+        for name in ("fragment", "multiple-render-targets"):
+            row = pairs.run_pair(
+                catalog[name], source, "webgl", _catalog("webgl")[name]
+            )
+            assert execution.executable(row), row
+            original, translated = row.sources
+            clean.append(len(rows))
+            rows.append(row)
+            change(row, ", 0.0, 1.0)", ", 0.5, 1.0)")
+            if name == "multiple-render-targets":
+                change(row, ".x, 1.0, 1.0)", ".x, 0.25, 1.0)")
+            else:
+                # Numeric JSON would fold the changed sign back to zero.
+                signed = translated.replace(
+                    ", 0.0, 1.0)", ", uintBitsToFloat(0x80000000u), 1.0)"
+                )
+                zero_signs.append(len(rows))
+                rows.append(replace(row, sources=(original, signed)))
+                broken_links.append(len(rows))
+                rows.append(
+                    replace(
+                        row, sources=(original, translated.replace(varying, "other"))
+                    )
+                )
+
+    results, used = execution.run(rows, runtime)
+    assert set(used) == {"vulkan-lavapipe", webgl.RUNTIME}
+    for i in clean:
+        good = results[i]
+        assert good.runtime == runtime and good.outcome == "supported"
+        assert good.sources == rows[i].sources
+        assert "llvmpipe" in good.detail and "SwiftShader" in good.detail
+    for i in faults:
+        target, native, both = results[i : i + 3]
+        assert target.outcome == "wrong" and target.runtime == runtime
+        assert execution.failure(target.detail) == execution.DIVERGED
+        assert native.unrun == both.unrun
+        assert "its native probe diverged" in native.unrun
+        assert not native.runtime and not both.runtime
+    for i in zero_signs:
+        assert results[i].runtime == runtime and results[i].outcome == "wrong"
+        assert execution.failure(results[i].detail) == execution.DIVERGED
+        assert "Component 2 is 0x80000000, expected 0x00000000." in results[i].detail
+    for i in broken_links:
+        assert results[i].runtime == runtime and results[i].outcome == "wrong"
+        assert execution.failure(results[i].detail) == execution.REJECTED

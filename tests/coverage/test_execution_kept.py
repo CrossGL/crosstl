@@ -283,6 +283,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tools/coverage/webgl_centroid.py",
         "tools/coverage/webgl_views.py",
         "tools/coverage/webgl_from_gles.py",
+        "tools/coverage/webgl_from_vulkan.py",
         "tools/coverage/webgl_es_functions.py",
         "tools/coverage/webgl_pair_feedback.py",
         "tools/coverage/webgl_vectors.py",

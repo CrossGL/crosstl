@@ -32,6 +32,7 @@ from . import (
 from .model import Result
 
 RUNTIME = "webgl2-swiftshader"
+VULKAN_SOURCES = frozenset({"glsl", "hlsl", "slang", "wgsl"})
 PACKAGE = "CROSSTL_COVERAGE_PLAYWRIGHT"
 SCRIPT = Path(__file__).with_name("webgpu") / "webgl.mjs"
 VERTEX = {
@@ -260,6 +261,11 @@ def _readbacks(items):
             **(
                 {"fromGles": True}
                 if r.feature.language == "gles" and r.into == "webgl"
+                else {}
+            ),
+            **(
+                {"vulkanSource": r.feature.language}
+                if r.into == "webgl" and r.feature.language in VULKAN_SOURCES
                 else {}
             ),
             **(

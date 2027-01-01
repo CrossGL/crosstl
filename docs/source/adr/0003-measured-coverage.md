@@ -993,6 +993,16 @@ render targets and discard against the same independent pixel expectations.
 An incorrect native image leaves the translation unmeasured. Replay this
 direction with `--runtimes opengles-llvmpipe-to-webgl2-swiftshader`.
 
+For the fragment stage and multiple render targets from GLSL, HLSL, Slang
+and WGSL into WebGL 2, compile the unchanged source to SPIR-V and check
+its interface on lavapipe. The browser links the unmodified translation to
+a vertex shader supplying the same location-zero UVs. Read every RGBA32F
+word from each 4×4 attachment, including signed zero. Both APIs must match
+the independently calculated colors. A missing readback or a mismatch on
+the original leaves the comparison unmeasured. A wrong WebGL result after
+a verified original is a matrix failure. Replay this direction with
+`--runtimes vulkan-lavapipe-to-webgl2-swiftshader`.
+
 For the seven GLSL ES fragment function overloads, both original programs
 write a constant color. Compile and run both untouched shaders. Require
 the original colors and a separately translated pair that replaces only

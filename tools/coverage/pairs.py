@@ -1018,6 +1018,7 @@ def run_pair(
         and (
             execution.webgl_pairs.matches(feature, partner)
             or execution.webgl_from_gles.matches(feature, partner)
+            or execution.webgl_from_vulkan.matches(feature, partner)
         )
     ):
         return _webgl_pair(result("supported"), probe, translated)

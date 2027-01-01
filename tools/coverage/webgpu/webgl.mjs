@@ -166,7 +166,7 @@ function draw({ requests, positions }) {
     }
   }
 
-  function pixels(name) {
+  function pixels(name, words = false) {
     const attachments = [gl.COLOR_ATTACHMENT0];
     if (name === 'multiple-render-targets') attachments.push(gl.COLOR_ATTACHMENT1);
     gl.drawBuffers(attachments);
@@ -191,7 +191,7 @@ function draw({ requests, positions }) {
         gl.readBuffer(attachment);
         const data = new Float32Array(64);
         gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.FLOAT, data);
-        values.push(...data);
+        values.push(...(words ? new Uint32Array(data.buffer) : data));
       }
     }
     gl.disable(gl.DEPTH_TEST);
@@ -434,20 +434,24 @@ function draw({ requests, positions }) {
     return { values: Array.from(wordOutputs ? new Uint32Array(values.buffer) : values) };
   }
 
-  function fragmentControl(name) {
+  function fragmentControl(name, location = true) {
+    const varying = location ? 'cgl_location_0' : 'uv';
     const centroid = name === 'centroid-interpolation';
     const qualifier = name === 'flat-interpolation' ? 'flat ' : centroid ? 'centroid ' : '';
     const view = name === 'view-index';
     return `#version 300 es
       ${view ? '#extension GL_OVR_multiview2 : require' : ''}
       precision highp float;
-      ${qualifier}in vec2 cgl_location_0;
+      ${qualifier}in vec2 ${varying};
       out vec4 color;
-      void main() { color = vec4(cgl_location_0, ${view ? 'float(gl_ViewID_OVR)' : '0.0'}, 1.0); }`;
+      void main() { color = vec4(${varying}, ${view ? 'float(gl_ViewID_OVR)' : '0.0'}, 1.0); }`;
   }
 
   function read(request, source, index) {
     const { name, vertex, inputs, roundTrip, texture } = request;
+    // ESSL 300 imports location zero by name for GLSL. HLSL, Slang and
+    // WGSL preserve the original fragment input name instead.
+    const location = request.fromGles || request.vulkanSource === 'glsl';
     const textures = [];
     if (!vertex && !renderable) return { unrun: 'no floating-point framebuffer' };
     const multiview = name === 'view-index' ? gl.getExtension('OVR_multiview2') : null;
@@ -467,7 +471,7 @@ function draw({ requests, positions }) {
     try {
       const fragment = '#version 300 es\nprecision highp float; out vec4 color; void main(){color=vec4(0.0);}';
       for (const [type, code] of [
-        [gl.VERTEX_SHADER, vertex ? source : companion(name, request.fromGles)],
+        [gl.VERTEX_SHADER, vertex ? source : companion(name, location)],
         [gl.FRAGMENT_SHADER, vertex ? fragment : source],
       ]) {
         const shader = gl.createShader(type);
@@ -492,7 +496,7 @@ function draw({ requests, positions }) {
       gl.linkProgram(program);
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
         const log = gl.getProgramInfoLog(program) || 'link failed';
-        if (request.fromGles) {
+        if (request.fromGles || request.vulkanSource) {
           // Confirm the same companion links with the expected interface.
           const stage = vertex ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER;
           const original = gl.getAttachedShaders(program).find(
@@ -501,7 +505,7 @@ function draw({ requests, positions }) {
           const control = gl.createShader(stage);
           gl.shaderSource(control, vertex ?
             '#version 300 es\nin vec4 position; void main(){ gl_Position=position; gl_PointSize=2.0; }' :
-            fragmentControl(name));
+            fragmentControl(name, location));
           gl.compileShader(control);
           gl.attachShader(program, control);
           gl.deleteShader(control);
@@ -523,6 +527,7 @@ function draw({ requests, positions }) {
       if (texture && !inactive && !bindTextures(program, texture, textures, request.fromGles)) {
         return { rebound: 'unexpected WebGL sampler type, length or unit' };
       }
+      if (request.vulkanSource) return { words: pixels(name, true) };
       if (invariant) return { values: feedback(false), module };
       if (multiview) return multiviewPixels(multiview, request.fromGles);
       if (name === 'centroid-interpolation') return centroidPixels(request.fromGles);
@@ -555,7 +560,7 @@ function draw({ requests, positions }) {
       const control = read(row, fragmentControl(row.name), i);
       return { ...measured, control: control.values };
     }
-    if (i || row.fromGles) return read(row, source, i);
+    if (i || row.fromGles || row.vulkanSource) return read(row, source, i);
     // JSON normally folds -0 to 0. Mark negative zeros in the numeric
     // payloads so the key preserves the sign of every uniform value.
     const key = JSON.stringify({ ...row, sources: [source], roundTrip: false },
