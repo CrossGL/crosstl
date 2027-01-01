@@ -989,10 +989,10 @@ class OpenGLFunctionSignatureMixin:
         )
         self.function_definitions[target_name] = function
         source_name = getattr(function, "name", None)
-        sampler_indices = self.collect_function_sampler_parameter_indices(
-            [function]
-        ).get(source_name)
-        if sampler_indices is not None:
+        sampler_indices = self.glsl_sampler_parameter_indices(
+            self.function_parameter_infos[target_name]
+        )
+        if sampler_indices:
             self.function_sampler_parameter_indices[target_name] = sampler_indices
         if source_name in self.function_fragment_only_requirements:
             self.function_fragment_only_requirements[target_name] = (

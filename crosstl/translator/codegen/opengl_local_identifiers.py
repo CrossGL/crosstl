@@ -784,13 +784,19 @@ class OpenGLLocalIdentifierMixin:
             )
             or []
         )
-        skipped = self.skipped_function_parameter_indices(target_name)
+        skipped = self.skipped_function_parameter_indices(
+            target_name, self.glsl_function_parameter_infos(target_function)
+        )
         parameters = [
             parameter
             for index, parameter in enumerate(parameters)
             if index not in skipped
         ]
-        call_arguments = self.filter_sampler_arguments(target_name, call_arguments)
+        call_arguments = [
+            argument
+            for index, argument in enumerate(call_arguments)
+            if index not in skipped
+        ]
         if len(parameters) != len(call_arguments):
             return None
 

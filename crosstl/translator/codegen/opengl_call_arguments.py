@@ -574,6 +574,7 @@ class OpenGLCallArgumentMixin:
 
     def function_call_argument_pairs(self, func_name, call_args, parameter_infos=None):
         if parameter_infos is None:
+            skipped_indices = self.skipped_function_parameter_indices(func_name)
             parameter_infos = list(self.function_parameter_infos.get(func_name, []))
             if not parameter_infos:
                 parameter_infos = [
@@ -582,7 +583,9 @@ class OpenGLCallArgumentMixin:
                 ]
         else:
             parameter_infos = list(parameter_infos)
-        skipped_indices = self.skipped_function_parameter_indices(func_name)
+            skipped_indices = self.skipped_function_parameter_indices(
+                func_name, parameter_infos
+            )
         filtered_parameter_infos = [
             param_info
             for index, param_info in enumerate(parameter_infos)
