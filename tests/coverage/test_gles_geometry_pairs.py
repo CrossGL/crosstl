@@ -33,6 +33,9 @@ _NAMES = (
 )
 
 
+_STRIPS = ("geometry-output-line-strip", "geometry-output-triangle-strip")
+
+
 def _pair(name, source, target):
     partner = construct_feature(target, name)
     return Result(
@@ -45,7 +48,7 @@ def _pair(name, source, target):
     )
 
 
-@pytest.mark.parametrize("name", (*_NAMES, "geometry-invocations"))
+@pytest.mark.parametrize("name", (*_NAMES, "geometry-invocations", *_STRIPS))
 def test_require_matching_primitives_and_profiles(name):
     for other in ("glsl", "spirv", "hlsl", "slang", "rust"):
         for source, target in (("gles", other), (other, "gles")):
@@ -372,3 +375,223 @@ def test_two_invocations_observe_order_each_scale_and_perspective():
                 reason = f"{count} output words differ. The first, word {first},"
                 cases.append((replace(row, sources=tuple(shaders)), side, reason))
     _check_geometry_cases(cases, 22)
+
+
+@pytest.mark.parametrize("name", _STRIPS)
+def test_strip_emits_a_fresh_position_per_endpoint(name):
+    from tools.coverage.templates import primitives
+
+    feature = construct_feature("gles", name)
+    triangle = name == _STRIPS[1]
+    topology, size = ("triangle_strip", "3") if triangle else ("line_strip", "2")
+    raw = probes.build(feature, "gles").source
+    visible = primitives.visible_source(feature)
+    assert raw != visible
+    for source in raw, visible:
+        assert gles_geometry_pairs.shape(source, name)
+        assert not gles_geometry_pairs.shape(source, _STRIPS[0 if triangle else 1])
+        for old, new in (
+            ("layout(points)", "layout(lines)"),
+            ("layout(points)", "layout(points, invocations = 2)"),
+            (topology, "points"),
+            (f"max_vertices = {size}", "max_vertices = 4"),
+            ("position[0]", "position[1]"),
+            ("position[0]", "gl_Position"),
+            ("gl_Position = position[0];", ""),
+            ("EmitVertex();", ""),
+            ("EmitVertex();", "EmitVertex(); EmitVertex();"),
+            ("EmitVertex();", "EmitVertex(); EndPrimitive();"),
+            ("EndPrimitive();", ""),
+        ):
+            assert old in source
+            assert not gles_geometry_pairs.shape(source.replace(old, new, 1), name)
+
+
+def _strip_records(triangle):
+    """A line crosses two samples. A triangle covers three, with a clear fourth."""
+
+    def record(device, values):
+        data = b"".join(struct.pack("<4f", *point) for point in values)
+        return dict(context=device, device=device, pixels=data.hex())
+
+    width = 3 if triangle else 2
+    xs, ys = ((-0.875, 0.125),) * 2 if triangle else ((-1, 0), (-0.75, 0.25))
+    raw, projected = [], []
+    for i in range(4):
+        x, y, z = xs[i % 2], ys[i // 2], (i + 1) / 8
+        for scale in range(1, width + 1):
+            raw.append((scale * x, scale * y, scale * z, scale))
+        projected.extend(((x, y, z, 1), (x + (0.875 if triangle else 1), y, z, 1)))
+        if triangle:
+            projected.append((x, y + 0.875, z, 1))
+    guard = [(-99,) * 4]
+    clear = [(-11, -12, -13, -14)] * 16
+    frame = clear.copy()
+    for quadrant, pixel in enumerate((0, 2, 8, 10), 1):
+        for offset in ((0, 1, 4) if triangle else (0, 1)):
+            col = pixel + offset
+            frame[col] = (col % 4 + 0.5, col // 4 + 0.5, quadrant / 8, 1)
+    return [
+        record(_ES, raw + guard) | {"visible": record(_ES, projected + guard)},
+        record(_VK, clear) | {
+            "visible": record(_VK, frame),
+            "feedback": record(_VK, raw + guard * (16 - len(raw))),
+        },
+    ]
+
+
+@pytest.mark.parametrize("name", _STRIPS)
+@pytest.mark.parametrize("source,target", (("gles", "glsl"), ("glsl", "gles")))
+def test_both_strip_programs_need_exact_words_on_the_same_devices(name, source, target):
+    row = replace(
+        _pair(name, source, target), companion_sources=("projected", "equivalent")
+    )
+    records = _strip_records(name == _STRIPS[1])
+    runtime = "-to-".join((_ES, _VK) if source == "gles" else (_VK, _ES))
+    assert gles_vulkan_pairs._compare(row, *records).runtime == runtime
+    for side, record in enumerate(records):
+        visible = record["visible"]
+
+        def submit(delta):
+            changed = records.copy()
+            changed[side] = record | delta
+            return gles_vulkan_pairs._compare(row, *changed)
+
+        for invalid in (
+            {},
+            dict(unrun="missing"),
+            visible | dict(context="unrelated"),
+            visible | dict(device="wrong"),
+            visible | dict(pixels=visible["pixels"][:-8]),
+        ):
+            assert not submit({"visible": invalid}).runtime
+        observations = [("", record), ("visible", visible)]
+        if side == 1:
+            capture = record["feedback"]
+            observations.append(("feedback", capture))
+            for invalid in (
+                {},
+                None,
+                dict(unrun="no transform feedback"),
+                capture | dict(context="unrelated"),
+                capture | dict(device="wrong"),
+                capture | dict(pixels=capture["pixels"][:-8]),
+            ):
+                assert not submit({"feedback": invalid}).runtime
+                # A broken target frame cannot stand in for a missing capture.
+                if target == "glsl":
+                    withheld = submit(
+                        {"pixels": visible["pixels"], "feedback": invalid}
+                    )
+                    assert not withheld.runtime and withheld.outcome == "supported"
+        for key, observation in observations:
+            for word in range(len(observation["pixels"]) // 8):
+                data = bytearray.fromhex(observation["pixels"])
+                data[4 * word] ^= 1
+                fault = observation | {"pixels": data.hex()}
+                outcome = submit({key: fault} if key else fault)
+                if side == int(source != "gles"):
+                    assert (
+                        not outcome.runtime and "native probe diverged" in outcome.unrun
+                    )
+                    message = outcome.unrun
+                else:
+                    assert outcome.outcome == "wrong" and outcome.runtime == runtime
+                    message = outcome.detail
+                assert f"word {word}," in message
+                assert ("visible strip" in message) == (key == "visible")
+                assert ("strip feedback" in message) == (key == "feedback")
+    # A faulty original companion must withhold even a broken target's raw result.
+    original = int(source != "gles")
+    records[original]["visible"]["pixels"] = records[original]["pixels"]
+    records[1 - original]["pixels"] = records[1 - original]["visible"]["pixels"]
+    bad = gles_vulkan_pairs._compare(row, *records)
+    assert not bad.runtime and "native probe diverged" in bad.unrun
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires ES and Vulkan"
+)
+def test_mixed_strips_detect_wrong_topology_coverage_and_winding():
+    from tests.coverage.test_linking import _context
+
+    device = runtimes.provision(runtimes.RUNTIMES[_VK])
+    if not device.available or not _context("opengles"):
+        pytest.skip("the two Mesa drivers are required")
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("the pinned GLSL and SPIR-V compilers are required")
+    jobs = [
+        (construct_feature(a, name), PAIR, b, construct_feature(b, name))
+        for name in _STRIPS
+        for a, b in (("gles", "glsl"), ("glsl", "gles"))
+    ]
+    cases = []
+    for row in runner.run(jobs, workers=1):
+        assert row.outcome == "supported" and execution.executable(row)
+        assert len(row.sources) == len(row.companion_sources) == 2
+        triangle = row.feature.name == _STRIPS[1]
+        cases.append((row, None, ""))
+        for side, source in enumerate(row.companion_sources):
+            es = (side == 0) == (row.feature.language == "gles")
+            if triangle:
+                # Reverse the winding while preserving the covered pixels.
+                first, second = "vec4(0.875, 0.0,", "vec4(0.0, 0.875,"
+                changed = (
+                    source.replace(first, "TEMP")
+                    .replace(second, first)
+                    .replace("TEMP", second)
+                )
+                words = 16 if es else 12
+            else:
+                # Shorten one endpoint. Four pixels return to the clear color.
+                changed = source.replace("vec4(1.0,", "vec4(0.375,")
+                words = 4 if es else 16
+            assert changed != source
+
+            def swap(field, replacement):
+                programs = list(getattr(row, field))
+                programs[side] = replacement
+                return replace(row, **{field: tuple(programs)})
+
+            cases.append(
+                (
+                    swap("companion_sources", changed),
+                    side,
+                    f"{words} output words differ",
+                )
+            )
+            cases.append((swap("sources", source), side, "output words differ"))
+            cases.append(
+                (swap("companion_sources", row.sources[side]), side, "visible strip")
+            )
+            # This changes no projected pixel or companion, only the
+            # pre-projection scale of the second original endpoint.
+            raw = row.sources[side]
+            assert raw.count(" * 2.0") == 1
+            scaled = swap("sources", raw.replace(" * 2.0", " * 4.0"))
+            assert scaled.companion_sources == row.companion_sources
+            cases.append(
+                (scaled, side, "output words differ" if es else "strip feedback")
+            )
+    _check_geometry_cases(cases, 36)
+
+
+@pytest.mark.parametrize("pair", [(), ("a",), ("", "b"), ("a", " "), ("a", "b", "c")])
+def test_missing_strip_control_cannot_reuse_a_previous_measurement(pair, monkeypatch):
+    row = replace(
+        _pair(_STRIPS[0], "gles", "glsl"),
+        companion_sources=pair,
+        runtime=f"{_ES}-to-{_VK}",
+    )
+    (held,), used = execution.run([row], f"{_ES},{_VK}", workers=1)
+    assert not held.runtime and not used
+    assert "Missing visible strip control" in held.unrun
+
+    # Without the Vulkan compiler the same unrun row is reported separately.
+    monkeypatch.setattr(lowering, "can_lower", lambda language: language == "glsl")
+    assert execution.unlowered([held]) == []
+    assert execution.idle([held]) == [execution._label(row)]
+
+    monkeypatch.setattr(lowering, "can_lower", lambda language: False)
+    assert execution.unlowered([held]) == [execution._label(row)]
+    assert execution.idle([held]) == []

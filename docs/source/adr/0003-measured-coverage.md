@@ -1049,6 +1049,17 @@ contributions of both overlapping points using a floating-point blend. The nativ
 program must match the expected values for its own API before a mismatch in the
 translation can be counted.
 
+The line and triangle strip probes initially emit scaled versions of one clip
+position. ES reads each endpoint and four guard words. Vulkan checks that all
+pixels remain clear and uses a separately validated transform feedback copy
+to read each clip position and all remaining buffer slots. An independently
+translated companion moves the endpoints
+apart. ES reads the resulting positions and Vulkan checks the line length or
+triangle winding, depth, reciprocal W and untouched pixels in four quadrants.
+Each original must agree with the expectations of its own API before a
+translation can earn a measurement. A missing companion or unsupported
+Vulkan transform feedback leaves the pair unmeasured.
+
 Tessellation evaluation uses a companion control stage with one writer per patch constant.
 An independent draw measures the tessellator's input coordinates and primitive order. The
 worker checks linked modes, the mesh, winding and guard words before using these coordinates.

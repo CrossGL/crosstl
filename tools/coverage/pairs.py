@@ -1012,7 +1012,7 @@ def run_pair(
             and stage == feature.stage
             and execution.gles_vulkan_pairs.accepts(checked, partner)
         ):
-            return replace(checked, sources=(probe.source, translated))
+            return runner._graphics_sources(checked, probe.source, translated)
         if (
             feature.language == source
             and partner.language == target

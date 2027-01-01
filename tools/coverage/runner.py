@@ -593,7 +593,9 @@ def _graphics_sources(result: Result, native: str, translated: str) -> Result:
     mesh = result.feature.name in vulkan_mesh.WITH_CONTROL
     strip = result.feature.name in vulkan_geometry.STRIPS
     companion = execution.vulkan_draws.FRAGMENT_CONTROLS.get(result.feature.name)
-    if (mesh or strip or companion) and execution.vulkan_draws.accepts(result):
+    if ((mesh or strip or companion) and execution.vulkan_draws.accepts(result)) or (
+        strip and execution.gles_vulkan_pairs.accepts(result)
+    ):
         from .templates import meshes, pipeline, primitives
 
         if mesh:
