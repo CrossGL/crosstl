@@ -1,4 +1,4 @@
-"""One type memo for the generation of an HLSL operator expression, so that typing it is linear in its size.
+"""One type memo for the generation of an HLSL operator or call expression, so that typing it is linear in its size.
 
 ``HLSLCodeGen`` asks for the type of an operator expression at every level of the tree it generates:
 ``generate_hlsl_binary_expression`` types the node it renders (``expression_result_type``,
@@ -8,7 +8,7 @@
 A Horner polynomial of depth 32 took 1.1 s of CPU, and a CUDA sum of 250 terms 13 s.
 
 :func:`expression_type_scope` decorates ``generate_expression``. Generating a binary, unary or ternary operator
-expression, when no scope is open, opens one, and every query that :func:`expression_scoped_type_query` decorates
+or a call opens a scope if needed, and every query that :func:`expression_scoped_type_query` decorates
 reuses, until that generation returns, the answer it gave for a node it has already typed. Nothing is kept after it.
 
 The answers are keyed by node and by the variable-type tables in effect, so a query made while a table is swapped (a
@@ -24,7 +24,13 @@ from __future__ import annotations
 
 import functools
 
-from ..ast import AssignmentNode, BinaryOpNode, TernaryOpNode, UnaryOpNode
+from ..ast import (
+    AssignmentNode,
+    BinaryOpNode,
+    FunctionCallNode,
+    TernaryOpNode,
+    UnaryOpNode,
+)
 
 __all__ = ("expression_scoped_type_query", "expression_type_scope")
 
@@ -34,14 +40,16 @@ _LEAVES = (str, int, float, bool)
 
 
 def expression_type_scope(generate):
-    """Decorate ``generate_expression`` so that an operator expression is typed once per node while it is generated."""
+    """Share type queries while generating one operator or call expression."""
 
     @functools.wraps(generate)
     def generate_expression(self, expr):
         state = self.__dict__
         scope = state.get(_SCOPE)
         if scope is None:
-            if not isinstance(expr, _OPERATOR_NODES):
+            if type(expr) is not FunctionCallNode and not isinstance(
+                expr, _OPERATOR_NODES
+            ):
                 return generate(self, expr)
             state[_SCOPE] = {}
             try:
@@ -74,6 +82,11 @@ def expression_scoped_type_query(query):
         # each query and node, and compare the tables themselves by identity.
         variables = self.__dict__.get("local_variable_types")
         sources = self.__dict__.get("local_variable_source_types")
+        # An ordered call may render the same node with temporary arguments
+        # before restoring the originals.
+        arguments = (
+            expression.arguments if type(expression) is FunctionCallNode else None
+        )
         slot = (name, id(expression))
         entry = scope.get(slot)
         if (
@@ -81,10 +94,11 @@ def expression_scoped_type_query(query):
             and entry[0] is expression
             and entry[1] is variables
             and entry[2] is sources
+            and entry[3] is arguments
         ):
-            return entry[3]
+            return entry[4]
         result = query(self, expression)
-        scope[slot] = (expression, variables, sources, result)
+        scope[slot] = (expression, variables, sources, arguments, result)
         return result
 
     return scoped
