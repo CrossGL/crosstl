@@ -1193,14 +1193,17 @@ def _draw_digest(fields, *buffers):
     return digest.hexdigest()
 
 
+def depth_profile(language, name):
+    profile = rustgpu.DRAW_PROFILES.get(name, "") if language == "rust" else ""
+    return name in DEPTH_DRAWS and _supported(language, profile, name, paired=True)
+
+
 def fragment_reference(source, target, category, name, detail):
     """Recognize the exact native depth diagnostic without loading a graphics driver."""
     if name not in DEPTH_DRAWS or category != PROBES[name] or source == target:
         return False
-    for language in (source, target):
-        profile = rustgpu.DRAW_PROFILES.get(name, "") if language == "rust" else ""
-        if not _supported(language, profile, name, paired=True):
-            return False
+    if not all(depth_profile(language, name) for language in (source, target)):
+        return False
     match = re.fullmatch(
         r"depth pixel \(([0-3]), [0-3]\): expected (0x[0-9a-f]{8}), observed (0x[0-9a-f]{8}) "
         rf"\(Vulkan fragment reference {source} {name} [0-9a-f]{{64}}\)",
@@ -1208,8 +1211,11 @@ def fragment_reference(source, target, category, name, detail):
     )
     if not match or match[2] == match[3]:
         return False
-    expected = struct.pack("<f", DEPTH_DRAWS[name][int(match[1])])
-    return int(match[2], 16) == int.from_bytes(expected, "little")
+    return int(match[2], 16) == depth_word(name, int(match[1]))
+
+
+def depth_word(name, column):
+    return int.from_bytes(struct.pack("<f", DEPTH_DRAWS[name][column]), "little")
 
 
 @dataclass(frozen=True)
@@ -1222,7 +1228,7 @@ class _FragmentReference:
     module: _Module
     vertex: Path
 
-    def receipt(self, name, record, expected, actual):
+    def _digest(self, name, record, *buffers):
         if (
             name not in DEPTH_DRAWS
             or not _supported(self.language, self.profile, name, paired=True)
@@ -1231,10 +1237,6 @@ class _FragmentReference:
             or record.get("runtime") != "vulkan-lavapipe"
             or not isinstance(record.get("device"), str)
             or not record["device"].strip()
-            or len(expected) != 320
-            or len(actual) != len(expected)
-            or actual[:256] != expected[:256]
-            or actual == expected
         ):
             return ""
         tools = tuple(
@@ -1278,7 +1280,52 @@ class _FragmentReference:
             record["runtime"],
             record["device"],
         )
-        return _draw_digest(fields, fragment, vertex, expected, actual)
+        return _draw_digest(fields, fragment, vertex, *buffers)
+
+    def receipt(self, name, record, expected, actual):
+        if not _depth_difference(expected, actual):
+            return ""
+        return self._digest(name, record, expected, actual)
+
+    def translated(self, row, index, records, outputs):
+        """Bind a failed translation to a successful original, keeping the two digests separate."""
+        before, after = f"{index:05d}-native", f"{index:05d}-translated"
+        native, target = records[before], records[after]
+        original = native.get("execution") or {}
+        translated = target.get("execution") or {}
+        if (
+            row.feature.language != self.language
+            or not row.sources
+            or row.sources[0] != self.source
+            or native["outcome"] != "preserved"
+            or target["outcome"] != "preserved"
+            or native.get("runtime") != "vulkan-lavapipe"
+            or target.get("runtime") != native["runtime"]
+            or original.get("status") != "executed"
+            or translated.get("status") != "executed"
+            or original.get("runtime") != translated.get("runtime")
+            or original.get("device") != translated.get("device")
+            or before not in outputs
+            or after not in outputs
+        ):
+            return
+        a, b = outputs[before].tobytes(), outputs[after].tobytes()
+        name = row.feature.name
+        if not _depth_difference(a, b) or a != expected(name).tobytes():
+            return
+        if identity := self._digest(name, original, a):
+            target["depth_receipt"] = (
+                f"Vulkan depth comparison {self.language} to {row.into or self.language} {name} "
+                f"(reference {identity}, result {hashlib.sha256(b).hexdigest()})."
+            )
+
+
+def _depth_difference(expected, actual):
+    return (
+        len(expected) == len(actual) == 320
+        and actual[:256] == expected[:256]
+        and actual != expected
+    )
 
 
 def _module(
@@ -2236,6 +2283,9 @@ def run(items, selection, root: Path):
                 )
             )
     for i, row in items:
+        reference = references.get(f"{i:05d}-native")
+        if isinstance(reference, _FragmentReference):
+            reference.translated(row, i, records, outputs)
         if row.feature.name == vulkan_tessellation.ISOLINES:
             _join_control(i, records, outputs, "single-line patch")
         elif row.feature.name == vulkan_control.EVEN:
