@@ -171,3 +171,48 @@ def test_scalar_alias_chain_is_converted_once():
     assert declaration.value.function.name == "i16"
     assert declaration.value.arguments == value.elements
     assert zero_empty_scalar_initializers(program, "wgsl") == 0
+
+
+@pytest.mark.parametrize("length", [0, 4])
+def test_flat_declarations_do_not_rescan_function_bodies(monkeypatch, length):
+    from crosstl.translator.semantics import scalar_brace_values as braces
+
+    i32 = A.PrimitiveType("int")
+    scalar = A.VariableNode("s", i32, A.ArrayLiteralNode([]))
+    array = A.ArrayLiteralNode([A.LiteralNode(n, i32) for n in range(length)])
+    data = A.VariableNode("data", A.ArrayType(i32, 4), array)
+    body = A.BlockNode([scalar, data, A.ReturnNode(A.IdentifierNode("s"))])
+    program = A.FunctionNode("read", i32, [], body)
+    visited = []
+    nodes = braces._nodes
+
+    def track(root):
+        visited.append(root)
+        return nodes(root)
+
+    monkeypatch.setattr(braces, "_nodes", track)
+    assert zero_empty_scalar_initializers(program, "wgsl") == 1
+    assert scalar.initial_value.value == 0
+    assert data.initial_value is array
+    assert visited == [program]
+
+
+@pytest.mark.parametrize("role", ["nested", "assignment", "return"])
+def test_each_kind_of_brace_slot_still_uses_its_destination_type(role):
+    i32 = A.PrimitiveType("int")
+    empty = A.ArrayLiteralNode([])
+    if role == "nested":
+        array = A.ArrayLiteralNode([empty])
+        statements = [A.VariableNode("data", A.ArrayType(i32, 1), array)]
+    elif role == "assignment":
+        assignment = A.AssignmentNode(A.IdentifierNode("s"), empty)
+        statements = [A.VariableNode("s", i32), assignment]
+    else:
+        statements = [A.ReturnNode(empty)]
+    program = A.FunctionNode("read", i32, [], A.BlockNode(statements))
+    assert zero_empty_scalar_initializers(program, "wgsl") == 1
+    value = array.elements[0] if role == "nested" else statements[-1].value
+    assert isinstance(value, A.LiteralNode) and value.value == 0
+    if role == "assignment":
+        assert assignment.right is value
+    assert zero_empty_scalar_initializers(program, "wgsl") == 0
