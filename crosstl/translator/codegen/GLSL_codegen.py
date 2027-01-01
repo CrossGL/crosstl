@@ -171,6 +171,7 @@ from .glsl_specialization_dependents import (
     constant_source_name,
     partition_constants_by_specialization_dependency,
 )
+from .glsl_specialized_structs import specialized_struct_copy
 from .glsl_stage_distances import distance_output_epilogue
 from .glsl_stage_entries import refuse_repeated_stage_entries
 from .glsl_stage_input_values import stage_input_struct_value_declarations
@@ -9231,6 +9232,13 @@ class GLSLCodeGen(
                     self.local_variable_qualifier(stmt).split()
                 ):
                     return f"{indent_str}{declaration};\n{dynamic_init}"
+                copied = specialized_struct_copy(self, stmt.name, initial_value)
+                if copied is not None:
+                    self.glsl_constant_locals -= {stmt.name}
+                    return (
+                        f"{indent_str}{declaration.removeprefix('const ')};\n"
+                        + self.generate_glsl_statement_code(copied, indent)
+                    )
                 local = self.glsl_initialized_local(stmt, var_type, declaration)
                 return f"{indent_str}{local}\n"
             else:

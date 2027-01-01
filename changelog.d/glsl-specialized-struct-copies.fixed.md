@@ -1,0 +1,1 @@
+- GLSL can copy a local structure or initialize it from matching variables when a specialization constant sets an array field’s length. The copy follows the length selected by the pipeline, including for vertex inputs imported from SPIR-V.
