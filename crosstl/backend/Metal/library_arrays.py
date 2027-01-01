@@ -46,7 +46,16 @@ def library_array_declarations(
     if "array" in aggregates:
         # The source declares its own.
         return
-    for match in _ARRAY.finditer(code):
+    # Matches end with array, optional whitespace and "<". The first "<"
+    # after the final spelling bounds all matches. If that spelling has
+    # no opening angle, only earlier angles can introduce a type.
+    last = code.rfind("array")
+    if last < 0:
+        return
+    angle = code.find("<", last)
+    if angle < 0:
+        angle = code.rfind("<", 0, last)
+    for match in _ARRAY.finditer(code, 0, angle + 1):
         found = _array_arguments(preprocessor, code, match.end() - 1)
         if found is None:
             continue
