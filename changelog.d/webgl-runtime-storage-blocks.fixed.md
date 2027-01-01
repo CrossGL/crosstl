@@ -1,0 +1,1 @@
+- For an unsized array of storage blocks, WebGL 2 and OpenGL ES now explain which resource to change. If the shader also traces rays, the diagnostic identifies both requirements and suggests Vulkan.
