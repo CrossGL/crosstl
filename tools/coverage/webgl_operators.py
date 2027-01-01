@@ -13,6 +13,9 @@ WITNESSES = {
     "vector-scalar-product": "w.x, w.y, 3.0",
     "matrix-product": "v.x, v.y, 3.0",
     "vector-matrix-product": "v.x, v.y, 3.0",
+    # The first entry ranges from -5.25 to 17.25. Return 32 if the
+    # fourth entry changed, leaving red for the original weighted sum.
+    "matrix-arithmetic": "r[1][1] == 18.0 ? r[0][0] : 32.0, r[0][1], r[1][0]",
     # Check each copy even if the compiler folds the stored flag to true.
     # Any failed check returns a value outside the nonnegative range.
     "chained-assignment": (
@@ -155,6 +158,8 @@ def values(k, f):
     v = k - 7.5
     # M * (N * (1, k)), where N * (1, k) is (1 + k/2, 3*k).
     x, y = 7 * k + 0.5 * k * k, 1 + 9.5 * k
+    # (M + N) * 2 - 0.5 * N, followed by adding M, in column order.
+    arithmetic = (3 * f + 6, 3 + 1.5 * k, 13.5, 18)
     return {
         **_vectors(k, f),
         **_updates(k, f),
@@ -184,7 +189,7 @@ def values(k, f):
             + 2 * f
             - 3
         ),
-        "matrix-arithmetic": _weighted(10, 3 * f + 6, 3 + 1.5 * k, 13.5, 18),
+        "matrix-arithmetic": (_weighted(10, *arithmetic), *arithmetic[:3]),
         "implicit-conversion": _weighted(16, k, k * 0.5 + 1, k * 0.25 + 3),
         "unsigned-float-conversion": scalar_operators.unsigned_float_values(k),
         "signed-division": _weighted(
