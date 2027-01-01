@@ -12,6 +12,7 @@ from ..ast import (
     ForInNode,
     ForNode,
     FunctionCallNode,
+    IdentifierNode,
     IfNode,
     LiteralNode,
     LoopNode,
@@ -302,6 +303,15 @@ class WGSLStatementMixin:
             refuse_int_builtin_member_write(self, expr.operand)
             operator = "+=" if expr.operator == "++" else "-="
             return f"{self.generate_expression(expr.operand)} {operator} 1"
+        if (
+            isinstance(expr, FunctionCallNode)
+            and isinstance(expr.function, IdentifierNode)
+            and expr.function.name in self.GEOMETRIC_CALLS
+            and not self.is_user_function_name(expr.function.name)
+        ):
+            # Scalar dot becomes a product, reflect and refract become
+            # swizzles. These are no longer calls in statement position.
+            return f"_ = {self.generate_expression(expr)}"
         return self.generate_expression(expr)
 
     def case_selector(self, value, selector_type):

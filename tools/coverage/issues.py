@@ -467,7 +467,7 @@ def bug_body(
             failure = f"it does not bind the buffers the {native} binds, so it cannot run in its place"
         elif ran == execution.LOST_BARRIER:
             failure = f"it {ran}. The {native} passed, and the translated shader was withheld to avoid a data race"
-        elif ran == execution.LOST_FENCE:
+        elif ran in (execution.LOST_FENCE, execution.LOST_SUBGROUP):
             failure = f"it {ran}. The {native} passed. The translated shader was withheld before dispatch"
         elif ran == execution.REJECTED:
             failure = f"the runtime that runs the {native} rejects it"

@@ -560,3 +560,85 @@ def test_early_fragment_tests_extension_and_identifiers():
         )
         == []
     )
+
+
+def test_scalar_lines_do_not_scan_for_nested_arrays_or_special_builtins(monkeypatch):
+    from crosstl.translator.codegen import glsl_interface_versions as interfaces
+    from crosstl.translator.codegen import glsl_version_requirements as versions
+
+    class Unused:
+        def finditer(self, line):
+            pytest.fail(f"unnecessary version search on {line!r}")
+
+    monkeypatch.setattr(versions, "_ARRAY_DECLARATOR", Unused())
+    monkeypatch.setattr(versions, "_ARRAY_TYPE", Unused())
+    monkeypatch.setattr(versions, "_BUILTIN_CALL", Unused())
+    monkeypatch.setattr(interfaces, "_VARIABLE_USE", Unused())
+    monkeypatch.setattr(interfaces, "_QUALIFIER_USE", Unused())
+
+    requirements = generated_program_requirements("double x = values[3];")
+    assert [item.feature for item in requirements] == ["type 'double'"]
+
+
+def test_required_versions_survive_whitespace_and_comments(tmp_path):
+    code = """#version 460 core
+struct Cell { float data[2] /* separate dimensions */ [3]; };
+layout(location = 1) noperspective out vec2 uv;
+layout(location = 2) sample out float weight;
+out gl_PerVertex {
+    vec4 gl_Position;
+};
+readonly buffer Values {
+    float coefficient;
+};
+void main() {
+    precise float result = fma /* keep this a call */ (coefficient, float(gl_DrawID), 1.0);
+    uv = vec2(result);
+    weight = result;
+    gl_Position = vec4(0., 0., 0., 1.);
+}
+"""
+    requirements = generated_program_requirements(code, ["vertex"])
+    assert resolve_version_line("#version 330 core", requirements, set()) == (
+        "#version 460 core",
+        [],
+    )
+    assert [item.feature for item in requirements] == [
+        "an array of arrays",
+        "layout(location) on a vertex output",
+        "an in/out stage interface declaration",
+        "the noperspective interpolation qualifier",
+        "the 'noperspective' qualifier",
+        "the sample interpolation qualifier",
+        "a gl_PerVertex block redeclaration",
+        "a shader storage block",
+        "built-in function 'fma'",
+        "built-in variable 'gl_DrawID'",
+        "the precise qualifier",
+    ]
+    compile_with_glslang(tmp_path, code, "vert")
+
+
+def test_dynamic_index_requirements_follow_the_first_dynamic_use(tmp_path):
+    code = """#version 400 core
+uniform sampler2D images[3];
+uniform Values { float value; } groups[3];
+uniform int index;
+in vec2 uv;
+out vec4 color;
+void main() {
+    vec4 base = texture(images[1], uv);
+    float c = groups[index].value;
+    color = base + texture(images[index], uv) * c;
+}
+"""
+    requirements = generated_program_requirements(code, ["fragment"])
+    assert [item.feature for item in requirements][-2:] == [
+        "a block array indexed by a non-constant expression",
+        "a sampler or image array indexed by a non-constant expression",
+    ]
+    assert resolve_version_line("#version 330 core", requirements, set()) == (
+        "#version 400 core",
+        [],
+    )
+    compile_with_glslang(tmp_path, code, "frag")

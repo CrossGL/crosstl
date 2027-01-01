@@ -27,7 +27,7 @@ from .lane_reads import (
     wave_operand_type,
     wave_operation_names,
 )
-from .rewrite import call, child_slot_list, get_child, set_child
+from .rewrite import call, get_child, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["WIDE_KINDS", "move_wide_lanes_as_words"]
@@ -93,19 +93,12 @@ class _WideLaneMoves(ScopedWalker):
         self.target = target
         self.kinds = WIDE_KINDS[target]
         self.functions = {}
-        self.taken = {
-            getattr(node, "name", None)
-            for node in program.walk()
-            if isinstance(node, (A.FunctionNode, A.VariableNode, A.IdentifierNode))
-        }
+        self.taken = None
 
-    def _walk(self, node):
-        super()._walk(node)
-        if isinstance(node, A.VariableNode):
-            self.visit(node)
-
-    def visit(self, node):
-        for field, key in child_slot_list(node):
+    def visit_slots(self, node, slots):
+        # Read the operands while an initializer still sees the outer
+        # declaration. The local being initialized can have another width.
+        for field, key in slots:
             child = get_child(node, field, key)
             if isinstance(child, A.WaveOpNode) and child.operation in _MOVES:
                 written = self._written(child)
@@ -141,6 +134,14 @@ class _WideLaneMoves(ScopedWalker):
 
     def _helper(self, operation, value, counts):
         key = (operation, value, counts)
+        if self.taken is None:
+            # Most shaders only move 32-bit values. Gather names immediately
+            # before the first replacement, while the tree is still intact.
+            self.taken = {
+                getattr(node, "name", None)
+                for node in self.program.walk()
+                if isinstance(node, (A.FunctionNode, A.VariableNode, A.IdentifierNode))
+            }
         if key not in self.functions:
             stem = name = f"crossgl_{operation}_{type_spelling(value)}"
             suffix = 1

@@ -55,7 +55,10 @@ from __future__ import annotations
 import copy
 
 from ..ast import (
+    ArrayAccessNode,
     ArrayType,
+    AssignmentNode,
+    BinaryOpNode,
     IdentifierNode,
     LiteralNode,
     PrimitiveType,
@@ -459,12 +462,52 @@ def _builtin_record(name, builtin, type_name, kind):
     return {"node": node, "type_name": type_name, "kind": kind, "attribute": builtin}
 
 
+def _pointwise_scale(stage, values, count):
+    """Mark the short input prefix read by every control invocation.
+
+    A dynamic read of an unsized input makes rust-gpu copy all 32 points.
+    Only the first unconditional statement is known to run on every lane.
+    When it scales its own point, the complete set of reads is 0..count-1.
+    Keep the declared array width and avoid unrolling large patches.
+    """
+    if count not in (2, 3, 4):
+        return
+    entry = getattr(stage, "entry_point", None)
+    body = getattr(getattr(entry, "body", None), "statements", ())
+    if not body:
+        return
+    store = getattr(body[0], "expression", body[0])
+    if not isinstance(store, AssignmentNode) or store.operator != "=":
+        return
+    value = store.value
+    if not isinstance(value, BinaryOpNode) or value.operator != "*":
+        return
+    for point in (store.target, value.left):
+        if not (
+            isinstance(point, ArrayAccessNode)
+            and isinstance(point.array_expr, IdentifierNode)
+            and isinstance(point.index_expr, IdentifierNode)
+            and point.index_expr.name == "gl_InvocationID"
+        ):
+            return
+    inputs = {
+        node.name
+        for node, direction, _, _ in values
+        if direction == "in" and node.var_type.size is None
+    }
+    outputs = {node.name for node, direction, _, _ in values if direction == "out"}
+    if value.left.array_expr.name in inputs and store.target.array_expr.name in outputs:
+        value.left.rust_control_prefix = count
+
+
 def _plan_stage(generator, ast, name, stage, other, stage_names, interface):
     """Add the records of one tessellation stage's interface to ``interface`` and return its execution modes."""
     modes, output_vertices = _stage_modes(
         generator, name, stage, other, len(_tessellation_stages(ast))
     )
     values = _declared_values(generator, ast, name, stage, output_vertices, stage_names)
+    if name == CONTROL:
+        _pointwise_scale(stage, values, output_vertices)
     for direction, kind in (("in", STAGE_INPUT_KIND), ("out", STAGE_OUTPUT_KIND)):
         group = [value for value in values if value[1] == direction]
         locations = allocate_locations(

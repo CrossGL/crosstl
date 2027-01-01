@@ -39,11 +39,13 @@ def _paired_delimiters(opener: str, closer: str):
 
 @lru_cache(maxsize=32)
 def _top_level_delimiters(target: str, stop_at: str, track_angles: bool):
+    # Start both alternatives with a character so re can skip ordinary
+    # text. The lookbehind checks the word boundary before the initial o.
     return re.compile(
         "["
         + re.escape("()[]\"'/" + target + stop_at + ("<>;" if track_angles else ""))
         + "]"
-        + (r"|\boperator" if track_angles else "")
+        + (r"|o(?<=\b.)perator" if track_angles else "")
     )
 
 

@@ -103,7 +103,14 @@ def for_checkout(scans: list[Scan], github: GitHub, revision: str) -> list[Scan]
                     continue
                 finding = finding.independent
             historical.append(replace(finding, body=note + finding.body))
-        current.append(replace(source, create_only=True, findings=historical))
+        current.append(
+            replace(
+                source,
+                create_only=True,
+                findings=historical,
+                historical_checkout=revision,
+            )
+        )
     return current
 
 
@@ -184,7 +191,10 @@ def verified_checks(data: dict, commit: str) -> dict[str, frozenset[str]]:
                 checked[scope].add(f"{prefix}/{item}")
                 checked[scope].update(
                     validator_items(
-                        language, f"{prefix}/{item}", feature, pair=route == "pair"
+                        language,
+                        f"{prefix}/{item}",
+                        feature,
+                        source=row["source"] if route == "pair" else "",
                     )
                 )
         # A merged HLSL probe can fail on one runtime and pass on another.

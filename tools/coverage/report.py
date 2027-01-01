@@ -146,6 +146,37 @@ def timed_out(entry: dict, feature: dict) -> str:
     return ""
 
 
+def _validation_target(result: Result) -> str:
+    """The compiler target of a direct probe, independent of its runtime."""
+    feature = result.feature
+    if result.into or result.direction not in DIRECTIONS:
+        return ""
+    if (
+        feature.language == "slang"
+        and result.validator == "slangc"
+        and result.outcome == "supported"
+        and feature.target in validators.SLANG_SOURCE_TARGETS
+    ):
+        return feature.target
+    # The preview is a different executable. Both DXC versions use the same
+    # family name in the row counts and compiler timeout field.
+    if (
+        feature.language == "hlsl"
+        and feature.target == validators.HLSL_PREVIEW
+        and feature.category in ("function", "method")
+        and (
+            (result.outcome == "supported" and result.validator == "dxc")
+            or (
+                result.outcome in ("untested", "wrong")
+                and result.validation_timeout == "dxc"
+                and result.validator in ("", "dxc")
+            )
+        )
+    ):
+        return feature.target
+    return ""
+
+
 def _verdict(result: Result) -> dict:
     """Evidence for this feature, kept separately from the row or cell totals."""
     language = result.into or result.feature.language
@@ -159,15 +190,9 @@ def _verdict(result: Result) -> dict:
             else {}
         ),
         **({"rust_profile": result.rust_profile} if result.rust_profile else {}),
-        # Slang's alternate source targets pass a second compiler. Keep the
-        # static profile distinct from any runtime attempted on the row.
         **(
-            {"validation_target": result.feature.target}
-            if not result.into
-            and language == "slang"
-            and result.validator == "slangc"
-            and result.outcome == "supported"
-            and result.feature.target in validators.SLANG_SOURCE_TARGETS
+            {"validation_target": target}
+            if (target := _validation_target(result))
             else {}
         ),
         **(

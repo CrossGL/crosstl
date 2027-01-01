@@ -13,6 +13,7 @@ import re
 import shlex
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 from .. import text
@@ -46,9 +47,19 @@ _ERROR_LIMIT = re.compile(
 # Seconds after which translating one program is a problem of its own.
 SLOW_SECONDS = 10
 _WEBGL = "essl"
+_DOUBLE_ATOMIC = re.compile(
+    r"metal output cannot write the atomic '(atomic[A-Z][A-Za-z]*)' on a double: "
+    r"Metal has no double type \(Metal Shading Language Specification, section 2\.1\) "
+    r"\(target metal\) \[project\.translate\.metal-double-unsupported\]"
+)
 _HLSL_OVERLAP = re.compile(
     r"Conflicting HLSL resource binding for '([^']+)': register ([btsu]) ([0-9]{1,10}) "
     r"overlaps '([^']+)' register \2 ([0-9]{1,10})-([0-9]{1,10})"
+)
+_DIRECTX_OVERLAP = re.compile(
+    r"Conflicting DirectX resource binding for '([A-Za-z_]\w*)': ([btsu])([0-9]{1,10}) "
+    r"overlaps '([A-Za-z_]\w*)' \2([0-9]{1,10})-\2([0-9]{1,10}) "
+    r"\(\1: @register\(\2\3\) on resource \1; \4: @register\(\2\5\) on resource \4\)"
 )
 _WRONG = {
     "degraded": "loses a construct",
@@ -93,6 +104,21 @@ def read(paths: Iterable[Path]) -> list[dict]:
     return list(cells.values())
 
 
+def _double_atomic(record: dict) -> str:
+    """The software double pass can reject an atomic before Metal checks the buffer."""
+    if (
+        record["language"] == "cuda"
+        and record["target"] == "metal"
+        and record["outcome"] == "refused"
+        and record.get("diagnosticCode") == "project.translate.metal-double-unsupported"
+        and record.get("exception") == "DoubleUnsupportedError"
+        and not record.get("errors")
+        and (match := _DOUBLE_ATOMIC.fullmatch(record.get("message") or ""))
+    ):
+        return match[1]
+    return ""
+
+
 def _said(record: dict) -> str:
     """The line of a cell's diagnostic that says what is wrong. A checker often names the file first."""
     lines = [
@@ -106,22 +132,28 @@ def _said(record: dict) -> str:
     return re.sub(rf"\S*{name}[\w.]*", "probe.out", (errors or lines)[0].strip())
 
 
+def _register_overlap(record: dict, message: str) -> re.Match | None:
+    if record["language"] != "hlsl" or record["outcome"] != "refused":
+        return None
+    code = record.get("diagnosticCode")
+    if record["target"] == "glsl" and code == "project.translate.hlsl-register-overlap":
+        return _HLSL_OVERLAP.fullmatch(message)
+    if record["target"] == "hlsl" and code == "project.translate.directx-refused":
+        # The generic DirectX code covers other failures too. Require both original
+        # resource names and their explicit, unqualified register declarations.
+        return _DIRECTX_OVERLAP.fullmatch(record.get("message") or "")
+    return None
+
+
 def _cause(record: dict) -> tuple[str, ...]:
     if record["target"] == _WEBGL:
         return (_WEBGL, record.get("diagnosticCode") or record["outcome"])
     message = _said(record)
-    if (
-        record["target"] == "glsl"
-        and record["language"] == "hlsl"
-        and record["outcome"] == "refused"
-        and record.get("diagnosticCode") == "project.translate.hlsl-register-overlap"
-        and (conflict := _HLSL_OVERLAP.fullmatch(message))
-    ):
+    if conflict := _register_overlap(record, message):
         from tests.conformance.corpus import checks
 
-        # On these Vulkan stages GLSL reports the array range, while SPIR-V
-        # reports the overlapping register. Preserve the SPIR-V issue key even
-        # if this run measured only GLSL. Unqualified HLSL registers use space 0.
+        # On these Vulkan stages GLSL and HLSL report the array range. Preserve the
+        # SPIR-V key even on a partial run. Unqualified HLSL registers use space 0.
         name, bank, slot, array, start, end = conflict.groups()
         stages = record.get("stages")
         if (
@@ -134,6 +166,10 @@ def _cause(record: dict) -> tuple[str, ...]:
             and int(start) <= int(slot) <= int(end)
         ):
             message = f"HLSL resources '{array}' and '{name}' both claim register {bank}{slot} in space0"
+    # Quoted program names are normally disposable. An atomic names the failed
+    # operation itself. Keep the existing typed key for the published atomicAdd.
+    if (operation := _double_atomic(record)) and operation != "atomicAdd":
+        message = message.replace(f"'{operation}'", operation)
     cause = (record["outcome"], text.pattern(text.message(message)))
     if cause[0] == "invalid" and _ERROR_LIMIT.fullmatch(cause[1]):
         # The first structured error may be absent on an older run. Keep the
@@ -316,11 +352,29 @@ def _members(
     return marker
 
 
-def _finding(records: list[dict], projects: dict[str, dict], repository: str):
+def _finding(
+    records: list[dict],
+    projects: dict[str, dict],
+    repository: str,
+    *,
+    prior_key: str = "",
+):
     records = sorted(records, key=lambda r: (r["slice"], r["unit"], r["target"]))
     first = records[0]
     cause = _cause(first)
-    key = make_key("corpus", text.digest(*cause))
+    key = prior_key or make_key("corpus", text.digest(*cause))
+    previous = defaultdict(list)
+    if not prior_key:
+        for row in records:
+            # Reconstruct the earlier DirectX-only issue only for these repeated
+            # collisions. The planner checks its original body and ownership.
+            if row["target"] == "hlsl" and _register_overlap(row, _said(row)):
+                legacy = make_key(
+                    "corpus",
+                    text.digest(row["outcome"], text.pattern(text.message(_said(row)))),
+                )
+                if legacy != key:
+                    previous[legacy].append(row)
     programs: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for record in records:
         programs[(record["slice"], record["unit"])].append(record)
@@ -421,6 +475,10 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
         parent=make_key("corpus", "webgl" if webgl else main),
         milestone=MILESTONE,
         weight=len(programs),
+        previous=tuple(
+            _finding(previous[old], projects, repository, prior_key=old)
+            for old in sorted(previous)
+        ),
         previous_cell_key=(
             make_key("corpus", text.digest(*cause[:2])) if len(cause) == 3 else ""
         ),
@@ -913,7 +971,25 @@ def scan(
         )
         if outcome not in (_GOOD, *_SLOW):
             causes[_cause(record)].append(record)
-    findings = [_finding(group, projects, repository) for group in causes.values()]
+    findings = []
+    for group in causes.values():
+        finding = _finding(group, projects, repository)
+        if (operation := _double_atomic(group[0])) and all(
+            _double_atomic(r) == operation for r in group
+        ):
+            # The old checker reported the scalar type of the buffer target.
+            # Match its *first* reason, even if other constructs were listed.
+            # The planner requires an identical set of unit and target markers.
+            previous = (
+                "refused",
+                f"buffer atomic: {operation} requires a supported scalar device/threadgroup target, got double",
+            )
+            if previous not in causes:
+                finding = replace(
+                    finding,
+                    previous_cell_key=make_key("corpus", text.digest(*previous)),
+                )
+        findings.append(finding)
     findings += [
         _tracking(source, group, repository)
         for source, group in sorted(sources.items())

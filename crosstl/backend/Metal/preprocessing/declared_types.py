@@ -19,7 +19,12 @@ from ..auto_placeholders import deduced_auto_type, record_deduced_pointer
 from ..declarator_lists import plain_declarators_after
 from ..integral_constant_tags import is_library_tag_type
 from ..library_arrays import library_array_declarations
-from ..text_scanners import declares_function, find_named_type_declarations
+from ..source_analysis_cache import memoized
+from ..text_scanners import (
+    declaration_matches,
+    declares_function,
+    find_named_type_declarations,
+)
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
@@ -815,7 +820,9 @@ class MetalDeclaredTypeMixin:
         declarations: Dict[str, List[Tuple[int, str]]] = {}
         # One position-ordered scan for every struct name keeps each per-name
         # list sorted by offset without depending on set iteration order.
-        for struct_name, match in find_named_type_declarations(code, struct_names):
+        for struct_name, match in find_named_type_declarations(
+            code, struct_names, struct_spans
+        ):
             if self._containing_span(match.start(), struct_spans) is not None:
                 continue
             # Skip a match that is itself a member access (`x.S var` cannot
@@ -842,7 +849,9 @@ class MetalDeclaredTypeMixin:
         struct_spans: List[Tuple[int, int]],
     ) -> Dict[str, List[Tuple[int, str]]]:
         declarations: Dict[str, List[Tuple[int, str]]] = {}
-        for alias, match in find_named_type_declarations(code, type_aliases):
+        for alias, match in find_named_type_declarations(
+            code, type_aliases, struct_spans
+        ):
             if self._containing_span(match.start(), struct_spans) is not None:
                 continue
             resolved = self._resolve_struct_type_alias_at(
@@ -925,7 +934,7 @@ class MetalDeclaredTypeMixin:
             r"[^;,()\[\]{}]*?)\*\s*"
             r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
         )
-        for match in pointer_pattern.finditer(code):
+        for match in declaration_matches(pointer_pattern, code, struct_spans):
             if self._containing_span(match.start(), struct_spans) is not None:
                 continue
             record(
@@ -949,16 +958,17 @@ class MetalDeclaredTypeMixin:
                 code, struct_spans
             )
         ]
+        # A negated lookbehind accepts the beginning of the source and any
+        # position following a newline or delimiter, without consuming it.
         array_pattern = re.compile(
-            r"(?:(?<=[;{}(,])|^)\s*"
+            r"(?<![^;{}(,\n])\s*"
             r"(?P<type>(?:const\s+|constexpr\s+|volatile\s+|thread\s+|"
             r"threadgroup\s+|device\s+|constant\s+)*"
             # A reference to an array, `thread T (&row)[N] = m[i];`, subscripts the same.
             r"[A-Za-z_][A-Za-z0-9_]*)(?:\s+|\s*(?P<reference>\(\s*&\s*))"
-            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?(reference)\)\s*)\[(?!\[)",
-            re.MULTILINE,
+            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?(reference)\)\s*)\[(?!\[)"
         )
-        for match in array_pattern.finditer(code):
+        for match in declaration_matches(array_pattern, code, struct_spans):
             if self._containing_span(match.start(), struct_spans) is not None:
                 continue
             normalized = self._normalize_inferred_type(match.group("type"))
@@ -1033,14 +1043,13 @@ class MetalDeclaredTypeMixin:
         # boundary) keeps consecutive declarations like `float acc=...; float
         # x=...;` from cannibalizing each other's anchor.
         pattern = re.compile(
-            r"(?:(?<=[;{}()])|^)\s*"
+            r"(?<![^;{}()\n])\s*"
             r"(?P<type>(?:const\s+|constexpr\s+|thread\s+|threadgroup\s+)*"
             r"(?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*"
             r"(?:\s*<[^;\n={}()]+>)?)\s+"
-            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?=[=;,{])",
-            re.MULTILINE,
+            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?=[=;,{])"
         )
-        for match in pattern.finditer(code):
+        for match in declaration_matches(pattern, code, struct_spans):
             if code.startswith(",", match.end()) and (
                 code[match.start() - 1 : match.start()] == "("
                 and not re.search(
@@ -1122,14 +1131,20 @@ class MetalDeclaredTypeMixin:
         # local of such a type is inferable, and (for structs) its members are
         # resolvable via `data_member_types`. Unions are included so reduce's
         # `bool4_or_uint update;` typed local is recognized.
-        names: Set[str] = set()
-        for match in re.finditer(
-            # `struct alignas(4) Name`, with one level of parentheses in the operand.
-            r"\b(?:struct|class|union)\s+(?:alignas\s*\((?:[^()]|\([^()]*\))*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)",
-            code,
-        ):
-            names.add(match.group(1))
-        return names
+        def collect():
+            # ``struct alignas(4) Name``, allowing one level of parentheses in the operand.
+            return frozenset(
+                re.findall(
+                    r"\b(?:struct|class|union)\s+(?:alignas\s*\((?:[^()]|\([^()]*\))*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)",
+                    code,
+                )
+            )
+
+        # This inventory includes all definitions. Only the subsequent
+        # declaration scans depend on which bodies are excluded.
+        return set(
+            memoized(self._source_analysis(code).values, "aggregate_names", collect)
+        )
 
     def _collect_function_parameter_types(
         self,
@@ -1212,12 +1227,11 @@ class MetalDeclaredTypeMixin:
         # ([dcl.type.auto.deduct]); `auto&` declarators are skipped.
         lexical_scopes = self._find_lexical_brace_scopes(code)
         pattern = re.compile(
-            r"(?:(?<=[;{}()])|^)\s*(?P<specifier>(?:(?:static|constexpr|const)\s+)*auto(?=\s)"
+            r"(?<![^;{}()\n])\s*(?P<specifier>(?:(?:static|constexpr|const)\s+)*auto(?=\s)"
             r"|(?:(?:const|constant|device|thread|threadgroup)\s+)*auto\s*\*)"
-            r"\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)",
-            re.MULTILINE,
+            r"\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)"
         )
-        for match in pattern.finditer(code):
+        for match in declaration_matches(pattern, code, struct_spans):
             if self._containing_span(match.start(), struct_spans) is not None:
                 continue
             initializer_start = match.end()

@@ -1,0 +1,1 @@
+Vulkan coverage checks Rust `Image::sample` and `SampledImage::sample` round trips and CrossGL exports against two mip levels. Each draw verifies the sampled texel, the storage guards and the full color attachment.

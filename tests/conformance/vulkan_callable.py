@@ -29,9 +29,17 @@ void main() {
 
 
 def stage(
-    directory, runtime, caller, entry, callee, seed, *, vulkan_memory_model=False
+    directory,
+    runtime,
+    caller,
+    entry,
+    callee,
+    seed,
+    *,
+    vulkan_memory_model=False,
+    callee_entry=False,
 ):
-    """Bind two validated modules to one fixed-size ray dispatch."""
+    """Bind two validated modules. The named entry defaults to the caller."""
     if runtime.adapter != "vulkan":
         raise ValueError("A callable dispatch requires a Vulkan runtime")
     directory.mkdir(parents=True)
@@ -49,6 +57,7 @@ def stage(
                 entry=entry,
                 seed=seed,
                 vulkan_memory_model=vulkan_memory_model,
+                callee_entry=callee_entry,
             )
         )
     )

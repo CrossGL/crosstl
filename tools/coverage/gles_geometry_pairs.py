@@ -1,4 +1,4 @@
-"""Capture ES points per primitive with the Vulkan geometry fixture's input data."""
+"""Capture ES vertex positions with the Vulkan geometry fixture's input data."""
 
 import re
 
@@ -7,6 +7,10 @@ from . import gles_feedback, gles_geometry, vulkan_geometry
 STAGE = "geometry"
 PROBES = gles_geometry.PROBES
 GROUPS = {
+    **{
+        name: f"ExecutionMode.{mode}"
+        for name, (mode, _) in vulkan_geometry.STRIPS.items()
+    },
     "geometry": "ExecutionModel.Geometry",
     vulkan_geometry.INSTANCED: "ExecutionMode.Invocations BuiltIn.InvocationId",
     "geometry-input-lines": "ExecutionMode.InputLines",
@@ -16,10 +20,39 @@ GROUPS = {
 }
 
 
-def expected(name):
+def _strip_positions(count):
+    """Corner supplied at location zero by vulkan_strips.vertex, in clip space."""
+    xs, ys = (
+        ((-1.0, 0.0), (-0.75, 0.25))
+        if count == 2
+        else ((-0.875, 0.125), (-0.875, 0.125))
+    )
+    return tuple((xs[i % 2], ys[i // 2], (i + 1) / 8, 1.0) for i in range(4))
+
+
+def _strip_words(count, visible):
+    # Feedback preserves the order of all endpoints, even when the
+    # homogeneous coordinates collapse to one pixel after division.
+    for i in range(4):
+        x = i % 2 - 1.0 + (0.125 if count == 3 else 0)
+        y = i // 2 - 1.0 + (0.125 if count == 3 else 0.25)
+        z = (i + 1) / 8
+        for j in range(count):
+            if not visible:
+                yield from (v * (j + 1) for v in (x, y, z, 1))
+                continue
+            delta = 1.0 if count == 2 else 0.875
+            yield from (x + delta * (j == 1), y + delta * (j == 2), z, 1.0)
+
+
+def expected(name, *, visible=False):
     """ES captures clip coordinates before the Vulkan point reader's perspective divide."""
     import numpy as np
 
+    if name in vulkan_geometry.STRIPS:
+        _, count = vulkan_geometry.STRIPS[name]
+        words = list(_strip_words(count, visible))
+        return np.asarray(words + [gles_feedback._GUARD] * 4, dtype="<f4").view("<u4")
     words = []
     for i, (x, y) in enumerate(((0, 2), (1, 0), (2, 3), (3, 1))):
         w = 2 << i
@@ -47,13 +80,15 @@ def shape(source, name):
     header, _, body = code.partition("void main() {")
     mode = vulkan_geometry.TOPOLOGIES[name].replace("-", "_")
     width = gles_geometry._LAYOUTS[name].width
+    vertices = gles_geometry._LAYOUTS[name].vertices
+    output = {1: "points", 2: "line_strip", 3: "triangle_strip"}[vertices]
     # Preserve the arity and topology, including the adjacency vertices.
     # The actual linked program's modes are also checked before drawing.
     for declaration in (
         "#version 320 es",
         "precision highp float;",
         "precision highp int;",
-        "layout(points, max_vertices = 1) out;",
+        f"layout({output}, max_vertices = {vertices}) out;",
     ):
         if header.count(declaration) != 1:
             return False
@@ -75,28 +110,33 @@ def shape(source, name):
         f"layout(location = 0) in vec4 {variable}[{width}];",
     ):
         return False
-    # Require a single, unconditional emission of a freshly defined position.
-    # Leave the choice of vertices and numeric values to the readback.
+    # Every emission requires a fresh position. Leave the values to the readback.
     statements = " ".join(body.split())
-    write = (
-        r"GeometryOut output_; output_\.position = ([^;]+); gl_Position = output_\.position;"
-        if wrapped
-        else r"gl_Position = ([^;]+);"
-    )
     local = instanced and statements.startswith("uint id = uint(gl_InvocationID); ")
     if local:
         statements = statements.removeprefix("uint id = uint(gl_InvocationID); ")
-    match = re.fullmatch(
-        write + r" EmitVertex\(\); EndPrimitive\(\); (?:return; )?}", statements
+    if wrapped:
+        if not statements.startswith("GeometryOut output_; "):
+            return False
+        statements = statements.removeprefix("GeometryOut output_; ")
+    write = (
+        r"output_\.position = ([^;]+); gl_Position = output_\.position;"
+        if wrapped
+        else r"gl_Position = ([^;]+);"
     )
-    if not match:
-        return False
-    expr = re.sub(rf"\b{variable}\[[0-{width-1}]\]|\bvec4\b", "", match[1])
-    if instanced:
-        if local:
-            expr = re.sub(r"\b(?:id|[0-9]+u)\b", "", expr)
-        expr = re.sub(r"\b(?:float|int|uint|gl_InvocationID)\b", "", expr)
-    return bool(re.fullmatch(r"[0-9 .(),*+\-]*", expr))
+    for _ in range(vertices):
+        match = re.match(write + r" EmitVertex\(\); ", statements)
+        if not match:
+            return False
+        expr = re.sub(rf"\b{variable}\[[0-{width-1}]\]|\bvec4\b", "", match[1])
+        if instanced:
+            if local:
+                expr = re.sub(r"\b(?:id|[0-9]+u)\b", "", expr)
+            expr = re.sub(r"\b(?:float|int|uint|gl_InvocationID)\b", "", expr)
+        if not re.fullmatch(r"[0-9 .(),*+\-]*", expr):
+            return False
+        statements = statements[match.end() :]
+    return statements in ("EndPrimitive(); }", "EndPrimitive(); return; }")
 
 
 def read(driver, source, name):
@@ -107,5 +147,9 @@ def read(driver, source, name):
         source,
         name,
         expected(name).size,
-        positions=tuple(scene.positions(vulkan_geometry.TOPOLOGIES[name])),
+        positions=(
+            _strip_positions(vulkan_geometry.STRIPS[name][1])
+            if name in vulkan_geometry.STRIPS
+            else tuple(scene.positions(vulkan_geometry.TOPOLOGIES[name]))
+        ),
     )

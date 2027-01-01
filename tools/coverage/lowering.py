@@ -126,6 +126,7 @@ def lower(
     debug: bool = True,
     dx_layout: bool = False,
     shift_samplers: bool = False,
+    shift_scene: bool = False,
     rust_profile: str = "",
 ) -> tuple[str, str]:
     """Compile a probe to SPIR-V and disassemble it: ``(assembly, "")`` on success, ``("", log)`` if not.
@@ -135,7 +136,8 @@ def lower(
     numbers the stage inputs and outputs that have no location (:data:`AUTO_LOCATIONS`), ``debug`` adds the
     compiler's debug information (:data:`DEBUG_INFO`), ``dx_layout`` lays HLSL's resources out as Direct3D does
     (:data:`DX_LAYOUT`), and ``shift_samplers`` keeps HLSL's samplers off its buffers' bindings
-    (:data:`SAMPLER_SHIFT`). ``rust_profile`` selects the same rust-gpu settings used in validation.
+    (:data:`SAMPLER_SHIFT`). ``shift_scene`` separates an explicit t0 scene and u0 result in a ray generator.
+    ``rust_profile`` selects the same rust-gpu settings used in validation.
     GLSL is lowered with the Vulkan names of its vertex and
     instance index (:func:`vulkan_glsl`), and WGSL as naga reads it (:func:`.validators.naga_source`). A translation
     whose host chooses its workgroup size gets a size of one in each dimension, as its validation does. Call only
@@ -189,6 +191,10 @@ def lower(
             filled += DEBUG_INFO.get(language, ())
         if shift_samplers:
             filled += SAMPLER_SHIFT.get(language, ())
+        if shift_scene:
+            if language not in ("hlsl", "slang") or stage != "ray-generation":
+                return "", "The scene binding shift is only for DirectX ray generators"
+            filled += ["-fvk-t-shift", "1", "0"]
         relaxed = dx_layout and language in DX_LAYOUT
         if relaxed:
             filled += DX_LAYOUT[language]

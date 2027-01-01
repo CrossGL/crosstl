@@ -115,6 +115,9 @@ CONTROL_PROFILES = dict.fromkeys(
         "tessellation-control",
         "tessellation-patch-vertices",
         "tessellation-control-winding-ccw",
+        "tessellation-control-point-mode",
+        "tessellation-control-spacing-fractional-odd",
+        "tessellation-control-spacing-fractional-even",
     ),
     CONTROL_CORE,
 )
@@ -161,8 +164,26 @@ TASK_PROFILES = dict.fromkeys(
     TASK_CORE,
 )
 CALLABLE_CORE = "vulkan1.2-ray-callable-data"
-DRAW_PROFILES = {
+PAYLOAD_CORE = "vulkan1.2-ray-payload"
+REPORT_CORE = "vulkan1.2-ray-reported-attributes"
+ATTRIBUTES_CORE = "vulkan1.2-ray-custom-attributes"
+MISS_CORE = "vulkan1.2-miss"
+RAY_STAGES = {
+    MISS_CORE: "miss",
+    CALLABLE_CORE: "ray-generation",
+    PAYLOAD_CORE: "ray-generation",
+    REPORT_CORE: "intersection",
+    ATTRIBUTES_CORE: "closest-hit",
+}
+RAY_PROFILES = {
+    "miss": MISS_CORE,
     "ray-callable-data": CALLABLE_CORE,
+    "ray-payload": PAYLOAD_CORE,
+    "ray-reported-attributes": REPORT_CORE,
+    "ray-custom-attributes": ATTRIBUTES_CORE,
+}
+DRAW_PROFILES = {
+    **RAY_PROFILES,
     **VERTEX_PROFILES,
     **FRAGMENT_PROFILES,
     **GEOMETRY_PROFILES,
@@ -172,7 +193,10 @@ DRAW_PROFILES = {
     **TASK_PROFILES,
 }
 DRAW_FLAGS = {
-    CALLABLE_CORE: ("-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing",),
+    **dict.fromkeys(
+        RAY_PROFILES.values(),
+        ("-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing",),
+    ),
     **VERTEX_FLAGS,
     **dict.fromkeys(
         (*MESH_PROFILES.values(), TASK_CORE),
@@ -334,9 +358,14 @@ def _library(build: Path, crate: str) -> Path | None:
     return found[0] if len(found) == 1 else None
 
 
+def ray_profile(stage: str, profile: str) -> bool:
+    """A ray stage can use only its own Vulkan 1.2 profile."""
+    return profile in RAY_STAGES and RAY_STAGES[profile] == stage
+
+
 def target(stage: str, profile: str = "") -> str:
     """The SPIR-V target a probe of ``stage`` compiles for."""
-    if stage == "ray-generation" and profile == CALLABLE_CORE:
+    if ray_profile(stage, profile):
         # Use the existing Vulkan 1.2 libraries. Other ray profiles keep
         # their current target and capability set.
         return MESH_TARGET

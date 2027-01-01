@@ -44,6 +44,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..codegen.enum_utils import collect_plain_enums
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .declared_types import _child_list
 
 __all__ = [
     "EnumInitializerError",
@@ -52,7 +53,6 @@ __all__ = [
     "zero_empty_scalars_of",
 ]
 
-_SKIPPED_FIELDS = frozenset({"parent", "annotations", "source_location"})
 # CrossGL output keeps the program as written.
 _CARRYING = frozenset({"cgl", "crossgl", ""})
 # Targets whose generators declare an enumeration-typed variable with the enumeration's own type.
@@ -172,6 +172,7 @@ def zero_empty_scalar_initializers(program, target) -> int:
         for name in enums:
             empty_aliases.setdefault(name, "int")
     count = 0
+    needs_slot_types = False
     for node in nodes:
         if isinstance(node, A.VariableNode) and not getattr(
             node, "is_type_alias", False
@@ -180,6 +181,10 @@ def zero_empty_scalar_initializers(program, target) -> int:
         elif isinstance(node, A.ConstantNode):
             type_field, value_field = "const_type", "value"
         else:
+            if isinstance(node, (A.ReturnNode, A.AssignmentNode)) and isinstance(
+                node.value, A.ArrayLiteralNode
+            ):
+                needs_slot_types = True
             continue
         value = getattr(node, value_field, None)
         if not isinstance(value, A.ArrayLiteralNode):
@@ -196,6 +201,10 @@ def zero_empty_scalar_initializers(program, target) -> int:
             declared, aliases if value.elements else empty_aliases
         )
         if scalar_type is None:
+            if any(
+                isinstance(item, A.ArrayLiteralNode) for item in value.elements or ()
+            ):
+                needs_slot_types = True
             continue
         scalar = _SCALAR_NAMES[scalar_type.name]
         while isinstance(value, A.ArrayLiteralNode):
@@ -214,6 +223,9 @@ def zero_empty_scalar_initializers(program, target) -> int:
             value = _converted(value, scalar_type)
         setattr(node, value_field, value)
         count += 1
+    # Only a nested, assigned or returned list needs destination types from a second body walk.
+    if not needs_slot_types:
+        return count
     return count + _zero_empty_scalar_slots(
         nodes, aliases, empty_aliases, (target, data_enums)
     )
@@ -538,16 +550,5 @@ def _nodes(program):
             continue
         seen.add(id(node))
         yield node
-        for field, value in vars(node).items():
-            if value is None or value.__class__ is str or field in _SKIPPED_FIELDS:
-                continue
-            if isinstance(value, A.StageMap):
-                stack.extend(value.values())
-            elif isinstance(value, A.ASTNode):
-                stack.append(value)
-            elif isinstance(value, (list, tuple)):
-                stack.extend(item for item in value if isinstance(item, A.ASTNode))
-            elif isinstance(value, dict):
-                stack.extend(
-                    item for item in value.values() if isinstance(item, A.ASTNode)
-                )
+        # Use the same fields as declared type checks, but preserve this walk's reverse order.
+        stack.extend(_child_list(node))

@@ -45,6 +45,7 @@ def _job(directory, **fields):
         {"seed": -1},
         {"seed": 1 << 32},
         {"vulkan_memory_model": 1},
+        {"callee_entry": 1},
     ],
 )
 def test_callable_requires_two_modules_and_one_seed_word(tmp_path, change):
@@ -52,17 +53,29 @@ def test_callable_requires_two_modules_and_one_seed_word(tmp_path, change):
         native.execute_vulkan_callable(_job(tmp_path, **change))
 
 
-def test_cannot_substitute_a_compute_dispatch(monkeypatch, tmp_path):
+@pytest.mark.parametrize("selected", [False, True])
+def test_cannot_substitute_a_compute_dispatch(monkeypatch, tmp_path, selected):
     def unavailable(command, **kwargs):
         assert command[1:5] == ["--callable", "ray.spv", "fixture.spv", "custom"]
-        assert command[7:] == ["c0a00000", "--vulkan-memory-model"]
+        flags = ["--callee"] if selected else []
+        assert command[7:] == ["c0a00000", "--vulkan-memory-model", *flags]
         return process.CommandResult(
             tuple(command), "rejected", 3, "unavailable no callable support"
         )
 
     monkeypatch.setattr(native, "run", unavailable)
     with pytest.raises(native.RuntimeUnavailable, match="no callable support"):
-        native.execute_vulkan_callable(_job(tmp_path, vulkan_memory_model=True))
+        native.execute_vulkan_callable(
+            _job(tmp_path, vulkan_memory_model=True, callee_entry=selected)
+        )
+
+
+def test_callee_selection_is_restricted_to_callable_jobs(tmp_path):
+    for selected in (False, True):
+        with pytest.raises(ValueError, match="callee_entry"):
+            native.execute_vulkan_miss(
+                _job(tmp_path, miss="miss.spv", callee_entry=selected)
+            )
 
 
 @pytest.mark.parametrize(
@@ -97,8 +110,14 @@ def _word(value):
     os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
     reason="set CROSSTL_CONFORMANCE_NATIVE=1 for a Vulkan callable dispatch",
 )
-@pytest.mark.parametrize("twice", [False, True])
-def test_callable_reads_each_input_and_supplies_the_first_reply(tmp_path, twice):
+@pytest.mark.parametrize(
+    "twice,selected",
+    [(False, False), (True, False), (False, True)],
+    ids=("False", "True", "named-callee"),
+)
+def test_callable_reads_each_input_and_supplies_the_first_reply(
+    tmp_path, twice, selected
+):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     device = runtimes.provision(runtime)
     if not device.available:
@@ -106,15 +125,29 @@ def test_callable_reads_each_input_and_supplies_the_first_reply(tmp_path, twice)
     call = "executeCallableEXT(0u, 0);"
     source = CALLER.replace(call, call + call) if twice else CALLER
     caller = _module(
-        tmp_path, "caller.rgen", source, environment="vulkan1.2", entry="custom"
+        tmp_path,
+        "caller.rgen",
+        source,
+        environment="vulkan1.2",
+        entry="main" if selected else "custom",
     )
     callee = _module(
-        tmp_path, "fixed.rcall", vulkan_callable.SHADER, environment="vulkan1.2"
+        tmp_path,
+        "fixed.rcall",
+        vulkan_callable.SHADER,
+        environment="vulkan1.2",
+        entry="custom" if selected else "main",
     )
     seeds = (_word(9.25), _word(-5.0))
     jobs = [
         vulkan_callable.stage(
-            tmp_path / str(seed), runtime, caller, "custom", callee, seed
+            tmp_path / str(seed),
+            runtime,
+            caller,
+            "custom",
+            callee,
+            seed,
+            callee_entry=selected,
         )
         for seed in seeds
     ]
@@ -136,3 +169,31 @@ def test_callable_reads_each_input_and_supplies_the_first_reply(tmp_path, twice)
             expected += [*launch, *reply, *reply]
         expected.extend(0x3C880000 + i for i in range(len(expected), 34))
         assert list(observed) == expected
+
+    if selected:
+        # A valid entry name in the wrong stage cannot select another role.
+        for binary, shader, symbol, index in (
+            (caller, callee, "main", 1),
+            (callee, caller, "custom", 0),
+        ):
+            request = vulkan_callable.stage(
+                tmp_path / f"mismatch-{index}",
+                runtime,
+                binary,
+                symbol,
+                shader,
+                seeds[0],
+                callee_entry=True,
+            )
+            # No stale values may survive an entry mismatch.
+            for name in ("caller.bin", "callable.bin"):
+                (request.parent / name).write_bytes(b"old result")
+            (failure,) = runtimes.execute(device, [request], tmp_path)
+            assert failure["status"] == "runtime-error", failure
+            assert (
+                f"mismatched callable pipeline entry at stage {index}" in failure[
+                    "message"
+                ]
+            )
+            for name in ("caller.bin", "callable.bin"):
+                assert not (request.parent / name).exists()

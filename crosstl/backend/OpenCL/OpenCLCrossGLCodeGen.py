@@ -1237,11 +1237,10 @@ class OpenCLToCrossGLConverter(
         return super().visit_FunctionCallNode(node)
 
     def format_opencl_four_component_cross(self, func_name, args):
-        """Write OpenCL's four-component ``cross`` with the three-component form CrossGL has.
+        """Express OpenCL's four-component ``cross`` through its portable three-component form.
 
         OpenCL defines ``cross`` for ``float4`` and ``double4`` as the cross product of the first three
-        components with a ``w`` of zero (OpenCL C 3.0, section 6.15.5). CrossGL's ``cross`` takes three
-        components only.
+        components with a ``w`` of zero (OpenCL C 3.0, section 6.15.5).
         """
         if (
             func_name != "cross"

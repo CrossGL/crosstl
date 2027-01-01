@@ -10,21 +10,35 @@ from .model import PAIR
 VERTICES = "tessellation-patch-vertices"
 EXTRA = "tessellation-patch-output"
 CCW = "tessellation-control-winding-ccw"
+POINTS = "tessellation-control-point-mode"
+ODD = "tessellation-control-spacing-fractional-odd"
+EVEN = "tessellation-control-spacing-fractional-even"
+# The first mode in each pair is the feature's SPIR-V grammar anchor.
+MODES = {
+    CCW: ("VertexOrderCcw", "SpacingEqual"),
+    POINTS: ("PointMode", "SpacingEqual"),
+    ODD: ("SpacingFractionalOdd", "VertexOrderCw"),
+    EVEN: ("SpacingFractionalEven", "VertexOrderCw"),
+}
 GLSL_PROBES = {"tessellation-control": "stage", VERTICES: "graphics", EXTRA: "graphics"}
-PROBES = {**GLSL_PROBES, CCW: "graphics"}
+PROBES = {**GLSL_PROBES, **dict.fromkeys(MODES, "graphics")}
 _LEVELS = {"TessLevelOuter": 3, "TessLevelInner": 1}
 
 
 def direct_hull(language, name):
     return (
-        language in ("hlsl", "slang") and name in ("tessellation-control", CCW)
+        language in ("hlsl", "slang")
+        and (name == "tessellation-control" or name in MODES)
     ) or (language == "hlsl" and name == EXTRA)
 
 
-def semantics(code, name, *, domain=False):
+def semantics(code, name, *, domain=False, indexed_export=False):
     """DXC can renumber a changed semantic to the same location."""
     code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", code, flags=re.S)
     user = re.findall(r"\bFLOAT4\s+\w+\s*:\s*(\w+)", code.upper())
+    if indexed_export:
+        # The imported Location 0 point arrays become separate control-point structures.
+        return name in MODES and user == ["TEXCOORD0", "TEXCOORD0"]
     expected = ["POSITION", "EXTRA"] if name == EXTRA else ["POSITION"]
     # Slang may emit the returned structure before the patch parameters.
     # The reflected module still has to expose a single Position.
@@ -39,7 +53,7 @@ def input_points(row):
     # Keep the existing three-point fixture on every other route.
     if (
         row.feature.name in rustgpu.CONTROL_PROFILES
-        and row.feature.name != CCW
+        and row.feature.name not in MODES
         and row.feature.language in ("glsl", "spirv")
         and row.into == "rust"
         and row.partner_target == rustgpu.CONTROL_CORE
@@ -70,7 +84,7 @@ def _interface(text, slots, name, language, supplied, *, origin=""):
     # DXC assigns the patch semantic EXTRA before POSITION.
     position, patch = ("1", "0") if name == EXTRA and language == "hlsl" else ("0", "1")
     inputs = ("vec4[32]",) if supplied == 32 else ("vec4[3]", "vec4[32]")
-    if name == CCW:
+    if name in MODES:
         # The SPIR-V hull helper declares gl_MaxPatchVertices. Its proof
         # rejects a whole-array load and requires every index in 0..2.
         unsized = language == "spirv" and origin in ("hlsl", "slang", "crossgl")
@@ -170,7 +184,17 @@ def _store(args, pointers, remaining, definitions):
         _require(kind == "OpConstant" and value[1] in ("1", "0.5"))
 
 
-def _check_lane(lane, ids, definitions, blocks, supplied, *, rust_hull, wrapped=False):
+def _check_lane(
+    lane,
+    ids,
+    definitions,
+    blocks,
+    supplied,
+    *,
+    rust_hull,
+    wrapped=False,
+    indexed_points=False,
+):
     # Only integer indices and control flow are evaluated here. All observed
     # floating-point results still come from the shader's original arithmetic.
     values = {
@@ -193,8 +217,12 @@ def _check_lane(lane, ids, definitions, blocks, supplied, *, rust_hull, wrapped=
     pointers = {}
     if "extra" in ids:
         pointers[ids["extra"]] = ("extra", None)
-    uninitialized = set()
+    uninitialized = {}
     arrays = set()
+    # rust-gpu can copy just the three addressed points to a local array.
+    # Its bound stays three even on a draw supplying 32 input vertices.
+    points = {}
+    initialized = 0
     # Only the inlined SPIR-V to Rust wrapper needs these SSA IDs.
     elements, records, copies = {}, {}, set()
     barrier = False
@@ -208,8 +236,19 @@ def _check_lane(lane, ids, definitions, blocks, supplied, *, rust_hull, wrapped=
         for key, op, args in blocks[label]:
             if op == "OpVariable":
                 _require(args[1:] == ["Function"])
-                uninitialized.add(key)
+                uninitialized[key] = args[0]
             elif op in ("OpAccessChain", "OpInBoundsAccessChain"):
+                if indexed_points and args[1] in uninitialized:
+                    op_type, pointer = definitions[uninitialized.pop(args[1])]
+                    _require(
+                        "local" not in limits
+                        and op_type == "OpTypePointer"
+                        and len(pointer) == 2
+                        and pointer[0] == "Function"
+                        and _shape(pointer[1], definitions) == "vec4[3]"
+                    )
+                    limits["local"] = 3
+                    roles[args[1]] = "local"
                 if wrapped and roles.get(args[1]) == "records":
                     # Access one component of points[i].position.
                     _require(len(args) == 5 and values.get(args[3]) == 0)
@@ -229,7 +268,13 @@ def _check_lane(lane, ids, definitions, blocks, supplied, *, rust_hull, wrapped=
                     _require(_shape(args[0], definitions) == f"vec4[{supplied}]")
                     arrays.add(key)
                 else:
-                    _require(pointers.get(args[1], (None,))[0] == "input")
+                    role, slot = pointers.get(args[1], (None, None))
+                    if role == "local":
+                        _require(initialized == 3 and slot == lane)
+                    else:
+                        _require(role == "input")
+                        if indexed_points and vertices._vec4(args[0], definitions):
+                            points[key] = slot
             elif wrapped and op == "OpCompositeExtract":
                 # rust-gpu inlines the wrapper that copies three vec4s
                 # into an array of three single-field control points.
@@ -263,7 +308,7 @@ def _check_lane(lane, ids, definitions, blocks, supplied, *, rust_hull, wrapped=
                 # Track only a single assignment of the input array or an
                 # integer built-in to each function-local temporary.
                 _require(len(args) == 2)
-                uninitialized.remove(args[0])
+                del uninitialized[args[0]]
                 if wrapped and args[1] in copies:
                     roles[args[0]] = "records"
                 elif args[1] in arrays:
@@ -271,6 +316,14 @@ def _check_lane(lane, ids, definitions, blocks, supplied, *, rust_hull, wrapped=
                 else:
                     _require(args[1] in values)
                     builtins[args[0]] = values[args[1]]
+            elif op == "OpStore" and pointers.get(args[0], (None,))[0] == "local":
+                # Require exactly one ordered copy of input[i] to local[i].
+                _require(
+                    len(args) == 2
+                    and pointers[args[0]][1] == initialized
+                    and points.get(args[1]) == initialized
+                )
+                initialized += 1
             elif op == "OpStore":
                 if rust_hull:
                     position = pointers.get(args[0]) == ("position", lane)
@@ -309,6 +362,7 @@ def _check_lane(lane, ids, definitions, blocks, supplied, *, rust_hull, wrapped=
             elif op == "OpBranch":
                 label = args[0]
             elif op == "OpReturn":
+                _require("local" not in limits or initialized == 3)
                 _require(not remaining and barrier == rust_hull)
                 return tuple(before_barrier)
             else:
@@ -338,19 +392,22 @@ def entry(text, name, language, *, supplied=3, hull=False, origin=""):
         _require(direct_hull(language, name))
         hull = True
     proof = language
-    wrapped = name == CCW and origin == "spirv-import"
-    if name == CCW:
+    wrapped = name in MODES and origin == "spirv-import"
+    indexed_export = (
+        name in MODES
+        and origin in ("rust", "spirv-import")
+        and language in ("hlsl", "slang")
+    )
+    if name in MODES:
         _require(supplied == 3 and language in ("hlsl", "slang", "rust", "spirv"))
         _require(origin in ("hlsl", "slang", "rust", "spirv", "crossgl") or wrapped)
-        if origin == "rust" or wrapped:
+        if (origin == "rust" or wrapped) and not indexed_export:
             _require(language in ("rust", "spirv"))
-        expected.extend(
-            entry_id + " " + mode for mode in ("SpacingEqual", "VertexOrderCcw")
-        )
-        # The original Rust entry and its translations rely on the
+        expected.extend(entry_id + " " + mode for mode in MODES[name])
+        # The original Rust entry and its SPIR-V translation rely on the
         # evaluation stage for Triangles. They write directly, with no
         # patch-constant helper or barrier.
-        hull = origin != "rust"
+        hull = origin != "rust" or indexed_export
         if hull:
             expected.append(entry_id + " Triangles")
         if origin == "spirv":
@@ -387,19 +444,36 @@ def entry(text, name, language, *, supplied=3, hull=False, origin=""):
     if hull and language != "rust":
         from .vulkan_control_helpers import check
 
-        check(text, entry_id, ids, definitions, language=proof, wrapped=wrapped)
+        check(
+            text,
+            entry_id,
+            ids,
+            definitions,
+            language=proof,
+            wrapped=wrapped,
+            indexed_inner=indexed_export,
+        )
         return symbol
     _require(text.count("= OpFunction ") == 1)
     if hull:
         _require(
-            name in ("tessellation-control", CCW)
+            (name == "tessellation-control" or name in MODES)
             and text.count("OpControlBarrier") == 1
         )
     blocks = _blocks(text)
     # Every bounds check before the barrier must take the same path.
     paths = {
         _check_lane(
-            lane, ids, definitions, blocks, supplied, rust_hull=hull, wrapped=wrapped
+            lane,
+            ids,
+            definitions,
+            blocks,
+            supplied,
+            rust_hull=hull,
+            wrapped=wrapped,
+            indexed_points=language == "rust"
+            and not hull
+            and name in ("tessellation-control", VERTICES),
         )
         for lane in range(3)
     }

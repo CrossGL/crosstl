@@ -1,0 +1,336 @@
+"""The program under test is the intersection or closest-hit shader, never its partner."""
+
+import os
+import struct
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from tests.conformance import runtimes
+from tests.conformance.interface import InterfaceChanged
+from tools.coverage import (
+    execution,
+    lowering,
+    runner,
+    validators,
+    vulkan_callables,
+    vulkan_draws,
+    vulkan_hits,
+)
+from tools.coverage.model import PAIR, Result
+
+from .construct_grammar import construct_feature
+
+LANGUAGES = ("glsl", "hlsl", "slang", "spirv")
+NAMES = (vulkan_hits.REPORT, vulkan_hits.ATTRIBUTES)
+RUNTIME = SimpleNamespace(id="vulkan-lavapipe", expect="llvmpipe")
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+@pytest.mark.parametrize("name", NAMES)
+def test_hit_checks_require_the_matching_stage_and_group(name, language):
+    feature = construct_feature(language, name)
+    row = Result(feature, "input", "supported", sources=("native", "translated"))
+    assert execution.executable(row) and vulkan_draws.accepts(row)
+    assert vulkan_draws.accepts(replace(row, direction="output"))
+    for change in (
+        dict(stage="miss"),
+        dict(group=""),
+        dict(language="rust"),
+        dict(category="stage"),
+        dict(extension="other"),
+        dict(target="other"),
+        dict(name=NAMES[1 - NAMES.index(name)]),
+    ):
+        assert not vulkan_draws.accepts(
+            replace(row, feature=replace(feature, **change))
+        )
+    for into in (*LANGUAGES, "rust", "wgsl"):
+        pair = replace(row, direction=PAIR, into=into)
+        assert vulkan_draws.accepts(pair) == (into != language and into in LANGUAGES)
+        assert not vulkan_draws.accepts(replace(pair, partner_target="other"))
+        assert not vulkan_draws.accepts(replace(pair, reference="glsl"))
+
+
+# SPIR-V 1.5 from the two GLSL probes with debug names and source records
+# removed. These controls also run on hosts without compiler installations.
+_REPORT = """\
+OpCapability RayTracingKHR
+OpExtension "SPV_KHR_ray_tracing"
+OpMemoryModel Logical GLSL450
+OpEntryPoint IntersectionKHR %main "main" %attributes
+%void = OpTypeVoid
+%3 = OpTypeFunction %void
+%float = OpTypeFloat 32
+%v3float = OpTypeVector %float 3
+%Attributes = OpTypeStruct %v3float
+%_ptr_HitAttributeKHR_Attributes = OpTypePointer HitAttributeKHR %Attributes
+%attributes = OpVariable %_ptr_HitAttributeKHR_Attributes HitAttributeKHR
+%int = OpTypeInt 32 1
+%int_0 = OpConstant %int 0
+%float_0 = OpConstant %float 0
+%float_1 = OpConstant %float 1
+%15 = OpConstantComposite %v3float %float_0 %float_0 %float_1
+%_ptr_HitAttributeKHR_v3float = OpTypePointer HitAttributeKHR %v3float
+%uint = OpTypeInt 32 0
+%uint_0 = OpConstant %uint 0
+%bool = OpTypeBool
+%main = OpFunction %void None %3
+%5 = OpLabel
+%17 = OpAccessChain %_ptr_HitAttributeKHR_v3float %attributes %int_0
+OpStore %17 %15
+%21 = OpReportIntersectionKHR %bool %float_1 %uint_0
+OpReturn
+OpFunctionEnd
+"""
+
+_ATTRIBUTES = """\
+OpCapability RayTracingKHR
+OpExtension "SPV_KHR_ray_tracing"
+OpMemoryModel Logical GLSL450
+OpEntryPoint ClosestHitKHR %main "main" %payload %attributes
+%void = OpTypeVoid
+%3 = OpTypeFunction %void
+%float = OpTypeFloat 32
+%v4float = OpTypeVector %float 4
+%Payload = OpTypeStruct %v4float
+%_ptr_IncomingRayPayloadKHR_Payload = OpTypePointer IncomingRayPayloadKHR %Payload
+%payload = OpVariable %_ptr_IncomingRayPayloadKHR_Payload IncomingRayPayloadKHR
+%int = OpTypeInt 32 1
+%int_0 = OpConstant %int 0
+%v3float = OpTypeVector %float 3
+%Attributes = OpTypeStruct %v3float
+%_ptr_HitAttributeKHR_Attributes = OpTypePointer HitAttributeKHR %Attributes
+%attributes = OpVariable %_ptr_HitAttributeKHR_Attributes HitAttributeKHR
+%_ptr_HitAttributeKHR_v3float = OpTypePointer HitAttributeKHR %v3float
+%float_1 = OpConstant %float 1
+%_ptr_IncomingRayPayloadKHR_v4float = OpTypePointer IncomingRayPayloadKHR %v4float
+%main = OpFunction %void None %3
+%5 = OpLabel
+%18 = OpAccessChain %_ptr_HitAttributeKHR_v3float %attributes %int_0
+%19 = OpLoad %v3float %18
+%21 = OpCompositeExtract %float %19 0
+%22 = OpCompositeExtract %float %19 1
+%23 = OpCompositeExtract %float %19 2
+%24 = OpCompositeConstruct %v4float %21 %22 %23 %float_1
+%26 = OpAccessChain %_ptr_IncomingRayPayloadKHR_v4float %payload %int_0
+OpStore %26 %24
+OpReturn
+OpFunctionEnd
+"""
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("IntersectionKHR %main", "ClosestHitKHR %main"),
+        ("OpTypeVector %float 3", "OpTypeVector %float 2"),
+        ("OpTypeFloat 32", "OpTypeFloat 64"),
+        ("GLSL450", "Vulkan"),
+        ("OpMemoryModel", "OpCapability Float16\nOpMemoryModel"),
+        ("OpMemoryModel", "OpDecorate %attributes Location 2\nOpMemoryModel"),
+        ("HitAttributeKHR", "StorageBuffer"),
+        ('"main" %attributes', '"main"'),
+        ("OpStore %17 %15", ""),
+        ("%attributes %int_0", "%attributes %float_1"),
+        ("OpConstant %int 0", "OpConstant %int 1"),
+        ("OpConstant %uint 0", "OpConstant %uint 128"),
+        ("OpConstant %float 1", "OpConstant %float 4"),
+        (
+            "OpReturn",
+            "%extra = OpReportIntersectionKHR %bool %float_1 %uint_0\nOpReturn",
+        ),
+        ("OpReturn", "OpStore %17 %15\nOpReturn"),
+        ("OpReturn", "OpTraceRayKHR\nOpReturn"),
+    ],
+)
+def test_report_requires_an_initialized_normal_and_one_bounded_hit(old, new):
+    text = _REPORT
+    assert old in text
+    assert vulkan_hits.entry(text, "report") == "main"
+    with pytest.raises(InterfaceChanged):
+        vulkan_hits.entry(text.replace(old, new), "report")
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("IncomingRayPayloadKHR", "OutgoingRayPayloadKHR"),
+        ("OpTypeVector %float 4", "OpTypeVector %float 3"),
+        ("OpLoad %v3float %18", "OpUndef %v3float"),
+        ("OpReturn", "OpStore %18 %19\nOpReturn"),
+        ("OpReturn", "OpLoopMerge\nOpReturn"),
+    ],
+)
+def test_closest_hit_requires_read_only_attributes_and_a_payload(old, new):
+    text = _ATTRIBUTES
+    assert old in text
+    assert vulkan_hits.entry(text, "attributes") == "main"
+    with pytest.raises(InterfaceChanged):
+        vulkan_hits.entry(text.replace(old, new), "attributes")
+
+
+@pytest.mark.parametrize("stage", ("report", "attributes"))
+def test_fixed_modules_are_distinct_and_one_failure_withholds_the_group(
+    tmp_path, stage
+):
+    paths = []
+
+    def compile_fixture(source, shader, environment):
+        assert environment == "vulkan1.2"
+        output = source.with_suffix(".spv")
+        assert output not in paths
+        paths.append(output)
+        if len(paths) == 3:
+            return None, "failed partner"
+        return output, ""
+
+    fixed, reason = vulkan_callables._fixtures(tmp_path, stage, compile_fixture)
+    assert len(paths) == 3 and fixed is None and reason == "failed partner"
+
+
+@pytest.mark.parametrize("stage", ("report", "attributes"))
+def test_every_hit_and_miss_word_matters_on_both_launches(tmp_path, stage):
+    launches, records = [], {}
+    for seed in (0x41140000, 0xC0A00000):
+        directory = tmp_path / str(seed)
+        directory.mkdir()
+        job = directory / "execute.json"
+        launches.append((seed, job))
+        records[job] = dict(
+            status="executed", runtime=RUNTIME.id, device="llvmpipe", api="vulkan"
+        )
+        words = vulkan_hits.expected(stage, seed)
+        (directory / "caller.bin").write_bytes(struct.pack("<12I", *words[:12]))
+        (directory / f"{stage}.bin").write_bytes(struct.pack("<34I", *words[12:]))
+
+    def read():
+        return vulkan_callables._readback(RUNTIME, launches, records, stage=stage)
+
+    assert read()[1]["outcome"] == "preserved"
+    for _, job in launches:
+        for filename in ("caller.bin", f"{stage}.bin"):
+            path = job.parent / filename
+            good = path.read_bytes()
+            for byte in range(3, len(good), 4):
+                changed = bytearray(good)
+                changed[byte] ^= 0x80
+                path.write_bytes(changed)
+                data, verdict = read()
+                assert data is None and verdict["outcome"] == "diverged"
+            path.write_bytes(good[:-4])
+            assert read()[1]["outcome"] == "unavailable"
+            path.write_bytes(good)
+    records[job]["device"] = "other llvmpipe"
+    assert read()[1]["outcome"] == "unavailable"
+    records[job] = dict(status="unavailable", reason="no procedural support")
+    assert read()[1]["outcome"] == "unavailable"
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="set CROSSTL_CONFORMANCE_NATIVE=1 for Vulkan hit groups",
+)
+@pytest.mark.parametrize("name", NAMES)
+def test_original_and_translated_hit_stages_are_checked_independently(name):
+    runtime = runtimes.RUNTIMES[RUNTIME.id]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("requires the GLSL compiler and SPIR-V tools")
+    row = runner.run_output(construct_feature("glsl", name), "glsl")
+    assert row.outcome == "supported" and row.sources
+    native, translated = row.sources
+    if name == vulkan_hits.REPORT:
+        # Both changes leave every caller word intact.
+        old = "reportIntersectionEXT(1.0, 0u)"
+        first = "reportIntersectionEXT(1.25, 0u)"
+        second = "reportIntersectionEXT(1.0, 71u)"
+        reasons = ("report trace word 14", "report trace word 15")
+    else:
+        old = "vec4(attributes.normal, 1.0)"
+        first = "vec4(attributes.normal.zyx, 1.0)"
+        second = "vec4(9.25, -12.5, 6.75, 1.0)"
+        reasons = ("Reply 9.25, caller word 0", "Reply -5.0, caller word 0")
+    assert all(old in s for s in row.sources)
+    damage = translated.replace(old, first)
+    jobs = [
+        row,
+        replace(row, sources=(native, damage)),
+        replace(row, sources=(native, translated.replace(old, second))),
+        replace(row, sources=(native.replace(old, first), damage)),
+    ]
+    (good, bad, other, reference), used = execution.run(jobs, runtime.id, workers=1)
+    assert used == [runtime.id]
+    assert good.runtime == runtime.id and good.outcome == "supported"
+    for result, reason in zip((bad, other), reasons):
+        assert result.runtime == runtime.id and result.outcome == "wrong"
+        assert execution.failure(result.detail) == execution.DIVERGED
+        assert reason in result.detail
+    assert not reference.runtime and "native probe diverged" in reference.unrun
+
+
+@pytest.mark.parametrize(
+    "stage,fixture", [("report", _REPORT), ("attributes", _ATTRIBUTES)]
+)
+def test_rust_hit_interfaces_require_both_memory_model_declarations(stage, fixture):
+    text = fixture.replace(
+        "OpCapability RayTracingKHR",
+        "OpCapability RayTracingKHR\nOpCapability VulkanMemoryModel",
+    )
+    both = text.replace("Logical GLSL450", "Logical Vulkan")
+    assert vulkan_hits.entry(both, stage, rust=True) == "main"
+    for incomplete in (
+        text,
+        fixture,
+        fixture.replace("Logical GLSL450", "Logical Vulkan"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_hits.entry(incomplete, stage, rust=True)
+    with pytest.raises(InterfaceChanged):
+        vulkan_hits.entry(both, stage)
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="set CROSSTL_CONFORMANCE_NATIVE=1 for Rust hit groups",
+)
+@pytest.mark.parametrize("name", NAMES)
+def test_checked_rust_hit_binaries_observe_the_selected_stage(name):
+    runtime = runtimes.RUNTIMES[RUNTIME.id]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not (
+        lowering.can_lower("rust")
+        and lowering.can_lower("glsl")
+        and validators.available("spirv")
+    ):
+        pytest.skip("requires rust-gpu, glslang and SPIR-V tools")
+    row = runner.run_output(construct_feature("rust", name), "rust")
+    assert row.outcome == "supported" and row.sources
+    native, translated = row.sources
+    if name == vulkan_hits.REPORT:
+        # The normal stays correct. Only the independent observer sees the kind.
+        old, new = "report_intersection(1.0, 0)", "report_intersection(1.0, 71)"
+        reason = "report trace word 15"
+    else:
+        # Native writes normal.extend(1.0), translated writes four components.
+        old, new = "1.0);", "0.0);"
+        reason = "caller word 3"
+    assert all(source.count(old) == 1 for source in row.sources)
+    damaged = translated.replace(old, new)
+    jobs = [
+        row,
+        replace(row, sources=(native, damaged)),
+        replace(row, sources=(native.replace(old, new), damaged)),
+    ]
+    (good, wrong, reference), used = execution.run(jobs, runtime.id, workers=1)
+    assert used == [runtime.id]
+    assert good.runtime == runtime.id and good.outcome == "supported"
+    assert wrong.runtime == runtime.id and wrong.outcome == "wrong"
+    assert execution.failure(wrong.detail) == execution.DIVERGED
+    assert reason in wrong.detail
+    assert not reference.runtime and "native probe diverged" in reference.unrun

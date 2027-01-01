@@ -104,6 +104,12 @@ class Scan:
     observed: frozenset[str] | None = None
     # Historical failures may identify new work, but never decide the state of an existing report.
     create_only: bool = False
+    # A verified descendant of the historical measurement, when checked against a checkout.
+    historical_checkout: str = field(default="", kw_only=True)
+
+    def findings_for(self, managed: dict[str, Issue]) -> list[Finding]:
+        """Choose reports after the planner has resolved existing issue keys."""
+        return self.findings
 
     def owns(self, key: str) -> bool:
         return not self.create_only and any(

@@ -13,7 +13,7 @@ these scans treat strings exactly as the scans they replaced did.
 import re
 from bisect import bisect_left
 from functools import lru_cache
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Sequence, Tuple
 
 ReadString = Callable[[str, int], Tuple[str, int]]
 
@@ -383,6 +383,29 @@ def brace_block_spans(source: str, read_string: ReadString) -> List[Tuple[int, i
     return spans
 
 
+def declaration_matches(
+    pattern: "re.Pattern[str]", code: str, excluded_spans: Sequence[Tuple[int, int]]
+) -> Iterator["re.Match[str]"]:
+    """Skip the interiors of excluded braced bodies when scanning declarations.
+
+    The patterns used here cannot consume a brace. Keep the opening brace
+    visible to a lookahead, as in ``float x{0}``, and scan in the original
+    string so offsets and lookbehinds after the closing brace stay intact.
+    Other exclusions still need the caller's check on each match position.
+    """
+    start = 0
+    for left, right in sorted(excluded_spans):
+        if (
+            0 < left < right < len(code)
+            and code[left - 1] == "{"
+            and code[right] == "}"
+        ):
+            if start < left:
+                yield from pattern.finditer(code, start, left)
+            start = max(start, right)
+    yield from pattern.finditer(code, start)
+
+
 # ``<type> [const|volatile]... [*&] <name>`` before a declarator delimiter. ``type`` is a whole identifier, so a
 # declaration of one type name can never start inside a declaration of another (the name that ends a match is
 # followed by a delimiter, not by the identifier a declaration needs): one scan finds what a scan per type name
@@ -408,12 +431,13 @@ def _named_type_declaration_pattern(type_name: str) -> "re.Pattern[str]":
 
 
 def find_named_type_declarations(
-    code: str, type_names
+    code: str, type_names, excluded_spans=()
 ) -> List[Tuple[str, "re.Match[str]"]]:
     """Return ``(type name, match)`` for each declaration of a variable of one of ``type_names``, by position.
 
     A match has the groups ``indirection`` (``*``/``&`` characters, or ``None``) and ``name``. Each type name
-    is matched as a whole word; the result is what a separate scan per type name, merged by position, gives.
+    is matched as a whole word. The caller may supply spans it will discard, so whole bodies can be
+    skipped here. It still checks every match against all exclusions, including partial declarations.
     """
     names = set(type_names)
     if not names:
@@ -421,7 +445,9 @@ def find_named_type_declarations(
     if all(_PLAIN_IDENTIFIER.fullmatch(name) for name in names):
         return [
             (match.group("type"), match)
-            for match in _NAMED_TYPE_DECLARATION.finditer(code)
+            for match in declaration_matches(
+                _NAMED_TYPE_DECLARATION, code, excluded_spans
+            )
             if match.group("type") in names
         ]
     found = [

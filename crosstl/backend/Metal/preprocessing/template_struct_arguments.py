@@ -242,6 +242,8 @@ class MetalTemplateStructArgumentMixin:
     def _substitute_template_argument_static_constants(
         self, argument: str, constants: Dict[str, str]
     ) -> str:
+        if type(constants) is dict and not constants and type(argument) is str:
+            return argument.strip()
         result: List[str] = []
         i = 0
         while i < len(argument):

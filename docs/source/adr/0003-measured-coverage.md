@@ -722,6 +722,15 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+The two-stream geometry probe runs in GLSL and SPIR-V. Only stream zero reaches the
+framebuffer. A second Vulkan draw captures both streams in disjoint ranges, each with four
+expected positions and four untouched guards. The copy adds only transform feedback
+declarations to the validated shader. Both original images and both captures must agree
+with a verified native reference. Point feedback cannot reveal an omitted primitive boundary
+or an exchange of whole streams in time, so the checked modules must also write, emit and
+end stream zero before doing the same on stream one. DXC can lower the two streams to
+ordinary point emissions on Vulkan. HLSL and Slang keep their compiler results alone.
+
 Each geometry strip uses two source pairs. The original vertices are homogeneous multiples
 of one point and must leave the clear frame unchanged. Translate a second program with
 distinct corners through the same path. Supply one input point in each quadrant of a
@@ -744,6 +753,17 @@ Vulkan fragment profile on both sides and enables only `DerivativeControl` for f
 variants. For a matrix pair, translate the varying shader directly from the source language into
 the target. Check the target spelling and compiler profile but keep the source overload's width
 for both pixel comparisons. A language without that derivative mode supplies no reference.
+
+The direct Rust `Image::sample` and `SampledImage::sample` probes run the original
+storage-buffer program and its translation on lavapipe. Both pass the ordinary Rust checks
+before a second build for Vulkan 1.1. Inspect the exact SPIR-V bindings, buffer accesses
+and implicit-LOD sample before drawing. A one-pixel scissor on a 4 by 4 attachment gives
+the fixed output slot one writer. The original coordinates select level zero. A separately
+translated companion adds one base texel in X and subtracts one in Y at the covered pixel.
+Its two-texel change per pixel selects level one. Check two coordinates and repeat the
+second with different texture data. Each draw must return the expected RGBA32F texel,
+preserve the input and both guards, and leave the other 15 pixels clear. An incomplete
+comparison or a failed native reference leaves the row without execution credit.
 
 GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
 samples separately. Check two explicit sample indices or two signed offsets per fragment,
@@ -874,12 +894,17 @@ For fragment depth, require the active depth output and run four depth-equality
 draws. Each draw must leave exactly one column colored. Check guard pixels on
 every attachment and pass.
 
-For vertex, vertex-index, instance-index and point-size pairs, both APIs
+For vertex, vertex-index, instance-index, point-size and invariant-position pairs, both APIs
 capture the original programs' interleaved transform feedback. The GL target
 must accept the vec4 position at location zero and expose the expected position
 and optional point-size fields. Compare all three vertices of both instances
 and the untouched tail against the corresponding WebGL records and independent
-host arithmetic. Position invariance needs separate evidence.
+host arithmetic. Equal values alone do not prove invariance. For invariant-position
+pairs the ANGLE module must mark the live position member as invariant. Check the
+assignment to `gl_Position` in glslang's vertex tree for the exact translated source
+submitted to Mesa, using its GLSL 3.30 core or GLSL ES 3.00 profile. A missing
+qualifier on that assignment is a translation failure. An unavailable compiler
+tree or an unverified browser reference leaves the pair unmeasured.
 
 Both APIs check the complete layout of the optional `Params` block before
 assigning it binding 1. On Mesa, `Uniforms` keeps binding 0. The target
@@ -943,6 +968,17 @@ For translations between GLSL and GLSL ES, each side runs on its own API in a se
 worker. Both must pass the same counter and guard checks. Only a valid reference can
 establish a translation error. The detail records both contexts and any desktop replay
 at a lower shader version. Original compiler validation still uses the published sources.
+
+For `memoryBarrierAtomicCounter` between desktop GLSL and GLSL ES, each API checks both
+the original zero stores and a separate two-invocation exchange in one workgroup.
+The native shader uses the counter fence. The translated shader widens it to
+`memoryBarrier`. Both invocations increment one counter, then synchronize and read
+the total. The host verifies both returned words, the final counter and all guards
+at three starting values, including unsigned wraparound. It inspects the glslang
+trees before dispatch, since a correct sum alone cannot establish ordering.
+A confirmed missing fence or workgroup barrier in the translated exchange
+is reported only after a verified native run. It earns no execution credit.
+An incomplete schedule or a native mismatch leaves the comparison unmeasured.
 
 Pairs for `texture`, `textureOffset`, `textureProj` and `textureProjOffset` keep the original
 buffer-based fragment programs. One triangle over a single-sample, one-pixel viewport gives
@@ -1037,6 +1073,17 @@ eight clip positions in order followed by four guards. Vulkan observes the order
 contributions of both overlapping points using a floating-point blend. The native
 program must match the expected values for its own API before a mismatch in the
 translation can be counted.
+
+The line and triangle strip probes initially emit scaled versions of one clip
+position. ES reads each endpoint and four guard words. Vulkan checks that all
+pixels remain clear and uses a separately validated transform feedback copy
+to read each clip position and all remaining buffer slots. An independently
+translated companion moves the endpoints
+apart. ES reads the resulting positions and Vulkan checks the line length or
+triangle winding, depth, reciprocal W and untouched pixels in four quadrants.
+Each original must agree with the expectations of its own API before a
+translation can earn a measurement. A missing companion or unsupported
+Vulkan transform feedback leaves the pair unmeasured.
 
 Tessellation evaluation uses a companion control stage with one writer per patch constant.
 An independent draw measures the tessellator's input coordinates and primitive order. The

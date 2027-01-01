@@ -53,6 +53,21 @@ SIDE_EFFECT_CASES = {
     "assignment value": "float a = (t[k++] = 2.0); outp[i] = a;",
     "vector member": "vec2 w[2]; w[0] = vec2(1.0); outp[i] = w[k++].y;",
     "vector swizzle": "vec2 w[2]; w[0] = vec2(1.0); vec2 a = w[k++].yx; outp[i] = a.x;",
+    "component of a sum": (
+        "vec2 w[2]; w[0] = vec2(1.0); outp[i] = (w[k++] + vec2(1.0)).y;"
+    ),
+    "component of a difference": (
+        "vec2 w[2]; w[0] = vec2(1.0); outp[i] = (w[next()] - vec2(1.0)).x;"
+    ),
+    "subscript of a sum": (
+        "vec2 w[2]; w[0] = vec2(1.0); outp[i] = (vec2(1.0) + w[k++])[1];"
+    ),
+    "nested swizzle": (
+        "vec2 w[2]; w[0] = vec2(1.0); outp[i] = (w[k++].yx + vec2(1.0)).x;"
+    ),
+    "conditional operand": (
+        "vec2 w[2]; w[0] = vec2(1.0); outp[i] = ((true ? w[k++] : w[0]) + w[0]).x;"
+    ),
     "swizzle assignment read": (
         "vec2 w[2]; vec2 a = (w[k++].yx = vec2(3.0, 4.0)); outp[i] = a.x;"
     ),
@@ -69,9 +84,9 @@ SIDE_EFFECT_CASES = {
 }
 
 
-def _spirv(tmp_path, body):
+def _spirv(tmp_path, body, source=SHADER):
     path = tmp_path / "index.cgl"
-    path.write_text(SHADER.replace("BODY", body))
+    path.write_text(source.replace("BODY", body))
     # Unformatted output keeps numeric ids whether or not SPIRV-Tools is installed.
     return crosstl.translate(str(path), backend="vulkan", format_output=False)
 
@@ -207,6 +222,50 @@ def test_vector_buffer_reads_evaluate_the_index_call_and_increment_once(tmp_path
         tmp_path, source, "vulkan", [("f", [-1.0] * 5), ("f", rows)], 1, suffix=".cgl"
     )
     assert list(result) == [6.0, 1.0, 9.0, 2.0, -1.0]
+    assert list(unchanged) == rows
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [
+        "buffers[k++] + 1",
+        "1 + buffers[k++]",
+        "buffers[0] + k++ + 1",
+        "offsets[k++] + buffers[0]",
+        "buffers[0] - offsets[k++]",
+    ],
+)
+def test_pointer_arithmetic_evaluates_descriptor_and_offset_once(tmp_path, pointer):
+    source = SHADER.replace(
+        "buffer float* outp;",
+        "RWStructuredBuffer<float> buffers[2] @buffer(0); buffer int* offsets @buffer(1);",
+    )
+    spirv = _spirv(tmp_path, f"buffers[1][i] = ({pointer})[i];", source)
+    assert _stores_to(spirv, _main_body(spirv), "k") == 2
+    _validate(tmp_path, spirv)
+
+
+def test_computed_vector_access_reads_each_operand_once(tmp_path):
+    source = SHADER.replace(
+        "buffer float* outp;", "buffer float* outp; buffer vec4* rows;"
+    ).replace(
+        "BODY",
+        """
+        outp[0] = (rows[k++] + vec4(1.0)).x;
+        outp[1] = (vec4(2.0) + rows[next()])[1];
+        vec2 pair = (rows[k++] - vec4(3.0)).zy;
+        outp[2] = pair.x; outp[3] = pair.y;
+        outp[4] = (*(rows + k++) + vec4(4.0)).w;
+        outp[5] = (rows + k++)[0].x;
+        outp[6] = float(k);
+        """,
+    )
+    # Distinguish the row and component, keeping duplicate reads in bounds.
+    rows = list(range(1, 41))
+    result, unchanged = kernel_values(
+        tmp_path, source, "vulkan", [("f", [-1.0] * 8), ("f", rows)], 1, suffix=".cgl"
+    )
+    assert list(result) == [2.0, 8.0, 8.0, 7.0, 20.0, 17.0, 5.0, -1.0]
     assert list(unchanged) == rows
 
 

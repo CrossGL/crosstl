@@ -1,4 +1,4 @@
-"""Vulkan graphics comparisons with a fixed, descriptor-free graphics interface."""
+"""Vulkan graphics comparisons with checked stage and resource interfaces."""
 
 from __future__ import annotations
 
@@ -18,10 +18,13 @@ from . import (
     vulkan_control,
     vulkan_derivatives,
     vulkan_geometry,
+    vulkan_hits,
     vulkan_interpolants,
     vulkan_mesh,
     vulkan_misses,
+    vulkan_payloads,
     vulkan_projections,
+    vulkan_sampling,
     vulkan_strip_feedback,
     vulkan_task,
     vulkan_tessellation,
@@ -126,6 +129,9 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         "rust",
     ):
         return False
+    if name == vulkan_geometry.STREAMS:
+        # DXC emits two ordinary vertices on the same stream in Vulkan.
+        return language in ("glsl", "spirv") and not target
     if slang_patch(language, name):
         return target == "hlsl"
     if name == "invariant-position" and language in ("hlsl", "slang"):
@@ -137,7 +143,7 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         language == "wgsl" or (name == "draw-index" and language == "hlsl")
     ):
         return False
-    if name == vulkan_control.CCW and language == "glsl":
+    if name in vulkan_control.MODES and language == "glsl":
         return False
     if name in vulkan_control.PROBES and language not in ("glsl", "spirv", "rust"):
         return vulkan_control.direct_hull(language, name) and not target
@@ -181,7 +187,7 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
     ):
         return False
     if name == vulkan_misses.NAME or (
-        name == vulkan_callables.NAME and language != "rust"
+        name in rustgpu.RAY_PROFILES and language != "rust"
     ):
         return language in vulkan_callables.LANGUAGES and not target
     if language == "rust":
@@ -192,6 +198,8 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
 def supports(
     feature: Feature, *, paired: bool = False, translated: bool = False
 ) -> bool:
+    if vulkan_sampling.supports(feature, draw=True):
+        return not paired
     # The original Rust input has a dynamically checked index. Its launch
     # remains conditional. Only prove explicit stores on the translated side.
     if (
@@ -202,8 +210,10 @@ def supports(
         return False
     if feature.language == "gles" and _ES_PAIRS.get(feature.name) != feature.group:
         return False
-    spacing = vulkan_tessellation.SPACING.get(feature.name)
-    if spacing and feature.group != f"ExecutionMode.{spacing}":
+    mode = vulkan_tessellation.SPACING.get(feature.name)
+    if feature.name in vulkan_control.MODES:
+        mode = vulkan_control.MODES[feature.name][0]
+    if mode and feature.group != f"ExecutionMode.{mode}":
         return False
     return (
         _supported(feature.language, feature.target, feature.name, paired=paired)
@@ -230,6 +240,19 @@ def supports(
                 )
             )
             or (
+                feature.name in vulkan_hits.ROUTES
+                and feature.stage == vulkan_hits.STAGES[
+                    vulkan_hits.ROUTES[feature.name]
+                ]
+                and feature.category == "graphics"
+                and feature.group == vulkan_hits.GROUPS[feature.name]
+            )
+            or (
+                feature.name == feature.stage == "miss"
+                and feature.category == "stage"
+                and feature.group == "ExecutionModel.MissKHR"
+            )
+            or (
                 feature.stage == "miss"
                 and feature.category == "graphics"
                 and feature.name == vulkan_misses.NAME
@@ -238,8 +261,11 @@ def supports(
             or (
                 feature.stage == "ray-generation"
                 and feature.category == "graphics"
-                and feature.name == vulkan_callables.NAME
-                and feature.group == vulkan_callables.GROUP
+                and (feature.name, feature.group)
+                in (
+                    (vulkan_callables.NAME, vulkan_callables.GROUP),
+                    (vulkan_payloads.NAME, vulkan_payloads.GROUP),
+                )
             )
             or (
                 feature.stage == "task"
@@ -252,6 +278,10 @@ def supports(
             or (
                 feature.stage == "geometry"
                 and feature.name in vulkan_geometry.TOPOLOGIES
+                and (
+                    feature.name != vulkan_geometry.STREAMS
+                    or feature.group == "Decoration.Stream Capability.GeometryStreams"
+                )
                 and feature.category == (
                     "stage" if feature.name == "geometry" else "graphics"
                 )
@@ -282,15 +312,6 @@ def accepts(result: Result) -> bool:
         or result.reference
     ):
         return False
-    if result.feature.name == vulkan_control.CCW:
-        # HLSL and Slang exports from these inputs use additional,
-        # unproven helper calls.
-        if (
-            result.direction == PAIR
-            and result.feature.language in ("rust", "spirv")
-            and result.into in ("hlsl", "slang")
-        ):
-            return False
     if result.direction == PAIR:
         # HLSL and Slang agree on the typed three-point POSITION input
         # and winding. The Slang patch constant also requires the HLSL target.
@@ -387,6 +408,7 @@ def expected(
     name: str,
     language: str = "",
     *,
+    first_patch=0,
     input_points=3,
     clockwise=False,
     single_first=False,
@@ -416,11 +438,19 @@ def expected(
     if name in vulkan_control.PROBES:
         from tests.conformance import vulkan_patches
 
-        words = vulkan_patches.control_expected(
-            patch_vertices=name == vulkan_control.VERTICES,
-            input_points=input_points,
-            clockwise=clockwise,
-        )
+        if name == vulkan_control.EVEN:
+            words = vulkan_patches.fractional_expected(
+                even=True, clockwise=True, first_patch=first_patch
+            )
+        else:
+            # Odd and equal spacing both give one triangle at level one.
+            # The control entry must independently prove the exact mode.
+            words = vulkan_patches.control_expected(
+                patch_vertices=name == vulkan_control.VERTICES,
+                input_points=input_points,
+                clockwise=clockwise or name == vulkan_control.ODD,
+                points=name == vulkan_control.POINTS,
+            )
         return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_tessellation.EVALUATIONS:
         from tests.conformance import vulkan_patches
@@ -448,6 +478,10 @@ def expected(
             feedback=feedback,
         )
         return np.asarray(words, dtype="<f4").view("<u4")
+    if name == vulkan_geometry.STREAMS:
+        from tests.conformance import vulkan_geometry as geometry
+
+        return np.asarray(geometry.streams(feedback=feedback), dtype="<f4").view("<u4")
     if name in vulkan_geometry.TOPOLOGIES:
         from tests.conformance import vulkan_geometry as geometry
 
@@ -835,6 +869,9 @@ def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONM
     label = {
         ".rcall": "callable",
         ".rgen": "ray generation",
+        ".rmiss": "miss",
+        ".rint": "intersection",
+        ".rchit": "closest hit",
         ".mesh": "mesh",
         ".vert": "vertex",
         ".geom": "geometry",
@@ -903,7 +940,9 @@ def _lower_wgsl_mask(source: str, location: int):
     )
 
 
-def _lower(language: str, source: str, profile: str, stage="fragment"):
+def _lower(
+    language: str, source: str, profile: str, stage="fragment", *, shift_scene=False
+):
     if language == "spirv":
         return source, ""
     if language == "gles":
@@ -924,6 +963,7 @@ def _lower(language: str, source: str, profile: str, stage="fragment"):
         symbol,
         stage=stage,
         capture_position=stage == "vertex",
+        shift_scene=shift_scene,
         debug=False,
         keep_bindings=True,
         rust_profile=profile,
@@ -963,6 +1003,8 @@ def _supported_module(
         )
     if parameters:
         required.add("DrawParameters")
+    if name == vulkan_geometry.STREAMS:
+        required.add("GeometryStreams")
     if name in ("clip-distance", "cull-distance"):
         required.add(vulkan_vertices.EXTRA[name])
     if (
@@ -1238,7 +1280,11 @@ def _module(
         code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
     if dxc_patch or vulkan_control.direct_hull(language, name):
         if not vulkan_control.semantics(
-            code, signature, domain=dxc_patch and origin == "crossgl"
+            code,
+            signature,
+            domain=dxc_patch and origin == "crossgl",
+            indexed_export=origin in ("rust", "spirv-import")
+            and name in vulkan_control.MODES,
         ):
             return None, {
                 "outcome": "interface-changed",
@@ -1362,7 +1408,7 @@ def _module(
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
         elif geometry_probe:
             symbol, ids = vulkan_geometry.interface(assembly, name, language)
-            if name in vulkan_geometry.STRIPS:
+            if name in vulkan_geometry.STRIPS or name == vulkan_geometry.STREAMS:
                 position = (*ids, environment)
         elif task:
             symbol = vulkan_task.entry(assembly, name, language=language)
@@ -1454,6 +1500,10 @@ def _alternate_centroid(words, inputs, scalar=False):
     return True
 
 
+def _first_control_patch(name, key):
+    return 2 if name == vulkan_control.EVEN and key.startswith("visible-") else 0
+
+
 def _readback(
     job,
     record,
@@ -1482,6 +1532,7 @@ def _readback(
     inputs = expected(
         name,
         language,
+        first_patch=_first_control_patch(name, key),
         input_points=input_points,
         clockwise=clockwise,
         single_first=single_first,
@@ -1538,7 +1589,9 @@ def _readback(
     outputs[key] = words
     if key.endswith("-native") and differs:
         i = int(np.flatnonzero(words != inputs)[0])
-        if key.startswith("feedback-"):
+        if key.startswith("feedback-") and name == vulkan_geometry.STREAMS:
+            label = f"stream {i//32} position {i%32//4} component {i%4}"
+        elif key.startswith("feedback-"):
             label = f"geometry feedback position {i//4} component {i%4}"
         elif (name in _DEPTH_ATTACHMENT or stencil) and i >= 64:
             pixel = i - 64
@@ -1597,11 +1650,18 @@ def _draw_pairs(items):
     for index, row in items:
         key = f"{index:05d}"
         yield key, row, row.sources, False
+        if row.feature.name == vulkan_geometry.STREAMS:
+            # The framebuffer sees stream zero only. Capture both streams.
+            yield "feedback-" + key, row, row.sources, False
         if row.feature.name == vulkan_tessellation.ISOLINES:
             # Drawing both lines on every patch hides a shader that exchanges
             # their coordinates. Vary the first patch on a second draw with
             # the very same evaluation module and a fresh attachment.
             yield "visible-" + key, row, row.sources, True
+        if row.feature.name == vulkan_control.EVEN:
+            # Six triangles per patch fit two patches per draw. Reuse
+            # the exact same shader with a reader for the last pair.
+            yield "visible-" + key, row, row.sources, False
         if row.feature.name in vulkan_mesh.WITH_CONTROL and row.visible_mesh:
             yield "visible-" + key, row, row.visible_mesh, True
         if (
@@ -1663,16 +1723,23 @@ def run(items, selection, root: Path):
         return unavailable("no Vulkan device for graphics comparisons")
     runtime, device = available[0]
     root.mkdir()
-    callers = [
-        (i, row) for i, row in items if row.feature.name == vulkan_callables.NAME
-    ]
-    misses = [(i, row) for i, row in items if row.feature.name == vulkan_misses.NAME]
-    if callers or misses:
-        items = [
-            (i, row)
-            for i, row in items
-            if row.feature.name not in (vulkan_callables.NAME, vulkan_misses.NAME)
-        ]
+    samples, other = [], []
+    ray_stages = {
+        vulkan_callables.NAME: "callable",
+        vulkan_misses.NAME: "miss",
+        "miss": "plain-miss",
+        vulkan_payloads.NAME: "payload",
+        **vulkan_hits.ROUTES,
+    }
+    rays = {stage: [] for stage in ray_stages.values()}
+    for i, row in items:
+        if row.feature.name in ray_stages:
+            rays[ray_stages[row.feature.name]].append((i, row))
+        elif vulkan_sampling.supports(row.feature, draw=True):
+            samples.append((i, row))
+        else:
+            other.append((i, row))
+    items = other
     modules, jobs, records, outputs = {}, {}, {}, {}
     references = {}
     feedback_copy = cache(vulkan_strip_feedback.capture)
@@ -1729,6 +1796,15 @@ def run(items, selection, root: Path):
     def patch_fixture(filename, shader):
         return _fixture(root / filename, shader)
 
+    def control_observer(name):
+        if name == vulkan_control.POINTS:
+            return patch_fixture("observe-points.spvasm", vulkan_patches.POINT_OBSERVER)
+        if name == vulkan_control.CCW:
+            return patch_fixture(
+                "observe-order.spvasm", vulkan_patches.WINDING_OBSERVER
+            )
+        return patch_fixture("observe-spacing.spvasm", vulkan_patches.SPACING_OBSERVER)
+
     @cache
     def geometry(count, extra):
         return _fixture(
@@ -1747,7 +1823,8 @@ def run(items, selection, root: Path):
         clockwise = (
             control_probe
             and (row.direction == "output" or row.feature.language in ("hlsl", "slang"))
-            and name not in (vulkan_control.VERTICES, vulkan_control.CCW)
+            and name != vulkan_control.VERTICES
+            and name not in vulkan_control.MODES
         )
         mesh = name in vulkan_mesh.PROBES
         task = name in vulkan_task.PROBES
@@ -1769,7 +1846,7 @@ def run(items, selection, root: Path):
             elif (
                 side == "translated"
                 and source == "spirv"
-                and name == vulkan_control.CCW
+                and name in vulkan_control.MODES
             ):
                 # Keep imported copies distinct from the DXC reference,
                 # even when the two stages share a compilation cache.
@@ -1854,7 +1931,7 @@ def run(items, selection, root: Path):
                         or evaluation
                         or mesh
                         or clockwise
-                        or name == vulkan_control.CCW
+                        or name in vulkan_control.MODES
                         else ""
                     ),
                     scalar,
@@ -1872,12 +1949,16 @@ def run(items, selection, root: Path):
             if module and control_probe:
                 extra = name == vulkan_control.EXTRA
                 patch_first = extra and language in ("hlsl", "slang")
-                vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
-                winding = name == vulkan_control.CCW
-                if not reason and winding:
-                    observer, reason = patch_fixture(
-                        "observe-order.spvasm", vulkan_patches.WINDING_OBSERVER
+                even = name == vulkan_control.EVEN
+                points = name == vulkan_control.POINTS
+                if even:
+                    vertex, reason = patch_fixture(
+                        "patch-even.vert", vulkan_patches.EVEN_CONTROL_VERTEX
                     )
+                else:
+                    vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
+                if not reason and name in vulkan_control.MODES:
+                    observer, reason = control_observer(name)
                 elif not reason:
                     observer, reason = patch_fixture(
                         (
@@ -1892,10 +1973,22 @@ def run(items, selection, root: Path):
                         ),
                     )
                 if not reason:
-                    members = 0 if winding else 4
+                    members = 0 if name in vulkan_control.MODES else 4
+                    first = _first_control_patch(name, key_prefix)
+                    filename = f"triangles-reader-{members}.geom"
+                    if even:
+                        filename = f"control-even-{first}.geom"
+                    elif points:
+                        filename = "control-points.geom"
                     reader, reason = patch_fixture(
-                        f"triangles-reader-{members}.geom",
-                        vulkan_patches.reader(members),
+                        filename,
+                        vulkan_patches.reader(
+                            members,
+                            points=points,
+                            fractional=even,
+                            control=True,
+                            first_patch=first,
+                        ),
                     )
                     options["evaluation"] = (module.binary, observer, reader)
             if module and evaluation:
@@ -1955,7 +2048,10 @@ def run(items, selection, root: Path):
             elif topology:
                 vertex, fragment = helper, reader
                 options["geometry"] = module.binary
-                route = "feedback" if feedback else topology
+                if name == vulkan_geometry.STREAMS:
+                    route = "streams-feedback" if feedback else "streams"
+                else:
+                    route = "feedback" if feedback else topology
             elif mesh:
                 vertex, fragment, route = None, helper, mesh_reader.route(name)
                 options["mesh"] = module.binary
@@ -2030,11 +2126,15 @@ def run(items, selection, root: Path):
     for i, row in items:
         if row.feature.name == vulkan_tessellation.ISOLINES:
             _join_control(i, records, outputs, "single-line patch")
+        elif row.feature.name == vulkan_control.EVEN:
+            _join_control(i, records, outputs, "remaining control patches")
         elif row.feature.name in vulkan_mesh.WITH_CONTROL:
             _join_control(i, records, outputs, "visible mesh")
         elif row.feature.name in vulkan_geometry.STRIPS:
             _join_control(i, records, outputs, "visible strip")
             _join_control(i, records, outputs, "strip feedback", prefix="feedback-")
+        elif row.feature.name == vulkan_geometry.STREAMS:
+            _join_control(i, records, outputs, "stream feedback", prefix="feedback-")
         elif row.feature.name in FRAGMENT_CONTROLS:
             description = FRAGMENT_CONTROLS[row.feature.name].replace("-", " ")
             _join_control(i, records, outputs, description)
@@ -2042,16 +2142,21 @@ def run(items, selection, root: Path):
         i: (records[f"{i:05d}-native"], records[f"{i:05d}-translated"], outputs)
         for i, _ in items
     }
-    if callers:
-        found.update(
-            vulkan_callables.run(
-                callers, runtime, device, root / "callable", _lower, _fixture
+    for stage, launches in rays.items():
+        if launches:
+            found.update(
+                vulkan_callables.run(
+                    launches,
+                    runtime,
+                    device,
+                    root / stage,
+                    _lower,
+                    _fixture,
+                    stage=stage,
+                )
             )
-        )
-    if misses:
+    if samples:
         found.update(
-            vulkan_callables.run(
-                misses, runtime, device, root / "miss", _lower, _fixture, miss=True
-            )
+            vulkan_sampling.run(samples, runtime, device, root / "sampling", _fixture)
         )
     return found, runtime.id, {}

@@ -1,4 +1,4 @@
-"""Vulkan fixtures for graphics stages with no bound resources."""
+"""Vulkan fixtures for validated graphics stages."""
 
 import json
 

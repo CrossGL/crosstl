@@ -40,19 +40,20 @@ def entry_declarations(program):
     }
 
 
-# Skip nested declarations and open block scopes according to the concrete node
-# type. Nodes of the same type need not share children or even the same fields.
-_SKIP, _SCOPED, _PLAIN = range(3)
+# The class determines whether to skip the node, push a scope or declare a
+# local. Children, names and types still have to be read on each visit.
+_SKIP = object()
 _WALK_KINDS = {type(None): _SKIP}
 
 
 def _walk_kind(node_type):
     if issubclass(node_type, (A.FunctionNode, A.StructNode)):
         kind = _SKIP
-    elif issubclass(node_type, (A.BlockNode, A.ForNode)):
-        kind = _SCOPED
     else:
-        kind = _PLAIN
+        kind = (
+            issubclass(node_type, (A.BlockNode, A.ForNode)),
+            issubclass(node_type, A.VariableNode),
+        )
     _WALK_KINDS[node_type] = kind
     return kind
 
@@ -147,16 +148,16 @@ class ScopedWalker:
         kind = _WALK_KINDS.get(type(node))
         if kind is None:
             kind = _walk_kind(type(node))
-        if kind == _SKIP:
+        if kind is _SKIP:
             return
-        if kind == _SCOPED:
+        scoped, declaration = kind
+        if scoped:
             self.scope.push()
         slots = child_slot_list(node)
         for field, key in slots:
             self._walk(
                 getattr(node, field) if key is None else get_child(node, field, key)
             )
-        declaration = isinstance(node, A.VariableNode)
         if self.visit_slots is not None:
             if slots or self.visit_empty_slots:
                 self.visit_slots(node, slots)
@@ -166,7 +167,7 @@ class ScopedWalker:
             self.visit(node)
         if declaration:
             self.declare(node)
-        if kind == _SCOPED:
+        if scoped:
             self.scope.pop()
 
     def declare(self, node):

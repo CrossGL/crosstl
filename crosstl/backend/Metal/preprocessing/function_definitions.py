@@ -623,6 +623,9 @@ class MetalFunctionDefinitionMixin:
         namespace_body_starts = {
             start - 1 for start, _end, _name in self._find_namespace_spans(code)
         }
+        # Namespace discovery often matched the braces already. Reuse
+        # those offsets without forcing a scan of a previously unseen body.
+        scope_ends = dict(self._source_analysis(code).lexical_brace_scopes or ())
         pos = 0
         while True:
             body_start = self._find_next_top_level_char(code, pos, "{")
@@ -632,9 +635,14 @@ class MetalFunctionDefinitionMixin:
             if excluded is not None:
                 pos = excluded[1]
                 continue
-            body_end = self._find_matching_brace(code, body_start)
+            # A lexical scope excludes its braces. A function span includes them.
+            body_end = scope_ends.get(body_start + 1)
             if body_end is None:
-                break
+                body_end = self._find_matching_brace(code, body_start)
+                if body_end is None:
+                    break
+            else:
+                body_end += 1
 
             declaration_start = self._function_declaration_start(code, body_start)
             header = code[declaration_start:body_start]

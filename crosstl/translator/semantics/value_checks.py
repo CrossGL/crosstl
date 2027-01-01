@@ -343,6 +343,12 @@ def check_values(program, report, entry_point=None, *, lowering=False):
     elif isinstance(program, A.ShaderNode):
         values = _CheckedValues(program, report.target, entry_point, lowering)
         values.run_program()
+        if (
+            lowering
+            and values.four_lane_products
+            and report.target not in {"opencl", "cgl", "crossgl"}
+        ):
+            _lower_four_lane_cross(values.four_lane_products)
         names = values.shared_names
         if lowering and names and report.target not in {"cgl", "crossgl"}:
             # Separate calls to a user function from library calls that only
@@ -361,6 +367,22 @@ def check_values(program, report, entry_point=None, *, lowering=False):
                 rename_functions(program, names, by_arity=True)
 
 
+def _lower_four_lane_cross(products):
+    """OpenCL's four-lane cross ignores w and produces positive zero there.
+
+    Keep the cross in a single constructor so a call or increment in
+    either operand is evaluated just once. The three-lane form is native.
+    """
+    for call, vector in products.items():
+        scalar = A.PrimitiveType(type_spelling(vector.scalar))
+        xyz = [A.MemberAccessNode(arg, "xyz") for arg in call.arguments]
+        inner = A.FunctionCallNode(
+            call.function, xyz, source_location=call.source_location
+        )
+        call.function = call.name = A.IdentifierNode(type_spelling(vector))
+        call.arguments = [inner, A.LiteralNode(0.0, scalar)]
+
+
 class _CheckedValues(ShapeWalker):
     infers_locals = True
 
@@ -369,6 +391,7 @@ class _CheckedValues(ShapeWalker):
         self.function = None
         self.lowering = lowering
         self.arithmetic = {}
+        self.four_lane_products = {}
         self.matrix_results = {}
         self.skip = entry_dropped_function_ids(program, entry_point)
         self.signatures = {}
@@ -422,6 +445,11 @@ class _CheckedValues(ShapeWalker):
         return source if source and source.lanes > 1 else None
 
     def _operand(self, value):
+        if self.four_lane_products and isinstance(value, A.FunctionCallNode):
+            # A nested cross can supply a four-lane operand to its parent.
+            product_type = self.four_lane_products.get(value)
+            if product_type is not None:
+                return product_type
         if isinstance(value, A.BinaryOpNode):
             shape = self.matrix_results.get(value)
             if shape is not None:
@@ -608,6 +636,34 @@ class _CheckedValues(ShapeWalker):
             and self.target in {"directx", "opengl", "webgl"}
         )
 
+    def _check_cross(self, call):
+        # Unlike a component-wise operation, cross cannot broadcast a scalar.
+        previous = None
+        for position, argument in enumerate(call.arguments, 1):
+            shape = self._known_shape(argument)
+            if shape is None:
+                continue
+            widths = (previous.lanes,) if previous else (3, 4)
+            if shape[0] != "vector" or shape[1] not in widths:
+                raise InvalidArgumentError(
+                    call,
+                    "cross",
+                    shape[-1],
+                    position,
+                    self.target,
+                    expected_lanes=previous.lanes if previous else None,
+                    expected="a vector with 3 or 4 components",
+                )
+            value = shape[-1]
+            if (
+                value == previous
+                and value.lanes == 4
+                and value.kind == "f"
+                and value.bits in (32, 64)
+            ):
+                self.four_lane_products[call] = value
+            previous = value
+
     def _check_vector_widths(self, call, name):
         # Only constrain known vector widths. Scalar broadcasts and results
         # whose width is selected by the surrounding expression stay implicit.
@@ -717,7 +773,9 @@ class _CheckedValues(ShapeWalker):
                     self.shared_names.add(name)
                 if count not in accepted:
                     raise _argument_count_error(call, name, accepted, self.target)
-                if count == _MATCHED_VECTOR_ARITIES.get(name):
+                if name == "cross":
+                    self._check_cross(call)
+                elif count == _MATCHED_VECTOR_ARITIES.get(name):
                     self._check_vector_widths(call, name)
                 elif name in _MATRIX_COUNTS:
                     self._check_matrix_arguments(call, name)

@@ -282,7 +282,10 @@ def visible_source(feature, *, crossgl=False):
     dialect = "crossgl" if crossgl else feature.language
     if dialect == "spirv":
         dialect = "glsl"
+    from . import gles
+
     templates = {
+        "gles": gles.GLES,
         "glsl": GLSL,
         "hlsl": HLSL,
         "slang": SLANG,

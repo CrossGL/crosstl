@@ -278,3 +278,35 @@ def test_nested_scalar_reductions_see_the_outer_binding_in_a_local_initializer()
     call = local.initial_value
     assert call.function.name == "bool"
     assert call.arguments[0].name == "x"
+
+
+def test_repeated_local_types_keep_each_initializer_and_scope(monkeypatch):
+    from crosstl.translator.semantics import scoped_walk
+
+    class Local(A.VariableNode):
+        pass
+
+    program = parse("shader K { void read(int x) {} }")
+    first = Local("x", A.PrimitiveType("float"), A.IdentifierNode("x"))
+    second = Local("x", A.PrimitiveType("bool"), A.IdentifierNode("x"))
+    second.extra = A.IdentifierNode("x")
+    program.functions[0].body = A.BlockNode(
+        [first, A.BlockNode([second, A.IdentifierNode("x")]), A.IdentifierNode("x")]
+    )
+    seen = []
+    checks = []
+
+    def counted(value, types):
+        if types is A.VariableNode:
+            checks.append(type(value))
+        return isinstance(value, types)
+
+    class Reader(ScopedWalker):
+        def visit(self, node):
+            if isinstance(node, A.IdentifierNode):
+                seen.append(self.scope.lookup(node.name).name)
+
+    monkeypatch.setattr(scoped_walk, "isinstance", counted, raising=False)
+    Reader(program).run_program()
+    assert seen == ["int", "float", "float", "bool", "float"]
+    assert len(checks) == len(set(checks))

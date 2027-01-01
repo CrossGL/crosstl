@@ -24,7 +24,7 @@ from tools.coverage.model import PAIR, Result
 from .construct_grammar import construct_feature
 
 
-@pytest.mark.parametrize("name", vulkan_geometry.TOPOLOGIES)
+@pytest.mark.parametrize("name", vulkan_geometry.SINGLE_STREAM)
 @pytest.mark.parametrize("language", ["glsl", "hlsl", "rust", "slang", "spirv"])
 def test_only_statically_bounded_geometry_templates_are_selected(language, name):
     feature = construct_feature(language, name)

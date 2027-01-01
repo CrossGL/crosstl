@@ -2,9 +2,9 @@
 
 import json
 
-# Each ray starts with the same payload. Neither initial values nor
-# launch identifiers depend on the records supplied by the host.
-CALLER = """\
+# The shader-record test starts both rays with the same payload. The plain
+# miss test varies all four incoming components across the two slots.
+_CALLER = """\
 #version 460
 #extension GL_EXT_ray_tracing : require
 struct Payload { vec4 color; };
@@ -15,7 +15,7 @@ layout(std430, binding = 2) buffer Log { uint note[]; };
 void main() {
     uint slot = gl_LaunchIDEXT.x, base = 2u + slot * 14u;
     atomicAdd(note[1], 1u);
-    payload.color = vec4(-63.0, 32.0, 19.0, -21.0);
+INITIALIZE
     for (uint i = 0u; i < 3u; ++i) {
         note[base + i] = gl_LaunchIDEXT[i];
         note[base + 3u + i] = gl_LaunchSizeEXT[i];
@@ -31,6 +31,16 @@ void main() {
 }
 
 """
+CALLER = _CALLER.replace(
+    "INITIALIZE", "    payload.color = vec4(-63.0, 32.0, 19.0, -21.0);"
+)
+PLAIN_CALLER = _CALLER.replace(
+    "INITIALIZE",
+    """\
+    float x = uintBitsToFloat(note[0]);
+    payload.color = slot == 0u ? vec4(x, -7.5, 6.75, -19.0)
+                               : vec4(3.25, x, -12.5, 4.875);""",
+)
 
 
 # For a payload probe the shader under test is the caller. Only the

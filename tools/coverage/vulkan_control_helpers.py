@@ -15,7 +15,7 @@ from .vulkan_control import _require
 _POINTS = frozenset((i, 0) for i in range(3))
 
 
-def _fields(target, definitions, *, patch):
+def _fields(target, definitions, *, patch, indexed_inner=False):
     """Scalar invocation ID, control point or patch constant leaves."""
     shape = definitions[target]
     if shape in vertices._INT:
@@ -32,6 +32,13 @@ def _fields(target, definitions, *, patch):
     _require(
         len(fields) in (2, 3) and control._shape(fields[0], definitions) == "float[3]"
     )
+    if indexed_inner:
+        # Location-based exports use a one-element inner array. Keep the scalar ABI
+        # separate and require all four initialized leaves on either path.
+        _require(
+            len(fields) == 2 and control._shape(fields[1], definitions) == "float[1]"
+        )
+        return {(0, 0), (0, 1), (0, 2), (1, 0)}
     _require(definitions[fields[1]] == ("OpTypeFloat", ["32"]))
     leaves = {(0, 0), (0, 1), (0, 2), (1,)}
     if len(fields) == 3:
@@ -50,7 +57,7 @@ def _extract(data, path):
     return parts
 
 
-def _functions(text, entry, *, language, wrapped):
+def _functions(text, entry, *, language, wrapped, indexed_inner=False):
     """Only the entry can branch. All lanes meet once in its first block."""
     functions = {}
     for key, body in re.findall(
@@ -68,8 +75,11 @@ def _functions(text, entry, *, language, wrapped):
                 and len(blocks) == 1
             )
         functions[key] = (params, blocks)
+    # The compiled export of a SPIR-V input adds a one-field constructor
+    # and the original point helper to the target compiler's wrapper.
+    extra = 2 if wrapped and indexed_inner else 0
     _require(
-        len(functions) == (2 if language == "slang" else 3)
+        len(functions) == (2 if language == "slang" else 3) + extra
         and entry in functions
         and text.count("OpControlBarrier") == 1
     )
@@ -77,13 +87,19 @@ def _functions(text, entry, *, language, wrapped):
 
 
 class _Lane:
-    """Trace one invocation. Each helper runs at most once, so its SSA IDs stay unique."""
+    """Trace one invocation. Check repeated constructor calls separately from SSA values."""
 
-    def __init__(self, lane, ids, definitions, language, *, wrapped):
+    def __init__(
+        self, lane, ids, definitions, language, *, wrapped, indexed_inner=False
+    ):
+        self.indexed_inner = indexed_inner
+        self.imported = wrapped and indexed_inner
+        self.import_calls = 0
+        self.constructor = None
         self.language = language
-        self.wrapped = wrapped
+        self.wrapped = wrapped and not indexed_inner
         self.typed_patch = language in ("hlsl", "slang") or wrapped
-        # Slang inlines the point computation and calls only the level writer.
+        # Slang inlines the point wrapper. DXC calls it before the barrier.
         self.point_calls = 0 if language == "slang" else 1
         self.roles = {value: name for name, value in ids.items()}
         self.defs = definitions
@@ -120,7 +136,20 @@ class _Lane:
             args[1:] == ["Function"] and op == "OpTypePointer" and storage == "Function"
         )
         self.local[key] = (key, ())
-        self.fields[key] = _fields(target, self.defs, patch=self.typed_patch)
+        if (
+            self.imported
+            and self.language == "hlsl"
+            and vertices._vec4(target, self.defs)
+        ):
+            # DXC copies a constructor argument into a function-local vector.
+            self.fields[key] = {()}
+        else:
+            self.fields[key] = _fields(
+                target,
+                self.defs,
+                patch=self.typed_patch,
+                indexed_inner=self.indexed_inner,
+            )
         self.memory[key] = {}
 
     def access(self, key, args):
@@ -167,7 +196,10 @@ class _Lane:
             "float[2]",
         ):
             return values
-        _require(values.keys() == _fields(args[0], self.defs, patch=True))
+        _require(
+            values.keys()
+            == _fields(args[0], self.defs, patch=True, indexed_inner=self.indexed_inner)
+        )
         return values
 
     def write_levels(self, role, src):
@@ -178,10 +210,10 @@ class _Lane:
         _require(isinstance(levels, dict))
         count = control._LEVELS[role]
         _require(levels.keys() == {(i,) for i in range(count + 1)})
-        if role == "TessLevelInner":
+        if role == "TessLevelInner" and not self.indexed_inner:
             _require(levels[(1,)] == levels[(0,)])
         else:
-            kind, value = self.defs[levels[(3,)]]
+            kind, value = self.defs[levels[(count,)]]
             _require(kind == "OpConstant" and value[1] == "0")
         for index in range(count):
             control._store(
@@ -201,7 +233,7 @@ class _Lane:
         root, path = self.local[base]
         fields, data = self.fields[root], self.memory[root]
         if isinstance(value, dict):
-            if path and self.wrapped:
+            if path and (self.wrapped or self.imported):
                 # The helper copies each initialized ControlPoint into its
                 # own array slot. Never write through a pointer into a caller.
                 _require(
@@ -217,6 +249,54 @@ class _Lane:
             _require(path in fields and path not in data)
             data[path] = value
 
+    def imported_point(self, functions, caller, args):
+        """A SPIR-V import constructs three points, then calls its original point helper.
+
+        Check the constructor as a single copy, without reusing its local SSA IDs
+        across the three calls. The point helper itself is traced in full.
+        """
+        result, fn, *actual = args
+        _require(fn != caller and self.import_calls < 4)
+        self.import_calls += 1
+        if self.import_calls == 4:
+            _require(fn != self.constructor and len(actual) == 2)
+            return self.run(functions, fn, False, actual)
+        if self.constructor is None:
+            self.constructor = fn
+        _require(fn == self.constructor and len(actual) == 1)
+        _require(_fields(result, self.defs, patch=False) == {(0,)})
+        (param,), blocks = functions[fn]
+        (body,) = blocks.values()
+        # Both compilers build a local one-field struct, write member zero
+        # once, load the entire struct and return it. Only DXC passes a pointer.
+        variable, *reads, address, store, load, ret = body
+        local, op, (pointer, storage) = variable
+        _require(op == "OpVariable" and storage == "Function")
+        _require(self.defs[pointer] == ("OpTypePointer", ["Function", result]))
+        value = actual[0]
+        if self.language == "hlsl":
+            (read,) = reads
+            parameter, op, (vector, argument) = read
+            _require(
+                op == "OpLoad"
+                and argument == param
+                and vertices._vec4(vector, self.defs)
+            )
+            kind, (pointer, storage) = self.defs[value]
+            _require(kind == "OpVariable" and storage == "Function")
+            _require(self.defs[pointer] == ("OpTypePointer", ["Function", vector]))
+            value = self.memory[value][()]
+        else:
+            _require(not reads and value in self.values)
+            _require(vertices._vec4(self.defs[value][1][0], self.defs))
+            parameter = param
+        member, op, (_, base, index) = address
+        _require(op == "OpAccessChain" and base == local and self.number(index) == 0)
+        _require(store == (None, "OpStore", [member, parameter]))
+        _require(load[1:] == ("OpLoad", [result, local]))
+        _require(ret == (None, "OpReturnValue", [load[0]]))
+        return {(0,): value}
+
     def run(self, functions, fn, main, actual):
         params, blocks = functions[fn]
         _require(len(params) == len(actual))
@@ -224,8 +304,10 @@ class _Lane:
             # The helper can read an initialized InputPatch or invocation ID.
             # The single-assignment rules also forbid changes through aliases.
             for index, (param, arg) in enumerate(zip(params, actual)):
-                # Direct SPIR-V passes the invocation number by value.
-                if index == 1 and self.wrapped:
+                # SPIR-V and the imported Slang point helper pass the ID by value.
+                if index == 1 and (
+                    self.wrapped or (self.imported and self.language == "slang")
+                ):
                     value = self.number(arg)
                     _require(0 <= value < 3)
                     self.values[param] = value
@@ -296,6 +378,15 @@ class _Lane:
                     _require(not main and len(args) == 1)
                     return self.values[args[0]]
                 elif op == "OpFunctionCall":
+                    # Slang builds the patch in the entry. DXC does so in the
+                    # entry's control-point wrapper.
+                    if (
+                        self.imported
+                        and not self.synced
+                        and main == (self.language == "slang")
+                    ):
+                        self.values[key] = self.imported_point(functions, fn, args)
+                        continue
                     _require(main and args[1] != fn)
                     # Both helpers receive the patch in DXC. Slang passes the
                     # patch to its sole helper. Only the point helper takes an ID.
@@ -317,6 +408,7 @@ class _Lane:
                     )
                     _require(
                         self.calls == self.point_calls
+                        and (not self.imported or self.import_calls == 4)
                         and ("position", self.lane) not in self.remaining
                     )
                     self.synced = True
@@ -340,13 +432,22 @@ class _Lane:
         _require(False)
 
 
-def check(text, entry, ids, definitions, *, language, wrapped=False):
+def check(
+    text, entry, ids, definitions, *, language, wrapped=False, indexed_inner=False
+):
     """Require bounded accesses, one uniform barrier and unique output writers."""
     try:
-        functions = _functions(text, entry, language=language, wrapped=wrapped)
+        functions = _functions(
+            text, entry, language=language, wrapped=wrapped, indexed_inner=indexed_inner
+        )
         for lane in range(3):
-            _Lane(lane, ids, definitions, language, wrapped=wrapped).run(
-                functions, entry, True, []
-            )
+            _Lane(
+                lane,
+                ids,
+                definitions,
+                language,
+                wrapped=wrapped,
+                indexed_inner=indexed_inner,
+            ).run(functions, entry, True, [])
     except (ValueError, KeyError, TypeError, IndexError) as exc:
         raise vertices.IndirectOutput("Unrecognized triangle patch helper") from exc

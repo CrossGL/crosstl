@@ -48,8 +48,10 @@ def run(program, report, entry_point=None) -> None:
     read_builtin_inputs_by_name(program, report.target)
     if report.may_use_part("input"):
         bind_compute_input_aliases(program, report.target)
-    refuse_misplaced_builtin_identifiers(program, report.target)
-    refuse_misplaced_builtin_functions(program, report.target)
+    # Both checks read the same bodies. Keep their call and identifier lists local to this pass.
+    uses = {}
+    refuse_misplaced_builtin_identifiers(program, report.target, _uses=uses)
+    refuse_misplaced_builtin_functions(program, report.target, _uses=uses)
     add_direct3d_draw_bases(program, report.target)
     lower_relative_vertex_ids(program, report.target)
     lower_spirv_instance_ids(program, report.target)

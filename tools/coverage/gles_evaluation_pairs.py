@@ -1,4 +1,4 @@
-"""Observe ES domain positions on the same four patches as Vulkan."""
+"""Observe ES domain positions on the same patches as Vulkan."""
 
 import re
 import tempfile
@@ -9,6 +9,10 @@ STAGE = "tessellation-evaluation"
 PROBES = gles_tessellation.PROBES
 GROUPS = {
     STAGE: "ExecutionModel.TessellationEvaluation",
+    **{
+        name: f"ExecutionMode.{mode}"
+        for name, mode in vulkan_tessellation.SPACING.items()
+    },
     vulkan_tessellation.PATCH_INPUT: "Decoration.Patch",
     vulkan_tessellation.QUADS: "ExecutionMode.Quads",
     vulkan_tessellation.ISOLINES: "ExecutionMode.Isolines",
@@ -87,7 +91,8 @@ def shape(source, name):
     corners = {"quads": 4, "isolines": 2, "triangles": 3}[domain]
     winding = "cw" if name == "tessellation-winding-cw" else "ccw"
     points = ",point_mode" if name == "tessellation-point-mode" else ""
-    layout = f"layout({domain},equal_spacing,{winding}{points})in;"
+    spacing = gles_tessellation._LAYOUTS[name].spacing
+    layout = f"layout({domain},{spacing},{winding}{points})in;"
     if domain == "isolines" and layout not in body:
         layout = "layout(isolines,equal_spacing)in;"
     if body.count(layout) != 1:
@@ -95,6 +100,8 @@ def shape(source, name):
     body = body.replace(layout, "")
     patch = name == vulkan_tessellation.PATCH_INPUT
     wrapper = "main_domain_point" in body
+    if wrapper and name in vulkan_tessellation.SPACING:
+        return False
     if patch:
         field = "te_patch_extra" if wrapper else "extra"
         declaration = f"layout(location=1)patchinvec4{field};"
@@ -145,6 +152,46 @@ def _triangles(name, input_points=3):
             yield coords, tuple(i * u + j * v + k * w for u, v, w in zip(a, b, c))
 
 
+def _fractional(name):
+    """Predict llvmpipe's ordered coordinates on its 16-bit fractional grid.
+
+    Even spacing emits a six-triangle fan. Odd spacing at level two
+    interpolates halfway to the level-three inset of 2/9. The calibration
+    draw checks all coordinates and their order before reading any probe.
+    """
+    x, y, z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
+    if name == vulkan_tessellation.EVEN:
+        third = (65536 // 3) / 65536
+        center = (third, third, 1 - 2 * third)
+        ring = (y, (0, 0.5, 0.5), z, (0.5, 0, 0.5), x, (0.5, 0.5, 0))
+        triangles = [(ring[i], ring[(i + 1) % 6], center) for i in range(6)]
+    else:
+        inset = round(65536 / 9) / 65536
+        high = 1 - 2 * inset
+        ix = (high, inset, inset)
+        iy = (inset, high, inset)
+        iz = (inset, inset, high)
+        triangles = [
+            (iy, y, iz),
+            (iz, y, z),
+            (iz, z, ix),
+            (ix, z, x),
+            (ix, x, iy),
+            (iy, x, y),
+            (iy, iz, ix),
+        ]
+    for scale in (1, 4):
+        for triangle in triangles:
+            for i, j, k in triangle:
+                coords = (i, j, k, 2 * scale)
+                yield coords, (
+                    i * scale / 2,
+                    j * scale / 4,
+                    k * scale / 8,
+                    2 * i * scale,
+                )
+
+
 def _domain_vertices(name):
     """The quad diagonal and line order are checked before comparing values."""
 
@@ -167,11 +214,14 @@ def _domain_vertices(name):
 def _values(name, coordinates=False, *, input_points=3):
     import numpy as np
 
-    vertices = (
-        _triangles(name, input_points)
-        if vulkan_tessellation.domain(name) == "triangles"
-        else _domain_vertices(name)
-    )
+    if name in vulkan_tessellation.SPACING:
+        if input_points != 3:
+            raise ValueError("Fractional spacing requires three input points")
+        vertices = _fractional(name)
+    elif vulkan_tessellation.domain(name) == "triangles":
+        vertices = _triangles(name, input_points)
+    else:
+        vertices = _domain_vertices(name)
     values = []
     for coord, position in vertices:
         values.extend(coord if coordinates else position)
@@ -211,13 +261,19 @@ void main() {{
 def calibrate(driver, name, *, input_points=3):
     calibration = _values(name, coordinates=True, input_points=input_points)
     domain = vulkan_tessellation.domain(name)
-    control = (
-        gles_tessellation.control(
+    if name in vulkan_tessellation.SPACING:
+        from tests.conformance import vulkan_patches
+
+        control = (
+            "#version 320 es\nprecision highp float;\n"
+            + vulkan_patches.FRACTIONAL_CONTROL_BODY
+        )
+    elif domain == "triangles":
+        control = gles_tessellation.control(
             name, levels=_LEVELS, paired_patch=name == vulkan_tessellation.PATCH_INPUT
         )
-        if domain == "triangles"
-        else _control(domain)
-    )
+    else:
+        control = _control(domain)
 
     def feedback(source):
         return gles_feedback._read(

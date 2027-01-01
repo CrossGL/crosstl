@@ -1,7 +1,9 @@
 """Local integral constants, data members and type aliases, struct-scoped template arguments and struct body parsing."""
 
+import functools
 import re
 from dataclasses import replace
+from functools import cache
 from heapq import (
     heappop,
     heappush,
@@ -54,6 +56,29 @@ from .support import (
     _MetalStructMethod,
     _MetalTypeAliasBinding,
 )
+
+
+def _declaration_type(text: str, is_array: bool):
+    tokens = IDENTIFIER_RE.findall(text)
+    value = fold_integer_type_spellings(
+        [
+            token
+            for token in tokens
+            if token not in {
+                "const",
+                "constant",
+                "constexpr",
+                "device",
+                "register",
+                "static",
+                "thread",
+                "threadgroup",
+                "volatile",
+            }
+        ]
+    )
+    declared_type = None if is_array else complete_declared_type(text, "")
+    return tokens, value, declared_type
 
 
 def _is_structure_scope(code, scope_start):
@@ -198,17 +223,9 @@ class MetalLocalDeclarationMixin:
                 )
                 pending_parameter = next(ordered_parameters, None)
 
-        ignored_type_tokens = {
-            "const",
-            "constant",
-            "constexpr",
-            "device",
-            "register",
-            "static",
-            "thread",
-            "threadgroup",
-            "volatile",
-        }
+        # Specializations repeat type spellings. Keep initializers and
+        # lexical visibility local to each declaration.
+        declaration_type = functools.lru_cache(maxsize=128)(_declaration_type)
         reopened_index = ReopenedNamespaceIndex(self._find_namespace_spans(code), code)
         reopened_namespaces = reopened_index.has_reopened_namespace
         integral_types: Dict[int, str] = {}
@@ -218,6 +235,11 @@ class MetalLocalDeclarationMixin:
         reopened_order = sequence_numbers()
 
         program_scope = self._innermost_lexical_scope(lexical_scopes, 0, len(code))
+
+        @cache
+        def structure_scope(start: int) -> bool:
+            # All const declarations in the same braces share one header.
+            return _is_structure_scope(code, start)
 
         def record_pending_through(position: int) -> None:
             while pending_reopened and pending_reopened[0][0] <= position:
@@ -234,9 +256,8 @@ class MetalLocalDeclarationMixin:
                 lexical_scopes, declaration_position, len(code)
             )
             value: Optional[str] = None
-            type_tokens = IDENTIFIER_RE.findall(member.type_text)
-            value_type_tokens = fold_integer_type_spellings(
-                [token for token in type_tokens if token not in ignored_type_tokens]
+            type_tokens, value_type_tokens, declared_type = declaration_type(
+                member.type_text, bool(member.array_suffix)
             )
             auto_type = None
             # A local ``const int n = 3;`` is a constant expression as well (C++14 [expr.const]/2.7.1), unlike a
@@ -244,7 +265,7 @@ class MetalLocalDeclarationMixin:
             is_constant = "constexpr" in type_tokens or (
                 "const" in type_tokens
                 and not file_scope_only
-                and not _is_structure_scope(code, scope_start)
+                and not structure_scope(scope_start)
             )
             if (
                 value_type_tokens == ["auto"]
@@ -355,10 +376,7 @@ class MetalLocalDeclarationMixin:
                     scope_end=scope_end,
                     value=value,
                     declared_type=(
-                        None
-                        if file_scope_only
-                        else auto_type
-                        or complete_declared_type(member.type_text, member.array_suffix)
+                        None if file_scope_only else auto_type or declared_type
                     ),
                     type_alias=bool(type_tokens)
                     and type_tokens[0] in {"using", "typedef"},

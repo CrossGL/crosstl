@@ -21,6 +21,7 @@ from . import (
     rustgpu,
     vulkan_draws,
     vulkan_geometry,
+    vulkan_strip_feedback,
     vulkan_tessellation,
     vulkan_vertices,
 )
@@ -86,7 +87,11 @@ def runtime(source, target, name, category):
             # translation from ES declares a one-element OutputPatch.
             if target == "gles":
                 partners |= {"hlsl", "slang"}
-        elif name in {"tessellation-winding-cw", "tessellation-point-mode"}:
+        elif name in {
+            "tessellation-winding-cw",
+            "tessellation-point-mode",
+            *vulkan_tessellation.SPACING,
+        }:
             partners = partners - {"hlsl", "slang"}
     elif name in gles_vertex_pairs.GROUPS and category == vulkan_vertices.PROBES[name]:
         partners = _PARTNERS | {"wgsl"}
@@ -126,7 +131,7 @@ def accepts(row, partner=None):
     if (
         row.direction != PAIR
         or row.reference
-        or row.companion_sources
+        or (row.companion_sources and feature.name not in vulkan_geometry.STRIPS)
         or not runtime(feature.language, row.into, feature.name, feature.category)
     ):
         return False
@@ -302,7 +307,7 @@ def _hull(row):
     }
 
 
-def _vulkan(items, root, input_points):
+def _vulkan(items, root, input_points, visible=()):
     from tests.conformance import runtimes, vulkan_draw
     from tests.conformance import vulkan_geometry as scene
     from tests.conformance import vulkan_patches
@@ -320,6 +325,21 @@ def _vulkan(items, root, input_points):
     @cache
     def points(topology):
         return vulkan_draws._fixture(root / f"{topology}.vert", scene.vertex(topology))
+
+    @cache
+    def strip_vertex(name):
+        from tests.conformance import vulkan_strips
+
+        return vulkan_draws._fixture(
+            root / f"{name}.vert",
+            vulkan_strips.vertex(triangle=vulkan_geometry.STRIPS[name][1] == 3),
+        )
+
+    @cache
+    def strip_reader():
+        from tests.conformance import vulkan_strips
+
+        return vulkan_draws._fixture(root / "strip-reader.frag", vulkan_strips.FRAGMENT)
 
     @cache
     def point_reader():
@@ -347,7 +367,7 @@ def _vulkan(items, root, input_points):
             ),
         )
 
-    jobs, records = {}, {}
+    jobs, records, feedback_records = {}, {}, {}
     for i, row in items:
         name = row.feature.name
         origin = row.feature.language
@@ -410,23 +430,27 @@ def _vulkan(items, root, input_points):
             domain = vulkan_tessellation.domain(name)
             hull = language in {"hlsl", "slang"} or domain == "isolines"
             points_only = name == "tessellation-point-mode"
+            fractional = name in vulkan_tessellation.SPACING
             patch_input = name == vulkan_tessellation.PATCH_INPUT
             count = module.block_members
             stages = []
             for filename, text in (
                 ("patch.vert", vulkan_patches.VERTEX),
                 (
-                    f"control-{domain}-{hull}-{patch_input}.tesc",
+                    f"control-{domain}-{hull}-{patch_input}-{fractional}.tesc",
                     vulkan_patches.control(
                         hull_modes=hull,
                         patch_input=patch_input,
                         domain=domain,
                         single_first=domain == "isolines",
+                        fractional=fractional,
                     ),
                 ),
                 (
-                    f"reader-{domain}-{count}-{points_only}.geom",
-                    vulkan_patches.reader(count, domain=domain, points=points_only),
+                    f"reader-{domain}-{count}-{points_only}-{fractional}.geom",
+                    vulkan_patches.reader(
+                        count, domain=domain, points=points_only, fractional=fractional
+                    ),
                 ),
             ):
                 binary, reason = patch(filename, text)
@@ -439,6 +463,12 @@ def _vulkan(items, root, input_points):
             vertex, control, reader = stages
             evaluation = (control, module.binary, reader)
             pixel, reason = fragment(False)
+        elif name in vulkan_geometry.STRIPS:
+            vertex, reason = strip_vertex(name)
+            if not vertex:
+                records[i] = {"unrun": reason}
+                continue
+            pixel, reason = strip_reader()
         elif topology:
             vertex, reason = points(topology)
             if not vertex:
@@ -472,14 +502,38 @@ def _vulkan(items, root, input_points):
             draw_parameters=module.parameters,
             capture=capture,
         )
-        jobs[path] = (i, name, _hull(row))
+        jobs[path] = (i, name, _hull(row), False)
+        if name in vulkan_geometry.STRIPS and i not in visible:
+            # Keep the original raster draw. Only the additional pass uses
+            # transform feedback declarations on the same geometry code.
+            observed, reason = vulkan_strip_feedback.capture(module)
+            if observed is None:
+                feedback_records[i] = {"unrun": reason}
+                continue
+            path = vulkan_draw.stage(
+                root / f"feedback-{i}",
+                runtime,
+                vertex,
+                pixel,
+                observed.symbol,
+                1,
+                vulkan_memory_model=profile in rustgpu.DRAW_FLAGS,
+                geometry=observed.binary,
+                route="feedback",
+            )
+            jobs[path] = (i, name, False, True)
     if jobs:
         for path, event in zip(
             jobs, runtimes.execute(device, list(jobs), root), strict=True
         ):
-            i, name, clockwise = jobs[path]
+            i, name, clockwise, feedback = jobs[path]
+            store = feedback_records if feedback else records
             words = {}
             label = f"{i:05d}-{name}"
+            if feedback:
+                label = "feedback-" + label
+            elif i in visible:
+                label = "visible-" + label
             observed = vulkan_draws._readback(
                 path,
                 event,
@@ -492,13 +546,13 @@ def _vulkan(items, root, input_points):
                 single_first=name == vulkan_tessellation.ISOLINES,
             )
             if observed["outcome"] == "preserved":
-                records[i] = {
+                store[i] = {
                     "device": _VK,
                     "context": event["device"],
                     "pixels": words[label].tobytes().hex(),
                 }
             else:
-                records[i] = {
+                store[i] = {
                     "unrun": "\n".join(
                         filter(
                             None,
@@ -509,78 +563,132 @@ def _vulkan(items, root, input_points):
                         )
                     )
                 }
+    for i, capture in feedback_records.items():
+        records[i]["feedback"] = capture
     return records
 
 
-def _compare(row, es, vk, *, input_points=3):
+def _readback(
+    row, role, device, record, runtime, input_points, *, visible=False, feedback=False
+):
     import numpy as np
 
     from . import execution
 
+    name = row.feature.name
+    if device == _ES and name in gles_control_pairs.GROUPS:
+        expected = gles_control_pairs.expected(
+            name, input_points=input_points, clockwise=_hull(row)
+        )
+    elif device == _ES and name != _VIEWPORT:
+        reader = _FEEDBACK[name]
+        expected = (
+            reader.expected(name, visible=True) if visible else reader.expected(name)
+        )
+    else:
+        expected = vulkan_draws.expected(
+            name,
+            clockwise=_hull(row),
+            input_points=input_points,
+            single_first=name == vulkan_tessellation.ISOLINES,
+            visible=visible,
+            feedback=feedback,
+        )
+    pixels = record.get("pixels", "")
+    if (
+        record.get("unrun")
+        or record.get("device") != device
+        or not record.get("context")
+        or not isinstance(pixels, str)
+        or len(pixels) != 2 * expected.nbytes
+        or not re.fullmatch(r"[0-9a-f]+", pixels)
+    ):
+        reason = record.get("unrun") or f"missing {name} readback"
+        if visible:
+            reason = "visible strip: " + reason
+        elif feedback:
+            reason = "strip feedback: " + reason
+        return replace(
+            row, unrun=f"on {runtime}, {role} did not run on {device}\n{reason}"
+        )
+    if device == _ES and name == "invariant-position":
+        native = row.feature.language == "gles"
+        issue = gles_qualifiers.check(row.sources[int(not native)], name, native=native)
+        if issue:
+            if "unrun" in issue:
+                return replace(row, unrun=f"on {runtime}, {issue['unrun']}")
+            return replace(
+                row,
+                outcome="wrong",
+                runtime=runtime,
+                detail=f"on {runtime}, the translation {issue['wrong']}",
+            )
+    words = np.frombuffer(bytes.fromhex(pixels), dtype="<u4")
+    changed = np.flatnonzero(words != expected)
+    if len(changed):
+        i = int(changed[0])
+        fault = f"{len(changed)} output words differ. The first, word {i}, expected {expected[i]:#010x}, observed {words[i]:#010x}"
+        if visible:
+            fault = "visible strip: " + fault
+        elif feedback:
+            fault = "strip feedback: " + fault
+        if role == "its native probe":
+            return replace(
+                row,
+                unrun=f"on {runtime}, its native probe diverged from the expected output\n{device}: {fault}",
+            )
+        return replace(
+            row,
+            outcome="wrong",
+            runtime=runtime,
+            detail=f"on {runtime}, the translation {execution.DIVERGED}\n{fault}",
+        )
+
+
+def _compare(row, es, vk, *, input_points=3):
     records = ((_ES, es), (_VK, vk))
     if row.into == "gles":
         records = records[::-1]
     runtime = "-to-".join(key for key, _ in records)
     name = row.feature.name
     for role, (device, record) in zip(("its native probe", "the translation"), records):
-        if device == _ES and name in gles_control_pairs.GROUPS:
-            expected = gles_control_pairs.expected(
-                name, input_points=input_points, clockwise=_hull(row)
-            )
-        elif device == _ES and name != _VIEWPORT:
-            expected = _FEEDBACK[name].expected(name)
-        else:
-            expected = vulkan_draws.expected(
-                name,
-                clockwise=_hull(row),
-                input_points=input_points,
-                single_first=name == vulkan_tessellation.ISOLINES,
-            )
-        pixels = record.get("pixels", "")
-        if (
-            record.get("unrun")
-            or record.get("device") != device
-            or not record.get("context")
-            or not isinstance(pixels, str)
-            or len(pixels) != 2 * expected.nbytes
-            or not re.fullmatch(r"[0-9a-f]+", pixels)
-        ):
-            reason = record.get("unrun") or f"missing {name} readback"
-            return replace(
-                row, unrun=f"on {runtime}, {role} did not run on {device}\n{reason}"
-            )
-        if device == _ES and name == "invariant-position":
-            native = row.feature.language == "gles"
-            issue = gles_qualifiers.check(
-                row.sources[int(not native)], name, native=native
-            )
-            if issue:
-                if "unrun" in issue:
-                    return replace(row, unrun=f"on {runtime}, {issue['unrun']}")
-                return replace(
+        result = _readback(row, role, device, record, runtime, input_points)
+        if result and result.unrun:
+            return result
+        if name in vulkan_geometry.STRIPS:
+            checks = [("visible", "visible strip")]
+            if device == _VK:
+                checks.append(("feedback", "strip feedback"))
+            for key, description in checks:
+                control = record.get(key, {})
+                if not isinstance(control, dict) or (
+                    control.get("context") and control["context"] != record["context"]
+                ):
+                    return replace(
+                        row,
+                        unrun=f"on {runtime}, {role} used a different device for its {description}",
+                    )
+                issue = _readback(
                     row,
-                    outcome="wrong",
-                    runtime=runtime,
-                    detail=f"on {runtime}, the translation {issue['wrong']}",
+                    role,
+                    device,
+                    control,
+                    runtime,
+                    input_points,
+                    visible=key == "visible",
+                    feedback=key == "feedback",
                 )
-        words = np.frombuffer(bytes.fromhex(pixels), dtype="<u4")
-        changed = np.flatnonzero(words != expected)
-        if len(changed):
-            i = int(changed[0])
-            fault = f"{len(changed)} output words differ. The first, word {i}, expected {expected[i]:#010x}, observed {words[i]:#010x}"
-            if role == "its native probe":
-                return replace(
-                    row,
-                    unrun=f"on {runtime}, its native probe diverged from the expected output\n{device}: {fault}",
-                )
-            return replace(
-                row,
-                outcome="wrong",
-                runtime=runtime,
-                detail=f"on {runtime}, the translation {execution.DIVERGED}\n{fault}",
-            )
+                # A target mismatch is only a measurement when all required
+                # reads ran on that device. Keep the first differing word.
+                if issue and issue.unrun:
+                    return issue
+                result = result or issue
+        if result:
+            return result
     if name == _VIEWPORT:
         detail = "indexed viewports 0 and 1"
+    elif name in vulkan_geometry.STRIPS:
+        detail = "four collapsed and four visible strips"
     elif name == vulkan_geometry.INSTANCED:
         detail = "two emitted points at each of four inputs"
     elif name in gles_geometry_pairs.GROUPS:
@@ -589,6 +697,12 @@ def _compare(row, es, vk, *, input_points=3):
         detail = "four isoline patches with one, two, two and two lines"
     elif name == vulkan_tessellation.QUADS:
         detail = "four quad patches"
+    elif name in vulkan_tessellation.SPACING:
+        detail = (
+            "two six-triangle patches"
+            if name == vulkan_tessellation.EVEN
+            else "two seven-triangle patches"
+        )
     elif name in gles_evaluation_pairs.GROUPS or name in gles_control_pairs.GROUPS:
         detail = "four triangle patches"
     else:
@@ -604,6 +718,25 @@ def _compare(row, es, vk, *, input_points=3):
 def _draw(items, root, input_points):
     from . import linking
 
+    # Schedule both shaders in the same link worker and Vulkan batch. Assign
+    # the extra draws fresh indices without adding any measurement rows.
+    ready = []
+    companions = []
+    for i, row in items:
+        if row.feature.name in vulkan_geometry.STRIPS:
+            pair = row.companion_sources
+            if len(pair) != 2 or not all(
+                isinstance(s, str) and s.strip() for s in pair
+            ):
+                yield i, replace(row, unrun="Missing visible strip control")
+                continue
+            companions.append((i, replace(row, sources=pair)))
+        ready.append((i, row))
+    if not ready:
+        return
+    start = max(i for i, _ in ready) + 1
+    controls = {i: key for key, (i, _) in enumerate(companions, start)}
+    active = ready + [(controls[i], row) for i, row in companions]
     jobs = [
         dict(
             id=i,
@@ -614,15 +747,19 @@ def _draw(items, root, input_points):
             source=row.sources[int(row.into == "gles")],
             location=vulkan_draws._uv_location(row.feature.language, "gles"),
         )
-        for i, row in items
+        for i, row in active
     ]
     es, context = linking._link_chunk("opengles", jobs, root / "es")
     if context != _ES:
-        for i, row in items:
+        for i, row in ready:
             yield i, replace(row, unrun=f"missing {_ES} context for {label(row)}")
         return
-    vk = _vulkan(items, root / "vk", input_points)
-    for i, row in items:
+    vk = _vulkan(active, root / "vk", input_points, set(controls.values()))
+    for original, visible in controls.items():
+        for records in (es, vk):
+            if original in records:
+                records[original]["visible"] = records.get(visible, {})
+    for i, row in ready:
         yield i, _compare(row, es.get(i, {}), vk.get(i, {}), input_points=input_points)
 
 

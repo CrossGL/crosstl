@@ -615,11 +615,14 @@ class MetalDeclarationTypeMixin:
                 str(size).strip(),
             )
 
+        normalized = self.normalized_metal_type(candidate)
+        if not normalized.endswith(("2", "3", "4")):
+            return None
         match = re.fullmatch(
             r"(?:(?:packed|simd|vector)_)?"
             r"(bool|bfloat|xhalf|half|float|double|char|uchar|short|ushort|"
             r"int|uint|long|ulong)([234])",
-            self.normalized_metal_type(candidate),
+            normalized,
         )
         if match is None:
             return None

@@ -1,8 +1,8 @@
-"""Validate a ray-generation caller or miss stage against its fixed Vulkan counterpart."""
+"""Validate one selected ray tracing stage against the fixed Vulkan stages."""
 
 import struct
 
-from . import lowering, rustgpu, validators, vulkan_misses
+from . import lowering, rustgpu, validators, vulkan_hits, vulkan_misses, vulkan_payloads
 
 NAME = "ray-callable-data"
 LANGUAGES = ("glsl", "hlsl", "slang", "spirv")
@@ -246,23 +246,33 @@ def _failure(reason):
     return dict(outcome="unavailable", message=reason)
 
 
-def _compile(folder, language, source, lower, profile="", *, miss=False):
+def _compile(
+    folder, language, source, lower, profile="", *, stage="callable", scene_first=False
+):
     from tests.conformance import validators as checks
 
-    if miss and (language not in LANGUAGES or profile):
-        return None, _failure("Unsupported miss shader profile")
+    if language == "rust":
+        return _rust_module(folder, source, profile, stage, scene_first)
+    if stage != "callable" and (language not in LANGUAGES or profile):
+        return None, _failure(f"Unsupported {stage} shader profile")
     if language == "glsl" and source != lowering.vulkan_glsl(source):
         return None, _failure("The ray tracing shader needs a Vulkan source rewrite")
-    if language == "rust":
-        return _rust_module(folder, source, profile)
-    text, reason = lower(language, source, "", "miss" if miss else "ray-generation")
+    if stage == "payload" and vulkan_payloads.separate_registers(language, source):
+        text, reason = lower(language, source, "", "ray-generation", shift_scene=True)
+    else:
+        target = (
+            "miss"
+            if stage in ("miss", "plain-miss")
+            else vulkan_hits.STAGES.get(stage, "ray-generation")
+        )
+        text, reason = lower(language, source, "", target)
     if not text:
         return None, _failure(reason)
-    # Validate both stages against Vulkan 1.2. Ray tracing requires SPIR-V 1.4.
+    # Validate every stage against Vulkan 1.2. Ray tracing requires SPIR-V 1.4.
     if validators.spirv_environment([text]) != validators.SPIRV_1_4_ENVIRONMENT:
         return None, _failure("The ray tracing probe needs a Vulkan 1.2 module")
     folder.mkdir()
-    name = "miss" if miss else "caller"
+    name = stage if stage in vulkan_hits.STAGES or stage == "miss" else "caller"
     assembly = folder / f"{name}.spvasm"
     binary = folder / f"{name}.spv"
     assembly.write_text(text)
@@ -275,30 +285,44 @@ def _compile(folder, language, source, lower, profile="", *, miss=False):
             outcome="invalid" if status == "rejected" else status,
             validation=[item.to_json() for item in results],
         )
-    return _inspect(binary, rust=False, miss=miss)
+    return _inspect(binary, rust=False, stage=stage, scene_first=scene_first)
 
 
-def _rust_module(folder, source, profile):
-    if profile != rustgpu.CALLABLE_CORE or source != validators.host_sized_rust(source):
-        return None, _failure("Expected an unchanged Vulkan 1.2 Rust ray caller")
+def _rust_module(folder, source, profile, stage, scene_first):
+    profiles = {
+        "callable": rustgpu.CALLABLE_CORE,
+        "payload": rustgpu.PAYLOAD_CORE,
+        "report": rustgpu.REPORT_CORE,
+        "attributes": rustgpu.ATTRIBUTES_CORE,
+        "plain-miss": rustgpu.MISS_CORE,
+    }
+    if (
+        stage not in profiles
+        or profile != profiles[stage]
+        or source != validators.host_sized_rust(source)
+    ):
+        return None, _failure("Expected an unchanged Vulkan 1.2 Rust ray shader")
     if not lowering.can_lower("rust"):
         return None, _failure("The Rust compiler or spirv-dis is unavailable")
     folder.mkdir()
     (folder / "probe.rs").write_text(source)
     # compile_rust validates the compiler output directly for Vulkan 1.2.
-    # Retain that binary, including the slice check and Vulkan memory model.
+    # Retain that binary with its complete entry interface and Vulkan memory model.
     binary = folder / "probe.spv"
     result = validators.compile_rust(
-        "ray-generation", profile, ["probe.rs", "--out-dir", "."], str(folder)
+        rustgpu.RAY_STAGES[profile],
+        profile,
+        ["probe.rs", "--out-dir", "."],
+        str(folder),
     )
     if not result.accepted or not binary.is_file():
         return None, _failure(
-            f"Cannot compile or validate the Rust ray caller\n{result.log[:400]}"
+            f"Cannot compile or validate the Rust ray shader\n{result.log[:400]}"
         )
-    return _inspect(binary, rust=True)
+    return _inspect(binary, rust=True, stage=stage, scene_first=scene_first)
 
 
-def _inspect(binary, *, rust, miss=False):
+def _inspect(binary, *, rust, stage="callable", scene_first=False):
     from tests.conformance.interface import InterfaceChanged
 
     folder = binary.parent
@@ -311,10 +335,19 @@ def _inspect(binary, *, rust, miss=False):
         return None, _failure(f"Cannot inspect the ray shader\n{report.log[:400]}")
     try:
         text = module.read_text()
-        symbol = vulkan_misses.entry(text) if miss else entry(text, rust=rust)
+        if stage in vulkan_hits.STAGES or stage == "plain-miss":
+            return (binary, vulkan_hits.entry(text, stage, rust=rust)), {}
+        if stage == "payload":
+            symbol, query = vulkan_payloads.entry(
+                text, scene_first=scene_first, rust=rust
+            )
+            return (binary, symbol, query), {}
+        symbol = (
+            vulkan_misses.entry(text) if stage == "miss" else entry(text, rust=rust)
+        )
     except InterfaceChanged as error:
         return None, _failure(str(error))
-    except (IndexError, KeyError, ValueError):
+    except (IndexError, KeyError, TypeError, ValueError):
         return None, _failure("Unrecognized ray shader disassembly")
     return (binary, symbol), {}
 
@@ -348,12 +381,20 @@ def expected(seed):
     )
 
 
-def _readback(runtime, launches, records, *, miss=False):
+def _readback(runtime, launches, records, *, stage="callable"):
     """A discrepancy is only a measurement after both replies from the same device."""
     import numpy as np
 
-    stage = "miss" if miss else "callable"
-    output_words = 12 if miss else 8
+    audit_name = "miss" if stage == "plain-miss" else stage
+    output_words = 12 if audit_name == "miss" or stage in vulkan_hits.STAGES else 8
+    oracle = {
+        "callable": expected,
+        "miss": vulkan_misses.expected,
+        "plain-miss": lambda seed: vulkan_misses.expected(seed, plain=True),
+        "payload": vulkan_payloads.expected,
+        "report": lambda seed: vulkan_hits.expected("report", seed),
+        "attributes": lambda seed: vulkan_hits.expected("attributes", seed),
+    }[stage]
     size = output_words + 34
     if (
         tuple(seed for seed, _ in launches) != tuple(map(_word, _SEEDS))
@@ -385,7 +426,7 @@ def _readback(runtime, launches, records, *, miss=False):
             )
         identity = device
         output = job.parent / "caller.bin"
-        audit = job.parent / f"{stage}.bin"
+        audit = job.parent / f"{audit_name}.bin"
         if not output.is_file() or not audit.is_file():
             return None, _failure(f"Missing caller result or {stage} trace")
         data = output.read_bytes()
@@ -393,7 +434,7 @@ def _readback(runtime, launches, records, *, miss=False):
         if (len(data), len(trace)) != (output_words * 4, 136):
             return None, _failure(f"Incomplete caller result or {stage} trace")
         observed.extend(struct.unpack(f"<{size}I", data + trace))
-        wanted.extend(vulkan_misses.expected(seed) if miss else expected(seed))
+        wanted.extend(oracle(seed))
 
     for i, (expected_word, actual) in enumerate(zip(wanted, observed, strict=True)):
         if actual != expected_word:
@@ -416,16 +457,89 @@ def _readback(runtime, launches, records, *, miss=False):
     )
 
 
-def run(items, runtime, device, root, lower, fixture, *, miss=False):
+def _fixtures(root, stage, fixture):
+    from tests.conformance import vulkan_callable, vulkan_hit, vulkan_miss
+
+    sources = {
+        "callable": [("rcall", vulkan_callable.SHADER)],
+        "miss": [("rgen", vulkan_miss.CALLER)],
+        "plain-miss": [("rgen", vulkan_miss.PLAIN_CALLER)],
+        "payload": [("rmiss", vulkan_miss.OBSERVER)],
+        "report": [
+            ("rgen", vulkan_hit.CALLER),
+            ("rmiss", vulkan_hit.MISS),
+            ("rchit", vulkan_hit.CLOSEST),
+        ],
+        "attributes": [
+            ("rgen", vulkan_hit.CALLER),
+            ("rmiss", vulkan_hit.MISS),
+            ("rint", vulkan_hit.INTERSECTION),
+        ],
+    }[stage]
+    fixed = []
+    for suffix, shader in sources:
+        module, reason = fixture(
+            root / f"observer-{suffix}.{suffix}",
+            shader,
+            environment=validators.SPIRV_1_4_ENVIRONMENT,
+        )
+        if not module:
+            return None, reason
+        fixed.append(module)
+    return fixed, ""
+
+
+def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
+    from tests.conformance import vulkan_callable, vulkan_hit, vulkan_miss
+
+    binary, symbol, *options = module
+    if stage in vulkan_hits.STAGES:
+        caller, miss, observer = fixed
+        intersection, closest = (
+            (binary, observer) if stage == "report" else (observer, binary)
+        )
+        return vulkan_hit.launch(
+            directory,
+            runtime,
+            caller,
+            miss,
+            intersection,
+            closest,
+            symbol,
+            seed,
+            stage=stage,
+            vulkan_memory_model=rust,
+        )
+
+    (observer,) = fixed
+    if stage == "payload":
+        (query,) = options
+        return vulkan_miss.payload(
+            directory,
+            runtime,
+            binary,
+            symbol,
+            observer,
+            seed,
+            vulkan_memory_model=rust,
+            scene_first=scene_first,
+            ray_query=query,
+        )
+    if stage in ("miss", "plain-miss"):
+        return vulkan_miss.stage(
+            directory, runtime, observer, symbol, binary, seed, vulkan_memory_model=rust
+        )
+    return vulkan_callable.stage(
+        directory, runtime, binary, symbol, observer, seed, vulkan_memory_model=rust
+    )
+
+
+def run(items, runtime, device, root, lower, fixture, *, stage="callable"):
     """Reuse immutable compiled modules only. Each launch gets two fresh buffers."""
-    from tests.conformance import runtimes, vulkan_callable, vulkan_miss
+    from tests.conformance import runtimes
 
     root.mkdir()
-    fixed, reason = fixture(
-        root / ("observer.rgen" if miss else "observer.rcall"),
-        vulkan_miss.CALLER if miss else vulkan_callable.SHADER,
-        environment=validators.SPIRV_1_4_ENVIRONMENT,
-    )
+    fixed, reason = _fixtures(root, stage, fixture)
     modules, records, launches, outputs = {}, {}, {}, {}
     for index, row in items:
         native = row.feature.language
@@ -440,33 +554,34 @@ def run(items, runtime, device, root, lower, fixture, *, miss=False):
                 records[label] = _failure("Missing one of the ray tracing sources")
                 continue
             profile = row.partner_target if part and row.into else row.feature.target
-            key = (language, row.sources[part], profile)
+            scene_first = stage == "payload" and vulkan_payloads.scene_first(row, part)
+            key = (language, row.sources[part], profile, scene_first)
             if key not in modules:
                 modules[key] = _compile(
-                    root / label, language, row.sources[part], lower, profile, miss=miss
+                    root / label,
+                    language,
+                    row.sources[part],
+                    lower,
+                    profile,
+                    stage=stage,
+                    scene_first=scene_first,
                 )
             module, failure = modules[key]
             if not module:
                 records[label] = failure
                 continue
-            binary, symbol = module
-            # Bind the inspected module at its original entry. The fixed shader
-            # always uses main, in the other slot of the ray tracing pipeline.
-            if miss:
-                prepare, caller, secondary = vulkan_miss.stage, fixed, binary
-            else:
-                prepare, caller, secondary = vulkan_callable.stage, binary, fixed
             launches[label] = [
                 (
                     seed,
-                    prepare(
+                    _launch(
                         root / f"{label}-{seed:08x}",
                         runtime,
-                        caller,
-                        symbol,
-                        secondary,
+                        fixed,
+                        module,
+                        stage,
                         seed,
-                        vulkan_memory_model=language == "rust",
+                        language == "rust",
+                        scene_first,
                     ),
                 )
                 for seed in map(_word, _SEEDS)
@@ -477,7 +592,7 @@ def run(items, runtime, device, root, lower, fixture, *, miss=False):
         responses = dict(zip(jobs, results)) if len(results) == len(jobs) else {}
         for label, pair in launches.items():
             outputs[label], records[label] = _readback(
-                runtime, pair, responses, miss=miss
+                runtime, pair, responses, stage=stage
             )
 
     found = {}
@@ -494,7 +609,7 @@ def run(items, runtime, device, root, lower, fixture, *, miss=False):
         ):
             target = _failure(
                 "The ray programs ran on different Vulkan devices"
-                if miss
+                if stage in ("miss", "plain-miss") or stage in vulkan_hits.STAGES
                 else "The ray callers ran on different Vulkan devices"
             )
         found[index] = (
