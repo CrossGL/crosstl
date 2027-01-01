@@ -213,3 +213,36 @@ def test_vector_scalar_native_gate_is_required_on_every_target():
             workflow_text.workflow_event_path_filters(workflow, event),
             "tests/test_translator/test_metal_vector_scalar_arithmetic.py",
         )
+
+
+@pytest.mark.parametrize(
+    "operation, conversions",
+    [
+        ("v / u", 1),
+        ("u / v", 1),
+        ("v + i", 0),
+        ("i - u", 0),
+        ("v / v", 0),
+        ("v /= u", 1),
+    ],
+)
+def test_metal_conversion_infers_each_operand_once(monkeypatch, operation, conversions):
+    from crosstl.translator import ast as A
+    from crosstl.translator import parse
+    from crosstl.translator.semantics.hub_types import TypeScope
+    from crosstl.translator.semantics.metal_vector_scalar_operands import (
+        convert_metal_vector_scalar_operands,
+    )
+
+    program = parse(f"shader K {{ void f(ivec2 v, uint u, int i) {{ {operation}; }} }}")
+    reads = []
+    original = TypeScope.infer
+
+    def record(self, expr):
+        if isinstance(expr, A.IdentifierNode):
+            reads.append(expr.name)
+        return original(self, expr)
+
+    monkeypatch.setattr(TypeScope, "infer", record)
+    assert convert_metal_vector_scalar_operands(program, "metal") == conversions
+    assert sorted(reads) == sorted(operation.split()[::2])

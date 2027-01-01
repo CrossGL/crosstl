@@ -70,11 +70,17 @@ class _VectorScalarOperands(ScopedWalker):
         super().__init__(program)
         self.converted = 0
 
-    def _convert(self, node, vector_slot, scalar_slot):
-        name = _conversion(
-            self.scope.infer(getattr(node, vector_slot)),
-            self.scope.infer(getattr(node, scalar_slot)),
-        )
+    def _convert(self, node, vector_slot, scalar_slot, *, either_side=False):
+        vector = self.scope.infer(getattr(node, vector_slot))
+        if vector is None:
+            return False
+        scalar = self.scope.infer(getattr(node, scalar_slot))
+        # A binary operation can have the scalar on the left. Never swap
+        # the operands themselves or convert the target of an assignment.
+        if either_side and vector.lanes == 1:
+            vector, scalar = scalar, vector
+            scalar_slot = vector_slot
+        name = _conversion(vector, scalar)
         if name is None:
             return False
         setattr(node, scalar_slot, call(name, [getattr(node, scalar_slot)]))
@@ -83,8 +89,7 @@ class _VectorScalarOperands(ScopedWalker):
 
     def visit(self, node):
         if isinstance(node, A.BinaryOpNode) and node.op in _CONVERTING_OPERATORS:
-            if not self._convert(node, "left", "right"):
-                self._convert(node, "right", "left")
+            self._convert(node, "left", "right", either_side=True)
         elif (
             isinstance(node, A.AssignmentNode) and node.operator in _COMPOUND_OPERATORS
         ):
