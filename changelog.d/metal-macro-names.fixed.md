@@ -1,2 +1,0 @@
-- Metal output no longer declares names that Metal defines as macros (`FLT_MAX`, `INFINITY`, `INT_MAX`, `M_PI_F`), or constants and structures named like Metal functions (`all`, `step`), which its compiler rejects.
-- A loop over the elements of an array parameter uses an index in Metal output, since the parameter is a pointer there.

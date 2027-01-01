@@ -1,4 +1,0 @@
-- A write to the variable that a conditional chooses, such as `(left ? low : high) = middle` or `(c ? a : b).x += 1` in Metal, CUDA and HIP, reaches that variable in HLSL, GLSL, WGSL, Slang, SPIR-V, OpenCL C, Rust and Mojo output. WGSL output wrote to a copy, GLSL, HLSL and Slang output did not compile, and SPIR-V output was refused. References to such a variable, calls that receive one and methods called on one work too.
-- Metal output keeps the parentheses of such a target: `c ? p : q = 4` assigned to `q` alone.
-- A Metal lambda that writes to a captured variable through a reference or a conditional changes the variable, not a copy.
-- HLSL output reads a member or an element of a chosen structure or array in both branches, where it was refused.

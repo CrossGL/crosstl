@@ -1,1 +1,0 @@
-Buffers and local variables of CUDA, HIP and OpenCL unions that are longer than their alignment, such as `union { float f[4]; half h[8]; }`, translate to every target. They were refused unless a vector had the size of the union.

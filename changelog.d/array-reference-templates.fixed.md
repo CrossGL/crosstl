@@ -1,2 +1,0 @@
-- Metal function templates that take an array by reference and deduce its length, such as `template <typename T, int N> T total(thread const T (&x)[N])`, are translated for every target. They were refused before unless the output was Metal.
-- HLSL output passes an array to a function's pointer parameter also where an array of another type or length in an outer block has the same name.

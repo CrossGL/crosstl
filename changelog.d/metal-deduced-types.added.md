@@ -1,1 +1,0 @@
-Metal functions and variables declared `auto` get the type of the value that they return or hold, so member functions of such an object translate. `decltype` of a variable can be a template argument, also inside a lambda, as in MLX's gated delta kernels.

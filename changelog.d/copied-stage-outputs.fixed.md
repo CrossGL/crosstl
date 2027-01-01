@@ -1,1 +1,0 @@
-- Declare a vertex or fragment output structure in GLSL output when the entry point copies it, as in `V q = o; return q;`, or fills one inside a block. HLSL input indexes a matrix of an `out` structure by row, as it does any other matrix.

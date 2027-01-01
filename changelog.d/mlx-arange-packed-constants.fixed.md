@@ -1,1 +1,0 @@
-Upload MLX arange starts and steps as reflected OpenGL uniform blocks for 8-bit and 16-bit integers and half precision. Preserve signed low bits and half encodings, and verify the padding in integer dispatch traces.

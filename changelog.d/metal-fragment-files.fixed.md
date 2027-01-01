@@ -1,3 +1,0 @@
-- WGSL output of a Metal file whose functions read one buffer index as a vector and as structures of different layouts gives each function its own buffer.
-- Slang output keeps the type of a texture when a number elsewhere in the program has its name.
-- HLSL output names its entry point `PSMain_2` when the program has a structure or a constant called `PSMain`, and does the same for the other stages.

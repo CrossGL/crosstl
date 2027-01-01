@@ -1,1 +1,0 @@
-- Rust shaders can keep calls to helpers that read a small array through a bounded bit mask. This avoids a bounds check that forced rust-gpu to inline every call and could exhaust the compiler on nested Metal methods.

@@ -1,1 +1,0 @@
-Vulkan coverage now checks the point positions emitted by geometry shaders on point, line, triangle and adjacency inputs. Each native shader must match the expected pixels before its translation can pass.

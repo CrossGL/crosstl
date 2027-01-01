@@ -1,1 +1,0 @@
-CUDA and HIP programs with concrete kernels can now include unused static kernel templates whose function tables refer to unsupported device helpers. The importer still checks helpers reached by launched or explicitly instantiated kernels.

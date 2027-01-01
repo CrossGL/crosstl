@@ -1,3 +1,0 @@
-- Geometry shaders whose vertices hold structures, arrays or matrices are translated to GLSL, SPIR-V and Rust, which refused them, and Metal output gives each innermost member a varying of its own. Hull and domain shaders may have structures in their control points and patch constants too.
-- A hull shader names its patch-constant function correctly when that function gets another name, for example because a patch constant has the same one. HLSL, GLSL and SPIR-V output refused such a program.
-- Rust output declares a per-vertex input that is an array as `[[Vec4; 2]; 3]`, with the vertices outside. It had the sizes the other way round.

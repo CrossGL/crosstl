@@ -1,2 +1,0 @@
-- Metal input: `static_assert(sizeof(S) == 32)` and `alignof(S)` are checked for a structure with enumerations, bit-fields or array sizes from constants (`uint a[N]`), instead of being refused for targets other than Metal.
-- HLSL input: a bit-field may have an enumeration as its type (`Kind kind : 5;`), which was refused.

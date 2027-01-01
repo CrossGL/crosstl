@@ -1,1 +1,0 @@
-The CUDA importer reads a namespace whose name is in capitals, such as `namespace NS { ... }`. It took the name for a macro and skipped the whole block, so kernels in it were missing, and `NS::K` could become another `K`.

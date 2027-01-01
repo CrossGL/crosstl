@@ -1,1 +1,0 @@
-WGSL fragment shaders can compare with a depth texture at a chosen mip level, with a gradient or with a bias: HLSL's `SampleCmpLevel`, `SampleCmpGrad` and `SampleCmpBias`, Metal's `sample_compare` with `level`, `gradient2d` or `bias`, and GLSL's `textureLod` and `textureGrad` on shadow samplers. A bias also works on 1D textures.

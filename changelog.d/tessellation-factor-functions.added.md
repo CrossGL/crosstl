@@ -1,1 +1,0 @@
-- HLSL's `Process*TessFactors*` functions, which round tessellation factors as the tessellator will, are defined in GLSL, SPIR-V and every other output but HLSL and Slang.

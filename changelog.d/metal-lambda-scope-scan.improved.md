@@ -1,1 +1,0 @@
-Skip ordinary calls when finding Metal declarations captured by a lambda. The scope scan now recognizes control statements from the preceding keyword without copying and searching the entire function prefix at each parenthesis.

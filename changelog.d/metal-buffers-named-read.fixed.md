@@ -1,1 +1,0 @@
-- Metal parameters named `read`, `write` or `read_write`, such as `device float* write [[buffer(1)]]`, translate. They were refused where an attribute followed the name.

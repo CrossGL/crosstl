@@ -1,1 +1,0 @@
-SPIR-V ray tracing shaders can pass an `accelerationStructureEXT` scene to a helper that takes a `RaytracingAccelerationStructure`. Both spellings share one type, and the entry point lists the scene variable instead of a temporary handle.

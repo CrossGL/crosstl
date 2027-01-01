@@ -1,1 +1,0 @@
-WGSL output takes Metal's `atomic_thread_fence` and the atomic functions that order memory, such as `atomic_fetch_add(&total, 1)`. A fence becomes `storageBarrier()`, `workgroupBarrier()` or `textureBarrier()` for the memory that the program has.

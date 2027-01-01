@@ -1,1 +1,0 @@
-- HLSL output declares the position of a pixel shader with conservative depth as `linear centroid`, as Direct3D asks for.

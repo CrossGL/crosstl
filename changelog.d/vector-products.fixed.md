@@ -1,1 +1,0 @@
-HLSL's and Slang's `mul(a, b)` of two vectors is their dot product again. In Slang it was read as a product by component. In HLSL that happened when an operand was a sample of a texture, a swizzle of a computed value or a row of a computed matrix. The values were wrong on every target.

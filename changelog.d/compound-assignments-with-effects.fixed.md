@@ -1,1 +1,0 @@
-`total += next()`, where `next()` changes `total`, keeps that change in WGSL and SPIR-V output, as CrossGL, GLSL, HLSL and C++ define it. From WGSL, where the old value of `total` counts, other targets now compute the same result.

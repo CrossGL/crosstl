@@ -1,1 +1,0 @@
-- Programs with a pointer variable into a buffer of three-component vectors (HLSL output), or to one of several buffers (HLSL and GLSL output), are no longer translated twice. PyTorch's reductions to HLSL take a fifth less time.

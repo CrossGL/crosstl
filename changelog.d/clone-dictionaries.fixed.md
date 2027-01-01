@@ -1,1 +1,0 @@
-- Keep bindings of struct patterns, stage entries and empty call arguments independent when rewriting a copy of a shader.

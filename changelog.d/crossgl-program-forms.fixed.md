@@ -1,4 +1,0 @@
-- Slang output gives a helper's `buffer T* name` parameter the structured buffer it receives. It was a device pointer, which slangc refuses for a bound buffer.
-- Slang output renames an entry point that shares its name with a function of Slang's core module, such as `step`, which `slangc -entry` cannot find, to `step_entry`.
-- WGSL output stores the `bool` values of loose uniforms, and of the structures in them, as `u32`, which WGSL can share with the host.
-- Slang output renames variables, functions, members and types that are named like a Slang keyword, such as `new` or `defer`.

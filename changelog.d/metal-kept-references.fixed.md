@@ -1,1 +1,0 @@
-- Metal: writes through a pointer that a constructor or a returned structure keeps to a part of a reference argument (`Frag(thread Result& r) : color(&r.color) {}`) reach the caller in HLSL, GLSL, SPIR-V, WGSL and Slang output. They went to a copy.

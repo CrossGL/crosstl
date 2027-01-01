@@ -1,1 +1,0 @@
-- Metal output: integers that a vertex shader hands to a fragment shader are `[[flat]]` also when the HLSL or CrossGL source leaves `nointerpolation` or `flat` out.

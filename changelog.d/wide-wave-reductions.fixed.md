@@ -1,1 +1,0 @@
-Sums, products, minima, maxima and scans of 64-bit integers over a subgroup work in Metal, WGSL and OpenGL output, whose own functions take 32-bit integers. Metal and OpenGL output called a function that does not exist, and WGSL output refused the program.

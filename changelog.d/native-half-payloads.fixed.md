@@ -1,1 +1,0 @@
-Preserve binary16 bit patterns, including the sign and payload of a NaN, when emitting half bit casts for OpenGL, DirectX, Slang and Metal. Explicit numeric conversions still round before their bits are read.

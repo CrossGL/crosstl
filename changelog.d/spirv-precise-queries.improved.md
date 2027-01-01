@@ -1,1 +1,0 @@
-Skip the resource-aggregate walk for graphics shaders and compute libraries without a single selected kernel. SPIR-V emission now avoids building a dependency graph when a function has no precise values to track.

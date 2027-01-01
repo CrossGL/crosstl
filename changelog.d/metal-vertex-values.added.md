@@ -1,1 +1,0 @@
-- Metal output receives `pervertexEXT` inputs and those that `GetAttributeAtVertex` reads as Metal 4's `vertex_value<T>`, and Metal input reads `vertex_value<T>` for every target.

@@ -1,1 +1,0 @@
-CUDA and HIP structures with default member values now get them when a kernel declares them under a local type name (`typedef Tile<4> Local;`) and in arrays with several dimensions or a constant as their size.

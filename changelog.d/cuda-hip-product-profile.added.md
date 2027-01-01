@@ -1,1 +1,0 @@
-CUDA and HIP projects can select gradual underflow or signed flush-to-zero for scalar binary32 products, including `__fmul_rn`, with `binary32_multiplication_profile`. Native multiplication remains the default.

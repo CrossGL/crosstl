@@ -1,1 +1,0 @@
-- GLSL output declares an interface structure that a stage function uses for a variable inside a branch or a loop with a branch. The structure was missing and the shader did not compile.

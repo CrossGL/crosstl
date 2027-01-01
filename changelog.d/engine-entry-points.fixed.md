@@ -1,1 +1,0 @@
-HLSL input finds the vertex and pixel entry points of Unity (`#pragma vertex vert`) and Unreal Engine (`MainVS`, `MainPS`): a function that no other one calls, whose inputs and outputs all have semantics. Semantics on ray payloads and hit attributes are ignored, as DXC does.

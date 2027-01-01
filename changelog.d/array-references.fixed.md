@@ -1,2 +1,0 @@
-- Metal functions may assign a whole array through a reference, `void put(thread array<float, 4>& v, array<float, 4> w) { v = w; }`. The size and type of an array and the sizes of a matrix are deduced from the argument, `template <typename T, size_t N> T sum(thread const T (&v)[N])`, and `using Key = array<uint, 4>` names an array type. All were refused.
-- HLSL output of a function that takes a reference to a table of constants or to an array in a constant buffer compiles. It declared the parameter as a `StructuredBuffer`.

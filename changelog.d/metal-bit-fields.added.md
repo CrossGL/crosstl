@@ -1,2 +1,0 @@
-- Metal input: bit-fields (`uint kind : 4;`, `bool on : 1;`, `Mode mode : 2;`, unnamed `uint : 0;`) in structures, class templates and local structures, in the bytes that Metal gives them. An operand narrower than 32 bits is an `int`, as in C++. Metal's reader refused them.
-- CrossGL: `@bit_unit(8)` packs a `bool` bit-field into a byte instead of a 32-bit word.

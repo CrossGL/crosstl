@@ -1,1 +1,0 @@
-HLSL and Slang output declare an `invariant` stage output `precise`, so two shaders that compute a position with the same expressions keep giving it the same value. Before, the qualifier was dropped. Metal output keeps `[[invariant]]` for a position that is an output parameter of the entry point, as in Rust GPU shaders.

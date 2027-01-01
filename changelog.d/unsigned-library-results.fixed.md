@@ -1,1 +1,0 @@
-Results of library functions keep the sign of the source language in later arithmetic: Metal's texture sizes and OpenCL's `abs` are unsigned, Slang's `sign` is an integer, and HLSL's `1 << count` is unsigned when `count` is.

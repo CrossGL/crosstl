@@ -1,1 +1,0 @@
-Results of 8- and 16-bit integers (`min(a, b) - 9`, `simd_max(a) << 2`, `s.v * s.v`) take part in Metal, CUDA, HIP and OpenCL arithmetic as `int`, and choose the overload that takes `int`. Some targets computed them in the small type or as unsigned numbers.

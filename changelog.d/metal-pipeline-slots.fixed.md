@@ -1,3 +1,0 @@
-- Vulkan output gives the vertex and the fragment function of a Metal file different bindings for their own `[[buffer(0)]]`, `[[texture(0)]]` and so on, as the other targets do. They had one binding for two resources, which no pipeline can bind.
-- Metal files with several vertex or fragment functions that read a buffer at the same index through a cast pointer translate to Vulkan and WebGPU. They were refused for two resources at one binding.
-- Metal buffers that share an index under function constants of their own translate to HLSL, Vulkan and WebGPU also when one of them is read through a cast pointer.

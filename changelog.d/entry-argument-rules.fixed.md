@@ -1,1 +1,0 @@
-When several kernels share a parameter name, CrossTL now selects sine and cosine helpers from each kernel’s own scalar, vector or buffer element type. This fixes incorrect lane counts and spurious integer errors in CUDA and OpenCL C programs.

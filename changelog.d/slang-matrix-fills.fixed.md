@@ -1,1 +1,0 @@
-- Slang input: a number that a matrix takes (`float2x3 m = 0;`, `m = x;`, `f(4)` for a matrix parameter, `return x;`, default members and arguments) fills all components, and a matrix of another element type is converted. SPIR-V, GLSL and WGSL output was invalid or refused.

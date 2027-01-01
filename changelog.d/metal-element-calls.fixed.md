@@ -1,1 +1,0 @@
-- Metal: `matrix(row, column) = x` with an `operator()` that returns a reference writes the element, also through `(*this)(row, column)`, and a constant object calls the `const` twin of such a method. Helper functions that no kernel calls no longer keep a call of such a method, which made the HLSL and GLSL invalid.

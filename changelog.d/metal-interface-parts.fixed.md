@@ -1,2 +1,0 @@
-- Keep what a shader writes to single columns and elements of an interface structure's matrices and arrays in Metal output, also in GLSL interface blocks: such writes were lost or refused.
-- Return an entry point's `out` structure in SPIR-V, Metal and WGSL output, which took it as an input, and gather matrices and arrays that an entry point has as parameters into a structure in Metal and WGSL output, which cannot link them whole.

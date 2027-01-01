@@ -1,2 +1,0 @@
-- HLSL output: `sum += next(seed)` with a 64-bit `sum` and a function that changes its own variables or another argument was refused.
-- Metal input: `v[i] *= s` and `v[i] *= u` with operands of two types in one program, `v[i] /= c ? s : u`, and `(a < b) < c >> (d)`, which was read as the call of a template.
