@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import struct
 import subprocess
 from dataclasses import dataclass
 from functools import cache
@@ -92,7 +93,13 @@ _ES_PAIRS = {
     "sample-mask-input": "BuiltIn.SampleMask",
     "sample-interpolation": "Decoration.Sample Capability.SampleRateShading",
 }
-_DEPTH_ATTACHMENT = (*_DEPTH, EARLY, _EARLY_DISCARD, "discard")
+# The depth-writing fragments use uv.x * 0.5 + 0.25. Discarding the
+# left half preserves the clear there and writes raster depth elsewhere.
+DEPTH_DRAWS = {
+    **dict.fromkeys(_DEPTH, (0.3125, 0.4375, 0.5625, 0.6875)),
+    "discard": (1.0, 1.0, 0.375, 0.375),
+}
+_DEPTH_ATTACHMENT = (*DEPTH_DRAWS, EARLY, _EARLY_DISCARD)
 PROBES = {
     **dict.fromkeys(_INTERPOLATION, "graphics"),
     "fragment": "stage",
@@ -541,13 +548,8 @@ def expected(
                     values.extend((v, u, 1, 1))
                 else:
                     values.extend((u, v, 0, 1))
-    if name in _DEPTH:
-        # The fragment writes uv.x * 0.5 + 0.25, regardless of raster depth.
-        values.extend([0.3125, 0.4375, 0.5625, 0.6875] * 4)
-    if name == "discard":
-        # Storing the clear color still writes raster depth. A discarded
-        # fragment leaves both attachments untouched.
-        values.extend([1.0, 1.0, 0.375, 0.375] * 4)
+    if name in DEPTH_DRAWS:
+        values.extend(DEPTH_DRAWS[name] * 4)
     if name in (EARLY, _EARLY_DISCARD):
         # Early tests write the raster depth even where the color was discarded.
         values.extend([0.375] * 16)
@@ -1175,11 +1177,103 @@ class _MeshReference:
             record["runtime"],
             record["device"],
         )
-        digest = hashlib.sha256()
-        for data in (*map(str.encode, fields), *binaries, expected, actual):
-            digest.update(len(data).to_bytes(8, "big"))
-            digest.update(data)
-        return digest.hexdigest()
+        return _draw_digest(fields, *binaries, expected, actual)
+
+
+def _draw_digest(fields, *buffers):
+    digest = hashlib.sha256()
+    for data in (*map(str.encode, fields), *buffers):
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def fragment_reference(source, target, category, name, detail):
+    """Recognize the exact native depth diagnostic without loading a graphics driver."""
+    if name not in DEPTH_DRAWS or category != PROBES[name] or source == target:
+        return False
+    for language in (source, target):
+        profile = rustgpu.DRAW_PROFILES.get(name, "") if language == "rust" else ""
+        if not _supported(language, profile, name, paired=True):
+            return False
+    match = re.fullmatch(
+        r"depth pixel \(([0-3]), [0-3]\): expected (0x[0-9a-f]{8}), observed (0x[0-9a-f]{8}) "
+        rf"\(Vulkan fragment reference {source} {name} [0-9a-f]{{64}}\)",
+        detail,
+    )
+    if not match or match[2] == match[3]:
+        return False
+    expected = struct.pack("<f", DEPTH_DRAWS[name][int(match[1])])
+    return int(match[2], 16) == int.from_bytes(expected, "little")
+
+
+@dataclass(frozen=True)
+class _FragmentReference:
+    """Identify the native draw independently of its translation."""
+
+    language: str
+    source: str
+    profile: str
+    module: _Module
+    vertex: Path
+
+    def receipt(self, name, record, expected, actual):
+        if (
+            name not in DEPTH_DRAWS
+            or not _supported(self.language, self.profile, name, paired=True)
+            or not self.source.strip()
+            or not self.module.symbol
+            or record.get("runtime") != "vulkan-lavapipe"
+            or not isinstance(record.get("device"), str)
+            or not record["device"].strip()
+            or len(expected) != 320
+            or len(actual) != len(expected)
+            or actual[:256] != expected[:256]
+            or actual == expected
+        ):
+            return ""
+        tools = tuple(
+            dict.fromkeys(
+                (
+                    *compilers(self.language, name),
+                    "glslangValidator",
+                    "spirv-dis",
+                    "spirv-as",
+                    "spirv-val",
+                )
+            )
+        )
+        try:
+            versions = tuple(validators.version(tool) for tool in tools)
+            fragment = self.module.binary.read_bytes()
+            vertex = self.vertex.read_bytes()
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            return ""
+        if not (
+            vertex
+            and fragment
+            and all(isinstance(value, str) and value.strip() for value in versions)
+            and (
+                self.language != "rust"
+                or re.fullmatch(r"rust-gpu [^?()\s]+ \(rustc .+\)", versions[0])
+            )
+        ):
+            return ""
+        fields = (
+            name,
+            self.language,
+            self.source,
+            self.profile,
+            *rustgpu.DRAW_FLAGS.get(self.profile, ()),
+            *tools,
+            *versions,
+            self.module.symbol,
+            str(self.module.geometry),
+            str(self.module.parameters),
+            record["runtime"],
+            record["device"],
+        )
+        return _draw_digest(fields, fragment, vertex, expected, actual)
 
 
 def _module(
@@ -1610,12 +1704,16 @@ def _readback(
                 plane = "view"
             label = f"{plane} {target} pixel ({pixel%4}, {pixel//4}) component {i%4}"
         reason = f"{label}: expected {inputs[i]:#010x}, observed {words[i]:#010x}"
-        if (
-            language == "rust"
-            and reference
-            and (receipt := reference.receipt(name, record, inputs.tobytes(), data))
+        if reference and (
+            receipt := reference.receipt(name, record, inputs.tobytes(), data)
         ):
-            reason += f" (mesh reference {receipt})"
+            if isinstance(reference, _FragmentReference):
+                if reference.language == language:
+                    reason += (
+                        f" (Vulkan fragment reference {language} {name} {receipt})"
+                    )
+            elif language == "rust":
+                reason += f" (mesh reference {receipt})"
         return dict(
             outcome="diverged",
             numericalMatch=False,
@@ -2078,6 +2176,10 @@ def run(items, selection, root: Path):
                     or name == "stencil-export"
                     or _helper_query(name, language)
                     else ""
+                )
+            if side == "native" and name in DEPTH_DRAWS and not route:
+                references[label] = _FragmentReference(
+                    language, text, profile, module, vertex
                 )
             job = vulkan_draw.stage(
                 root / label,
