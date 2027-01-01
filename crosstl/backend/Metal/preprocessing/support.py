@@ -619,6 +619,8 @@ class _MetalContainingSpanLookup:
     boundaries: Optional[List[int]]
     containing_spans: Optional[List[Optional[Tuple[int, int]]]]
     # Every start and end, sorted: ``_containing_span`` is constant between them.
+    # For nested spans in source order, the greatest end through each index.
+    prefix_ends: Optional[List[int]] = None
 
 
 @dataclass(frozen=True)
