@@ -287,7 +287,7 @@ def test_discard_requires_both_backgrounds_and_the_stored_half():
         assert not result.runtime and "incomplete readback" in result.unrun
 
 
-def test_webgl_draws_and_transform_feedback_in_both_directions():
+def test_webgl_draws_and_transform_feedback_in_both_directions(isolated_webgl):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
     assert set(_MUTATIONS) == webgl.VERTEX | webgl.FRAGMENT
@@ -539,7 +539,9 @@ def _chain_faults(rows):
                 yield replace(row, sources=(native, altered)), slot
 
 
-def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
+def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout(
+    isolated_webgl,
+):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
 
@@ -712,7 +714,7 @@ def _check_uniform_mutations(category, mutations, *, output_mutations=()):
         assert f"Component {slot} " in result.detail
 
 
-def test_webgl_checks_control_flow_and_writebacks():
+def test_webgl_checks_control_flow_and_writebacks(isolated_webgl):
     # Mutate one branch, the unwritten sentinel, and two writebacks without
     # changing either shader's scalar projection for the writeback cases.
     mutations = [
@@ -745,7 +747,7 @@ def test_webgl_checks_control_flow_and_writebacks():
     )
 
 
-def test_webgl_checks_value_copies_and_indexed_lanes():
+def test_webgl_checks_value_copies_and_indexed_lanes(isolated_webgl):
     # Each bit flip is lost from the scalar sum on the chosen input. The
     # color channel must reveal it even if all other components are correct.
     def flip(field, sample, channel):
@@ -852,7 +854,7 @@ def test_webgl_functions_only_project_observable_rows():
     assert all(set(examples["equal"][1][i::4]) == {0, 1} for i in range(3))
 
 
-def test_webgl_vector_lanes_matrix_columns_and_out_arguments():
+def test_webgl_vector_lanes_matrix_columns_and_out_arguments(isolated_webgl):
     mutations = [
         ("floor", "outp[i] = r;", "outp[i] = r.zxy;", 0),
         ("dFdx", "dFdx(", "dFdy(", 0),
@@ -975,7 +977,7 @@ def test_webgl_parameter_blocks_require_a_complete_row_and_the_expected_stage():
         assert len(values) == 64 and len(set(values[::4])) > 1
 
 
-def test_webgl_parameter_values_and_reflected_layouts():
+def test_webgl_parameter_values_and_reflected_layouts(isolated_webgl):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
     rows = {
@@ -1094,7 +1096,7 @@ def test_webgl_texture_rows_require_the_expected_stage_and_exact_overload():
                 assert 0 <= x < x + 1 < 8 >> level and 0 <= y - 1 < y < 4 >> level
 
 
-def test_webgl_texture_bindings_projections_mips_and_texels():
+def test_webgl_texture_bindings_projections_mips_and_texels(isolated_webgl):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
     rows = {
@@ -1220,7 +1222,7 @@ def test_webgl_invariant_requires_the_same_live_position_member():
         assert webgl_invariant.position(unreadable) is None
 
 
-def test_webgl_invariance_is_checked_even_when_positions_match():
+def test_webgl_invariance_is_checked_even_when_positions_match(isolated_webgl):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
     from tools.coverage import issues, report

@@ -20,7 +20,7 @@ def _catalog(language):
 
 
 @pytest.fixture(autouse=True)
-def _fresh_compiler_cache(monkeypatch, tmp_path):
+def _fresh_compiler_cache(monkeypatch, tmp_path, isolated_webgl):
     # Both GL targets compile the same native WebGL originals and projections.
     # Use the normal source, compiler, stage and profile key for this test only.
     # Every browser or Mesa batch still starts with a fresh context.

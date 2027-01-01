@@ -231,6 +231,15 @@ def _samples(feature):
     }
 
 
+def _run_browser(command, body, env, *, timeout):
+    process = subprocess.run(
+        command, input=body, text=True, capture_output=True, env=env, timeout=timeout
+    )
+    if process.returncode:
+        raise RuntimeError(process.stderr[:600] or "the WebGL 2 worker stopped")
+    return json.loads(process.stdout)
+
+
 def _readbacks(items):
     configured = os.environ.get(PACKAGE)
     node = shutil.which("node")
@@ -267,17 +276,8 @@ def _readbacks(items):
     env = os.environ.copy()
     for key in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
         env.pop(key, None)
-    process = subprocess.run(
-        [node, str(SCRIPT), configured, chrome],
-        input=json.dumps({"requests": requests, "positions": _POSITIONS}),
-        text=True,
-        capture_output=True,
-        env=env,
-        timeout=60,
-    )
-    if process.returncode:
-        raise RuntimeError(process.stderr[:600] or "the WebGL 2 worker stopped")
-    data = json.loads(process.stdout)
+    body = json.dumps({"requests": requests, "positions": _POSITIONS})
+    data = _run_browser([node, str(SCRIPT), configured, chrome], body, env, timeout=60)
     if not isinstance(data, dict):
         raise RuntimeError("incomplete WebGL 2 results")
     version, renderer, browser = data["version"], data["renderer"], data["browser"]

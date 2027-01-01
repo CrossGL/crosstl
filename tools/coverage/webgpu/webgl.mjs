@@ -1,22 +1,37 @@
 // Draw the unmodified probes on a real WebGL 2 context. The page has no network access.
 // Shader text is data passed to shaderSource, never part of the page's JavaScript.
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const { chromium } = await import(pathToFileURL(join(process.argv[2], 'index.mjs')).href);
-const inputs = JSON.parse(readFileSync(0, 'utf8'));
-const browser = await chromium.launch({
-  executablePath: process.argv[3] || undefined, headless: true, chromiumSandbox: true,
-  args: ['--use-gl=angle', '--use-angle=swiftshader', '--host-resolver-rules=MAP * ~NOTFOUND'],
-});
-try {
+export async function openBrowser(playwright, chrome) {
+  const { chromium } = await import(pathToFileURL(join(playwright, 'index.mjs')).href);
+  return chromium.launch({
+    executablePath: chrome || undefined, headless: true, chromiumSandbox: true,
+    args: ['--use-gl=angle', '--use-angle=swiftshader', '--host-resolver-rules=MAP * ~NOTFOUND'],
+  });
+}
+
+export async function readPage(browser, inputs) {
+  // newPage creates a private context, disposed along with this page.
   const page = await browser.newPage();
-  await page.route('**/*', route => route.abort());
-  const result = await page.evaluate(draw, inputs);
-  console.log(JSON.stringify({ ...result, browser: browser.version() }));
-} finally {
-  await browser.close();
+  try {
+    await page.route('**/*', route => route.abort());
+    const result = await page.evaluate(draw, inputs);
+    return { ...result, browser: browser.version() };
+  } finally {
+    await page.close();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const inputs = JSON.parse(readFileSync(0, 'utf8'));
+  const browser = await openBrowser(process.argv[2], process.argv[3]);
+  try {
+    console.log(JSON.stringify(await readPage(browser, inputs)));
+  } finally {
+    await browser.close();
+  }
 }
 
 function draw({ requests, positions }) {
