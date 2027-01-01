@@ -1936,6 +1936,115 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
     assert finding.key == f"pair-check/wgsl/runtime/{other}"
 
 
+@pytest.mark.parametrize(
+    "name,category,word",
+    [
+        ("discard", "control-flow", "0x3f800000"),
+        ("fragment-depth", "graphics", "0x3ea00000"),
+    ],
+)
+def test_the_complete_vulkan_reference_keeps_separate_target_histories(
+    name, category, word
+):
+    runtime = "vulkan-lavapipe"
+    header = f"on {runtime}, its native probe diverged from the expected output"
+    damage = f"{header}\ndepth pixel (0, 0): expected {word}, observed 0x3ec00000"
+    reason = f"{damage} (Vulkan fragment reference gles {name} {'a'*64})"
+
+    def case(text):
+        return _supported(name, category=category, unrun=[text])
+
+    def check(*features):
+        return _matrix(
+            *[
+                _runtime_cell(target, feature, source="gles")
+                for target, feature in zip(("glsl", "hlsl", "wgsl", "slang"), features)
+            ]
+        )
+
+    failed = case(reason)
+    initial = check(*[failed] * 4)
+    (finding,) = initial.findings
+    assert finding.key == f"pair-check/gles/runtime/{runtime}"
+    assert items_of(finding.body) == {
+        f"runtime/{runtime}/gles/{target}/{category}/{name}"
+        for target in ("glsl", "hlsl", "wgsl", "slang")
+    }
+    issue = _issue(finding)
+    assert not _plan(initial, issue)
+    good = _supported(name, category=category, runtime=runtime)
+    assert not _plan(check(good, good, good), issue)
+    assert not _plan(check(good, good, good, good | {"runtime": ""}), issue)
+    assert not _plan(check(good, good, good, good | {"runtime": "d3d12-warp"}), issue)
+    (edit,) = _plan(check(good, good, good, failed), issue)
+    assert edit.kind == "edit" and items_of(edit.body) == {
+        f"runtime/{runtime}/gles/slang/{category}/{name}"
+    }
+    (close,) = _plan(check(good, good, good, good), issue)
+    assert close.kind == "close"
+    for other in (
+        reason.replace("a" * 64, "b" * 64),
+        reason.replace("(0, 0)", "(0, 1)"),
+        reason.replace("0x3ec00000", "0x3ec00001"),
+    ):
+        assert {f.key for f in check(failed, case(other)).findings} == {
+            f"pair-check/{t}/runtime/{runtime}" for t in ("glsl", "hlsl")
+        }
+    for missing in (
+        damage,
+        reason[:-1],
+        reason.replace("(0, 0)", "(4, 0)"),
+        reason.replace(word, "0x00000000"),
+        reason.replace(word, "0x3ec00000"),
+        reason.replace("gles", "wgsl"),
+        reason + " extra",
+        TRANSLATED,
+    ):
+        result = check(failed, case(missing))
+        assert {f.key for f in result.findings} == {
+            f"pair-check/{t}/runtime/{runtime}" for t in ("gles", "hlsl")
+        }
+
+
+def test_just_the_pixel_cannot_tie_a_vulkan_pair_to_a_direct_reference():
+    damage = (
+        "on vulkan-lavapipe, its native probe diverged from the expected output\n"
+        "depth pixel (3, 3): expected 0x3f300000, observed 0x3f300001"
+    )
+    complete = (
+        f"{damage} (Vulkan fragment reference glsl conservative-depth {'a' * 64})"
+    )
+
+    def feature(reason):
+        return _supported("conservative-depth", category="graphics", unrun=[reason])
+
+    def compare(direct, paired):
+        diagnosed = set()
+        probes.rows(
+            coverage_report(_row(feature(direct), language="glsl")),
+            "o/r",
+            diagnosed=diagnosed,
+        )
+        assert diagnosed
+        cell = _runtime_cell("hlsl", feature(paired), source="glsl")
+        return probes.matrix(
+            coverage_report() | {"pairs": [cell]}, "o/r", diagnosed=diagnosed
+        ).findings
+
+    assert not compare(complete, complete)
+    other = complete.replace("a" * 64, "b" * 64)
+    assert compare(complete, other)[0].key == "pair-check/glsl/runtime/vulkan-lavapipe"
+    for missing in (damage, complete[:-1], complete.replace("glsl", "hlsl")):
+        assert (
+            compare(missing, missing)[0].key
+            == "pair-check/hlsl/runtime/vulkan-lavapipe"
+        )
+        assert (
+            compare(complete, missing)[0].key
+            == "pair-check/hlsl/runtime/vulkan-lavapipe"
+        )
+
+
 def _mesh_failure(name="mesh-output-lines"):
     return _supported(
         name,

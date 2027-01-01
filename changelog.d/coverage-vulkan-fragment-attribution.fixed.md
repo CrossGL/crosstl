@@ -1,0 +1,1 @@
+The issue tracker now attributes a shared Vulkan depth mismatch to the original fragment shader when the compiler versions, shader binaries, device and full readback agree. It keeps separate diagnostics for incomplete evidence and failed translations.
