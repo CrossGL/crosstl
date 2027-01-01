@@ -641,7 +641,11 @@ def languages(result: Result) -> tuple[str, str]:
 
 def _compiler_languages(result: Result) -> tuple[str, ...]:
     """Include the intermediate compiler in reported versions and kept verdicts."""
-    if slang_dst.accepts(result):
+    if slang_dst.accepts(result) or (
+        result.into == "gles"
+        and vulkan_draws.slang_patch(result.feature.language, result.feature.name)
+        and gles_vulkan_pairs.accepts(result)
+    ):
         return "slang", "hlsl", result.into
     if (
         result.feature.language == "spirv"
@@ -2030,12 +2034,15 @@ def _execute(
                     # Do not dispatch a read that races another invocation's write.
                     # The native shader still has to pass an independent readback.
                     rebound[index] = LOST_BARRIER
-        if word_reference is None and scalar_operators.accepts(result.feature):
+        if word_reference is None and scalar_operators.accepts(
+            result.feature, runtime=runtime
+        ):
             name = result.feature.name
-            if names != scalar_operators.input_names(result.feature):
+            expected_names = scalar_operators.input_names(result.feature)
+            if names != expected_names:
                 skipped[index] = (
                     f"the {name} probe needs a float input"
-                    if name in ("swizzle", "matrix-resize")
+                    if expected_names == ("fin",)
                     else (
                         "the vector probe needs float and integer inputs"
                         if name in scalar_operators.MIXED_VECTORS
@@ -2061,7 +2068,7 @@ def _execute(
         if (
             word_reference is not None
             and result.feature.name not in scalar_operators.FLOAT_SUMMARIES
-            and result.feature.name not in ("swizzle", "matrix-resize")
+            and result.feature.name not in scalar_operators.NAMED_VECTOR_GROUPS
         ):
             within, floating = None, False
         elif _cell(result):

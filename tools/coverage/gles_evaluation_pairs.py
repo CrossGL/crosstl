@@ -16,8 +16,16 @@ GROUPS = {
     "tessellation-point-mode": "ExecutionMode.PointMode",
 }
 
+
 # Match the vertex and control stages in tests.conformance.vulkan_patches.
-_POSITIONS = tuple((i, i * i, 13 - 2 * i, 1 + i**3) for i in range(1, 13))
+def positions(input_points):
+    if input_points not in (3, 32):
+        raise ValueError("unsupported input patch size")
+    return tuple(
+        (i, i * i, 13 - 2 * i, 1 + i**3) for i in range(1, 4 * input_points + 1)
+    )
+
+
 _LEVELS = (0.25, 0.5, 1.0, 0.125, 0.75, 0.875)
 
 
@@ -105,13 +113,14 @@ def shape(source, name):
     return bool(re.fullmatch(r"[0-9.,()\-+*]+", expression))
 
 
-def _triangles(name):
+def _triangles(name, input_points=3):
     # llvmpipe starts at the second corner. Check the order on an independent
     # coordinate draw before using it. Never sort the outputs under test.
     x, y, z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
     order = (y, x, z) if name == "tessellation-winding-cw" else (y, z, x)
-    for start in range(0, len(_POSITIONS), 3):
-        a, b, c = _POSITIONS[start : start + 3]
+    points = positions(input_points)
+    for start in range(0, len(points), input_points):
+        a, b, c = points[start : start + 3]
         for i, j, k in order:
             coords = (i, j, k, a[3])
             if name == "tessellation-level-input":
@@ -138,11 +147,11 @@ def _domain_vertices(name):
             yield (x, y, 0, a[3]), tuple(x * u + y * v for u, v in zip(a, b))
 
 
-def _values(name, coordinates=False):
+def _values(name, coordinates=False, *, input_points=3):
     import numpy as np
 
     vertices = (
-        _triangles(name)
+        _triangles(name, input_points)
         if vulkan_tessellation.domain(name) == "triangles"
         else _domain_vertices(name)
     )
@@ -182,8 +191,8 @@ void main() {{
 """
 
 
-def read(driver, shader, name):
-    calibration = _values(name, coordinates=True)
+def calibrate(driver, name, *, input_points=3):
+    calibration = _values(name, coordinates=True, input_points=input_points)
     domain = vulkan_tessellation.domain(name)
     control = (
         gles_tessellation.control(name, levels=_LEVELS)
@@ -197,10 +206,14 @@ def read(driver, shader, name):
             source,
             name,
             len(calibration),
-            positions=_POSITIONS,
-            patch=(control, 3),
+            positions=positions(input_points),
+            patch=(control, input_points),
         )
 
     if feedback(gles_tessellation.coordinates(name)) != calibration.tobytes():
         raise RuntimeError("unverified ES patch coordinates, order or guard")
-    return feedback(shader)
+    return feedback
+
+
+def read(driver, shader, name):
+    return calibrate(driver, name)(shader)

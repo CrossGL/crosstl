@@ -175,6 +175,51 @@ produce true. These replace duplicate compute inputs and preserve
 every original mask. The host checks both input vectors and the
 conversion of true and false back to numbers.
 
+The HLSL, Slang, WGSL and Rust matrix-product probes check all four
+entries of the intermediate matrix. A wrong matrix can still act
+correctly on the single vector (1, f). Both that product and the
+row-vector times matrix probe check the two final components before
+accepting the original sum x + 2y. The row-vector probe excludes
+Rust because glam multiplies by a column vector. All terms are
+exact for inputs 0 through 15. A failed check writes 2048, outside
+the range of valid sums. The host checks the native sum independently.
+
+The same four languages retain the original six-term sum for compound
+matrix assignment. They check every entry after multiplication, scaling
+and subtraction, plus both components of the final row-vector product.
+This catches a mistake even if the next operation cancels it. The host
+expects 10,704,071 + 131,074f for integer inputs f from 0 through 15.
+All intermediate values and sums are exact in binary32. A failed check
+writes 16,777,216, well above the largest valid sum of 12,670,181.
+The existing comparison tolerance remains unchanged.
+
+For matrix negation the same four languages retain the weighted sum of
+five entries. Independent scalar checks read all eight entries of both
+negated matrices, including three entries absent from the sum. An error
+writes 4,194,304. The host expects −196,609f − 37,648 for integer inputs
+f from 0 through 15. The sum is exact in binary32 throughout this range.
+
+The same four languages check the two floating negations, two integer
+negations and two complements against the scalar inputs after the unary
+operator sum. A failed identity writes 16,777,216. Lavapipe combines the
+constant second components before subtracting the integer terms. The host
+checks that binary32 result independently. WARP keeps its original
+native comparison. Both devices still compare the translated sum with the
+live native output.
+
+The HLSL, Slang, Rust and WGSL vector-scalar arithmetic probes check
+all ten components after the original weighted sum. Opposing integer
+errors can cancel and rounding can hide a change to one floating-point
+component. The host preserves binary32 addition order while evaluating
+the integer contribution separately. A component mismatch writes
+16,777,216, above every sum for the bounded inputs.
+
+The vector-scalar product multiplies (f, 1) on the right by 4, then
+on the left by 0.5. A component swap in either product can leave the
+original sum unchanged. HLSL, Slang, Rust and WGSL keep the sum and
+check both products against scalar additions and constants. The host
+expects 2f + 2 in [−6, 10] and a failed component check writes 32.
+
 The HLSL, Slang, Rust and WGSL matrix-resize probes keep the
 weighted sum and check all 35 components of the four results. The sum
 misses 22 components and can hide a small change to the input. A
@@ -652,6 +697,15 @@ An alternative legal centroid leaves the comparison unmeasured. The pinned DXC V
 profile passes a temporary where an interpolation instruction requires an input variable,
 so HLSL retains its compiler checks without this draw.
 
+The invariant-position probes for GLSL, WGSL, Rust and SPIR-V use the Vulkan vertex
+reader. Multiplying all four components by a common factor can leave every projected
+pixel unchanged. A geometry stage therefore reads the four positions before division
+by W. Both modules must match all sixteen clip coordinates and leave the guard pixels
+untouched. The worker disassembles the validated binaries and requires `Invariant`
+on the written `BuiltIn Position` output or the corresponding member of the output
+block. A matching image alone cannot establish the qualifier. Naga preserves the
+source coordinate space during this capture.
+
 The two WGSL fragment sample-mask probes retain their WGSL compiler checks. Naga 30 emits a
 scalar SPIR-V `SampleMask` where Vulkan requires an array (`VUID-SampleMask-SampleMask-04359`).
 For these draws the harness runs naga's HLSL writer and passes its output unchanged to DXC
@@ -913,6 +967,13 @@ where required. The worker checks the linked input and output topology, maximum 
 invocation count before drawing. It compares every emitted position in order and the four
 untouched guard words with an independent host calculation. This also checks both invocations
 and all vertices of each line or triangle strip.
+
+For mixed OpenGL ES and Vulkan geometry pairs, both devices receive the same four
+primitives. With two invocations per point, the ES transform feedback buffer holds
+eight clip positions in order followed by four guards. Vulkan observes the ordered
+contributions of both overlapping points using a floating-point blend. The native
+program must match the expected values for its own API before a mismatch in the
+translation can be counted.
 
 Tessellation evaluation uses a companion control stage with one writer per patch constant.
 An independent draw measures the tessellator's input coordinates and primitive order. The

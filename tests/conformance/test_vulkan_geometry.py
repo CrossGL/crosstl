@@ -34,10 +34,16 @@ def test_other_draw_modes_cannot_use_a_geometry_probe(change):
         )
 
 
-@pytest.mark.parametrize("topology", vulkan_geometry.TOPOLOGIES)
+@pytest.mark.parametrize("topology", [*vulkan_geometry.TOPOLOGIES, "feedback"])
 def test_missing_geometry_support_never_falls_back_to_a_triangle(
     tmp_path, monkeypatch, topology
 ):
+    reason = (
+        "the device does not expose VK_EXT_transform_feedback"
+        if topology == "feedback"
+        else "the device has no geometry shader support"
+    )
+
     def unsupported(command, **kwargs):
         assert command[1:5] == [
             "--geometry-" + topology,
@@ -50,11 +56,11 @@ def test_missing_geometry_support_never_falls_back_to_a_triangle(
             tuple(command),
             "rejected",
             3,
-            "unavailable the device has no geometry shader support",
+            f"unavailable {reason}",
         )
 
     monkeypatch.setattr(native, "run", unsupported)
-    with pytest.raises(native.RuntimeUnavailable, match="no geometry shader support"):
+    with pytest.raises(native.RuntimeUnavailable, match=reason):
         native.execute_vulkan_draw(
             dict(
                 directory=tmp_path,
@@ -118,7 +124,8 @@ def _readback(tmp_path, topology, source):
     if not device.available:
         pytest.skip(device.reason)
     geometry = _module(tmp_path, "probe.geom", source)
-    vertex = _module(tmp_path, "probe.vert", vulkan_geometry.vertex(topology))
+    layout = "points" if topology == "feedback" else topology
+    vertex = _module(tmp_path, "probe.vert", vulkan_geometry.vertex(layout))
     fragment = _module(tmp_path, "probe.frag", vulkan_geometry.FRAGMENT)
     job = vulkan_draw.stage(
         tmp_path / "draw",
@@ -175,3 +182,55 @@ void main() {{
     assert (image == expected) == (
         count == 2 and scale == "gl_InvocationID + 1" and emit == "true"
     )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"geometry": None},
+        {"point": True},
+        {"depth": True},
+        {"colors": 2},
+        {"geometry_shader": True},
+    ],
+)
+def test_feedback_is_a_separate_geometry_draw(change):
+    with pytest.raises(ValueError):
+        native.execute_vulkan_draw(
+            dict(colors=1, route="feedback", geometry="g.spv") | change
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="set CROSSTL_CONFORMANCE_NATIVE=1 for a Vulkan draw",
+)
+@pytest.mark.parametrize("triangle", [False, True])
+@pytest.mark.parametrize("scale", [2.0, 4.0])
+def test_capture_scale_before_perspective_division(tmp_path, triangle, scale):
+    topology, count = ("triangle_strip", 3) if triangle else ("line_strip", 2)
+    source = f"""#version 450
+layout(points) in;
+layout({topology}, max_vertices = {count}) out;
+layout(location = 0) in vec4 position[];
+layout(xfb_buffer = 0, xfb_stride = 16) out;
+out gl_PerVertex {{
+    layout(xfb_offset = 0) vec4 gl_Position;
+}};
+void main() {{
+    gl_Position = position[0];
+    EmitVertex();
+    gl_Position = position[0] * {scale};
+    EmitVertex();
+    {"gl_Position = position[0] * 3.0; EmitVertex();" if triangle else ""}
+    EndPrimitive();
+}}
+"""
+    data = _readback(tmp_path, "feedback", source)
+    values = []
+    # The projected vertices coincide. Capture each clip position and
+    # verify the guards beyond the last vertex without using the raster.
+    for point in vulkan_geometry.positions("points"):
+        for factor in ((1, scale, 3) if triangle else (1, scale)):
+            values.extend(x * factor for x in point)
+    assert data == struct.pack("<64f", *(values + [-99.0] * (64 - len(values))))

@@ -10,6 +10,7 @@ from functools import cache
 
 from . import (
     gles_compute,
+    gles_control_pairs,
     gles_draw,
     gles_evaluation_pairs,
     gles_fragments,
@@ -26,7 +27,12 @@ from .model import PAIR, Feature
 
 _FEEDBACK = {
     name: module
-    for module in (gles_vertex_pairs, gles_geometry_pairs, gles_evaluation_pairs)
+    for module in (
+        gles_vertex_pairs,
+        gles_geometry_pairs,
+        gles_evaluation_pairs,
+        gles_control_pairs,
+    )
     for name in module.GROUPS
 }
 _VIEWPORT = "viewport-index"
@@ -54,6 +60,15 @@ def runtime(source, target, name, category):
         if category != "graphics":
             return ""
         partners = _PARTNERS
+    elif (
+        name in gles_control_pairs.GROUPS
+        and category == gles_control_pairs.PROBES[name]
+    ):
+        partners = {"glsl", "spirv"}
+        # Only these source hulls specify clockwise triangles, three control
+        # points and POSITION. The ES source variants have a different ABI.
+        if target == "gles" and name != gles_control_pairs.VERTICES:
+            partners |= {"hlsl", "slang"}
     elif (
         name in gles_geometry_pairs.GROUPS
         and category == gles_geometry_pairs.PROBES[name]
@@ -83,6 +98,9 @@ def runtime(source, target, name, category):
 
 def _feature(language, name):
     feedback = _FEEDBACK.get(name)
+    profile = rustgpu.DRAW_PROFILES[name] if language == "rust" else ""
+    if vulkan_draws.slang_patch(language, name):
+        profile = "hlsl"
     return Feature(
         language,
         feedback.PROBES[name] if feedback else "graphics",
@@ -90,7 +108,7 @@ def _feature(language, name):
         None,
         group=feedback.GROUPS[name] if feedback else "BuiltIn.ViewportIndex",
         stage=feedback.STAGE if feedback else "fragment",
-        target=rustgpu.DRAW_PROFILES[name] if language == "rust" else "",
+        target=profile,
     )
 
 
@@ -209,7 +227,10 @@ def capture(driver, api, job):
         if reason:
             return {"unrun": reason}
     if name != _VIEWPORT:
-        if not feedback or not feedback.shape(source, name):
+        check = (
+            {"hull": job.get("hull", False)} if feedback is gles_control_pairs else {}
+        )
+        if not feedback or not feedback.shape(source, name, **check):
             stage = feedback.STAGE if feedback else "graphics"
             return {"unrun": f"unverified ES {stage} interface"}
     else:
@@ -223,7 +244,15 @@ def capture(driver, api, job):
     if linked["status"] != "linked":
         return {"unrun": linking._said(linked)}
     try:
-        if feedback:
+        if feedback is gles_control_pairs:
+            data = feedback.read(
+                driver,
+                source,
+                name,
+                input_points=job.get("input_points"),
+                clockwise=job.get("hull", False),
+            )
+        elif feedback:
             data = feedback.read(driver, source, name)
         else:
             data = _read(driver, source, location, output)
@@ -257,7 +286,14 @@ def _viewport(source, location):
     return outputs[0][1]
 
 
-def _vulkan(items, root):
+def _hull(row):
+    return row.feature.name in gles_control_pairs.GROUPS and row.feature.language in {
+        "hlsl",
+        "slang",
+    }
+
+
+def _vulkan(items, root, input_points):
     from tests.conformance import runtimes, vulkan_draw
     from tests.conformance import vulkan_geometry as scene
     from tests.conformance import vulkan_patches
@@ -309,8 +345,17 @@ def _vulkan(items, root):
         index = int(origin == "gles")
         language = row.into if index else origin
         profile = row.rust_profile if language == "rust" else ""
+        if vulkan_draws.slang_patch(language, name):
+            profile = row.feature.target
         module, problem = vulkan_draws._module(
-            root / f"module-{i}", language, row.sources[index], name, 0, profile, origin
+            root / f"module-{i}",
+            language,
+            row.sources[index],
+            name,
+            0,
+            profile,
+            origin,
+            input_points=input_points,
         )
         if not module:
             records[i] = {
@@ -324,6 +369,33 @@ def _vulkan(items, root):
         if name == _VIEWPORT:
             vertex, reason = viewport()
             pixel = module.binary
+        elif name in gles_control_pairs.GROUPS:
+            extra = name == gles_control_pairs.EXTRA
+            clockwise = _hull(row)
+            stages = []
+            for filename, text in (
+                ("patch.vert", vulkan_patches.VERTEX),
+                (
+                    f"observer-{extra}-{clockwise}.tese",
+                    vulkan_patches.evaluation(
+                        patch_output=extra,
+                        clockwise=clockwise,
+                        patch_first=extra and clockwise,
+                    ),
+                ),
+                ("control-reader.geom", vulkan_patches.reader(4)),
+            ):
+                binary, reason = patch(filename, text)
+                if not binary:
+                    break
+                stages.append(binary)
+            if len(stages) != 3:
+                records[i] = {"unrun": reason}
+                continue
+            vertex, observer, reader = stages
+            domain = "control-32" if input_points == 32 else "control"
+            evaluation = (module.binary, observer, reader)
+            pixel, reason = fragment(False)
         elif name in gles_evaluation_pairs.GROUPS:
             domain = vulkan_tessellation.domain(name)
             hull = language in {"hlsl", "slang"} or domain == "isolines"
@@ -387,12 +459,12 @@ def _vulkan(items, root):
             draw_parameters=module.parameters,
             capture=capture,
         )
-        jobs[path] = (i, name)
+        jobs[path] = (i, name, _hull(row))
     if jobs:
         for path, event in zip(
             jobs, runtimes.execute(device, list(jobs), root), strict=True
         ):
-            i, name = jobs[path]
+            i, name, clockwise = jobs[path]
             words = {}
             label = f"{i:05d}-{name}"
             observed = vulkan_draws._readback(
@@ -402,6 +474,8 @@ def _vulkan(items, root):
                 words,
                 name,
                 runtime,
+                clockwise=clockwise,
+                input_points=input_points,
                 single_first=name == vulkan_tessellation.ISOLINES,
             )
             if observed["outcome"] == "preserved":
@@ -425,7 +499,7 @@ def _vulkan(items, root):
     return records
 
 
-def _compare(row, es, vk):
+def _compare(row, es, vk, *, input_points=3):
     import numpy as np
 
     from . import execution
@@ -436,11 +510,18 @@ def _compare(row, es, vk):
     runtime = "-to-".join(key for key, _ in records)
     name = row.feature.name
     for role, (device, record) in zip(("its native probe", "the translation"), records):
-        if device == _ES and name != _VIEWPORT:
+        if device == _ES and name in gles_control_pairs.GROUPS:
+            expected = gles_control_pairs.expected(
+                name, input_points=input_points, clockwise=_hull(row)
+            )
+        elif device == _ES and name != _VIEWPORT:
             expected = _FEEDBACK[name].expected(name)
         else:
             expected = vulkan_draws.expected(
-                name, single_first=name == vulkan_tessellation.ISOLINES
+                name,
+                clockwise=_hull(row),
+                input_points=input_points,
+                single_first=name == vulkan_tessellation.ISOLINES,
             )
         pixels = record.get("pixels", "")
         if (
@@ -473,13 +554,15 @@ def _compare(row, es, vk):
             )
     if name == _VIEWPORT:
         detail = "indexed viewports 0 and 1"
+    elif name == vulkan_geometry.INSTANCED:
+        detail = "two emitted points at each of four inputs"
     elif name in gles_geometry_pairs.GROUPS:
         detail = "four emitted points"
     elif name == vulkan_tessellation.ISOLINES:
         detail = "four isoline patches with one, two, two and two lines"
     elif name == vulkan_tessellation.QUADS:
         detail = "four quad patches"
-    elif name in gles_evaluation_pairs.GROUPS:
+    elif name in gles_evaluation_pairs.GROUPS or name in gles_control_pairs.GROUPS:
         detail = "four triangle patches"
     else:
         detail = "four pre-rasterization vertices"
@@ -491,13 +574,15 @@ def _compare(row, es, vk):
     )
 
 
-def run(items, root):
+def _draw(items, root, input_points):
     from . import linking
 
     jobs = [
         dict(
             id=i,
             es_vulkan=True,
+            hull=_hull(row),
+            input_points=input_points,
             name=row.feature.name,
             source=row.sources[int(row.into == "gles")],
             location=vulkan_draws._uv_location(row.feature.language, "gles"),
@@ -509,6 +594,33 @@ def run(items, root):
         for i, row in items:
             yield i, replace(row, unrun=f"missing {_ES} context for {label(row)}")
         return
-    vk = _vulkan(items, root / "vk")
+    vk = _vulkan(items, root / "vk", input_points)
     for i, row in items:
-        yield i, _compare(row, es.get(i, {}), vk.get(i, {}))
+        yield i, _compare(row, es.get(i, {}), vk.get(i, {}), input_points=input_points)
+
+
+def _both_widths(ordinary, wide):
+    checks = ((ordinary, 3), (wide, 32))
+    # Do not let the other draw mask an unavailable device or bad reference.
+    for result, width in checks:
+        if not result.runtime:
+            return replace(result, unrun=f"{result.unrun}\nInput patch width {width}")
+    for result, width in checks:
+        if result.outcome != "supported":
+            return replace(result, detail=f"{result.detail}\nInput patch width {width}")
+    return replace(ordinary, detail=ordinary.detail + " at input widths 3 and 32")
+
+
+def run(items, root):
+    # Keeping three output points while changing input patch width exposes
+    # a fixed width of either 3 or 32. Both native references must agree.
+    items = list(items)
+    counts = [
+        (i, row) for i, row in items if row.feature.name == gles_control_pairs.VERTICES
+    ]
+    wider = dict(_draw(counts, root / "wide", 32)) if counts else {}
+    for i, ordinary in _draw(items, root, 3):
+        if ordinary.feature.name != gles_control_pairs.VERTICES:
+            yield i, ordinary
+        else:
+            yield i, _both_widths(ordinary, wider[i])

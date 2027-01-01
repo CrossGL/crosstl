@@ -13,7 +13,7 @@ union and reads another had no Metal translation.
 * every member has, in Metal, the size and alignment the contract records for it, by the scalar sizes of MSL 3.2
   section 2.1, the vector sizes and alignments of section 2.2 (``float3`` is 16 bytes aligned to 16, where CUDA's
   ``float3`` is 12 bytes aligned to 4) and the array and structure rules of C++, as
-  :func:`crosstl.backend.Metal.type_layout.metal_type_layout` computes them; and
+  :func:`crosstl.backend.metal_type_layout.metal_type_layout` computes them; and
 * the union's size and alignment are the largest member's size rounded up to the largest member alignment, and that
   alignment, which is what MSL gives a union without an alignment specifier.
 
@@ -56,7 +56,7 @@ def _member_type_text(codegen, member):
 
 def _text_layout(codegen, type_text, member, resolving):
     """``(size, alignment)`` in Metal of ``member``, whose CrossGL type is spelled ``type_text``, or ``None``."""
-    from ...backend.Metal.type_layout import metal_type_layout
+    from ...backend.metal_type_layout import metal_type_layout
 
     if not type_text or "*" in str(type_text) or "&" in str(type_text):
         return None

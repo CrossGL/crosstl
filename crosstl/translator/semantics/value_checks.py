@@ -128,6 +128,22 @@ class InvalidConversionError(TranslationDiagnostic):
         )
 
 
+class ExtraConstructorArgumentError(TranslationDiagnostic):
+    """A vector is already complete before this argument is evaluated."""
+
+    code = CODE_PREFIX + "crossgl-extra-constructor-argument"
+
+    def __init__(self, call, vector, position, target):
+        self.source_location = getattr(call, "source_location", None)
+        self.vector_width = vector.lanes
+        self.argument_position = position
+        super().__init__(
+            f"cannot use argument {position} of '{_type_name(vector)}' because the "
+            f"preceding arguments already supply all {vector.lanes} components",
+            target=target,
+        )
+
+
 class InvalidSwizzleError(TranslationDiagnostic):
     """A vector selector names missing lanes or writes one lane twice."""
 
@@ -436,6 +452,9 @@ class _CheckedValues(ShapeWalker):
             self._check_swizzle(node.operand, writing=True)
         elif isinstance(node, A.BinaryOpNode) and node.operator in _COMPONENT_OPS:
             self._check_arithmetic(node)
+        elif isinstance(node, A.ConstructorNode):
+            if len(node.arguments or ()) > 1 and not node.named_arguments:
+                self._check_constructor(node, type_from_node(node.constructor_type))
         elif isinstance(node, A.FunctionCallNode):
             self._check_arguments(node)
 
@@ -619,6 +638,22 @@ class _CheckedValues(ShapeWalker):
             _, columns, rows = crossgl_matrix_shape(spelling)
             self.matrix_results[call] = ("matrix", columns, rows, spelling)
 
+    def _check_constructor(self, call, vector):
+        if not vector or vector.lanes < 2:
+            return
+        # The last argument may be a wider vector. Only reject an
+        # argument that cannot contribute even its first component.
+        remaining = vector.lanes
+        for position, argument in enumerate(call.arguments, 1):
+            if remaining <= 0:
+                raise ExtraConstructorArgumentError(call, vector, position, self.target)
+            if position == len(call.arguments):
+                return
+            operand = self._operand(argument)
+            if operand is None:
+                return
+            remaining -= operand.lanes
+
     def _check_arguments(self, call):
         name = call_name(call)
         accepted = _MATH_COUNTS.get(name)
@@ -637,6 +672,14 @@ class _CheckedValues(ShapeWalker):
                 elif name in _MATRIX_COUNTS:
                     self._check_matrix_arguments(call, name)
             return
+        if (
+            len(call.arguments or ()) > 1
+            and not call.generic_args
+            and name not in self.scope.functions
+            and name not in self.scope.structs
+            and not self.scope.is_declared(name)
+        ):
+            self._check_constructor(call, type_from_name(name))
         overloads = self.signatures.get(name)
         if (
             not overloads

@@ -81,11 +81,16 @@ def slang_patch(language: str, name: str) -> bool:
 def _supported(language: str, target: str, name: str) -> bool:
     if slang_patch(language, name):
         return target == "hlsl"
+    if name == "invariant-position" and language in ("hlsl", "slang"):
+        # Neither language has a native invariant-position probe.
+        return False
     # The regular DirectX and WGSL templates have no rasterized point input.
     # A Vulkan-only DXC output profile does not supply the native HLSL half.
     if name in vulkan_vertices.PARAMETERS and (
         language == "wgsl" or (name == "draw-index" and language == "hlsl")
     ):
+        return False
+    if name == vulkan_control.CCW and language == "glsl":
         return False
     if name in vulkan_control.PROBES and language not in ("glsl", "spirv", "rust"):
         return vulkan_control.direct_hull(language, name) and not target
@@ -159,6 +164,10 @@ def supports(feature: Feature) -> bool:
                 )
             )
         )
+        and (
+            feature.name != "invariant-position"
+            or feature.group == "Decoration.Invariant"
+        )
         and feature.signature is None
         and not feature.extension
         and not feature.counterpart
@@ -170,11 +179,23 @@ def accepts(result: Result) -> bool:
         return True
     if not supports(result.feature) or result.reference:
         return False
+    if result.feature.name == vulkan_control.CCW:
+        # HLSL and Slang exports from these inputs use additional,
+        # unproven helper calls.
+        if (
+            result.direction == PAIR
+            and result.feature.language in ("rust", "spirv")
+            and result.into in ("hlsl", "slang")
+        ):
+            return False
     if result.direction == PAIR:
         # HLSL and Slang agree on the typed three-point POSITION input
         # and winding. The Slang patch constant also requires the HLSL target.
         sides = {result.feature.language, result.into}
-        if result.feature.name in vulkan_control.PROBES and sides & {"hlsl", "slang"}:
+        if result.feature.name in vulkan_control.GLSL_PROBES and sides & {
+            "hlsl",
+            "slang",
+        }:
             if sides != {"hlsl", "slang"}:
                 return False
         return (
@@ -574,13 +595,16 @@ def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONM
         ".geom": "geometry",
         ".tesc": "tessellation control",
         ".tese": "tessellation evaluation",
+        ".spvasm": "tessellation evaluation",
         ".task": "task",
         ".frag": "fragment",
     }[source.suffix]
-    for tool, args in (
-        ("glslangValidator", ["-V", source, "-o", binary]),
-        ("spirv-val", [binary]),
-    ):
+    build = (
+        ("spirv-as", [source, "-o", binary])
+        if source.suffix == ".spvasm"
+        else ("glslangValidator", ["-V", source, "-o", binary])
+    )
+    for tool, args in (build, ("spirv-val", [binary])):
         command = validators.command(tool)
         if not command:
             return None, f"the {label} fixture requires {tool}"
@@ -1052,6 +1076,7 @@ def _module(
                 language,
                 supplied=input_points,
                 hull=origin == "crossgl",
+                origin=origin,
             )
         elif evaluation:
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
@@ -1389,7 +1414,7 @@ def run(items, selection, root: Path):
         clockwise = (
             control_probe
             and (row.direction == "output" or row.feature.language in ("hlsl", "slang"))
-            and name != vulkan_control.VERTICES
+            and name not in (vulkan_control.VERTICES, vulkan_control.CCW)
         )
         mesh = name in vulkan_mesh.PROBES
         task = name in vulkan_task.PROBES
@@ -1406,6 +1431,14 @@ def run(items, selection, root: Path):
             # The CrossGL domain template retains the POSITION input.
             if side == "translated" and row.direction == "output" and not evaluation:
                 origin = "crossgl"
+            elif (
+                side == "translated"
+                and source == "spirv"
+                and name == vulkan_control.CCW
+            ):
+                # Keep imported copies distinct from the DXC reference,
+                # even when the two stages share a compilation cache.
+                origin = "spirv-import"
             if mesh:
                 location = vulkan_mesh.location(name, origin, language)
             elif task:
@@ -1467,7 +1500,12 @@ def run(items, selection, root: Path):
                     profile,
                     (
                         origin
-                        if capture or topology or evaluation or mesh or clockwise
+                        if capture
+                        or topology
+                        or evaluation
+                        or mesh
+                        or clockwise
+                        or name == vulkan_control.CCW
                         else ""
                     ),
                     scalar,
@@ -1484,7 +1522,12 @@ def run(items, selection, root: Path):
                 extra = name == vulkan_control.EXTRA
                 patch_first = extra and language in ("hlsl", "slang")
                 vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
-                if not reason:
+                winding = name == vulkan_control.CCW
+                if not reason and winding:
+                    observer, reason = patch_fixture(
+                        "observe-order.spvasm", vulkan_patches.WINDING_OBSERVER
+                    )
+                elif not reason:
                     observer, reason = patch_fixture(
                         (
                             f"patch-dxc-{clockwise}.tese"
@@ -1498,8 +1541,10 @@ def run(items, selection, root: Path):
                         ),
                     )
                 if not reason:
+                    members = 0 if winding else 4
                     reader, reason = patch_fixture(
-                        "triangles-reader-4.geom", vulkan_patches.reader(4)
+                        f"triangles-reader-{members}.geom",
+                        vulkan_patches.reader(members),
                     )
                     options["evaluation"] = (module.binary, observer, reader)
             if module and evaluation:

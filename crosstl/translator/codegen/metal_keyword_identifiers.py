@@ -170,14 +170,16 @@ def _unused_name(name, used):
     return candidate
 
 
-def _member_containers(ast):
+def _member_containers(ast, functions=None):
     for node in _iter_nodes(ast):
         if isinstance(node, StructNode):
             yield node
+        if functions is not None and isinstance(node, FunctionNode):
+            functions.append(node)
     yield from getattr(ast, "cbuffers", None) or []
 
 
-def rename_metal_keyword_members(ast):
+def rename_metal_keyword_members(ast, *, functions=None):
     """Return ``ast`` with keyword-spelled struct and cbuffer members renamed.
 
     A member is reached through ``.`` or ``->`` with its name, and a cbuffer
@@ -186,11 +188,12 @@ def rename_metal_keyword_members(ast):
     reference of the program. Every struct sharing the name is renamed the
     same way, which keeps accesses through any of them valid. Accesses on an
     enum name (``Enum.value``) name enumerators, not members, and are kept.
-    The input AST is not modified.
+    The input AST is not modified. If no member needs renaming, the
+    search also fills the optional function list for the parameter check.
     """
     if not any(
         getattr(member, "name", None) in METAL_UNDECLARABLE_NAMES
-        for container in _member_containers(ast)
+        for container in _member_containers(ast, functions)
         for member in getattr(container, "members", None) or []
     ):
         return ast
@@ -235,7 +238,7 @@ def rename_metal_keyword_members(ast):
     return ast
 
 
-def rename_metal_keyword_parameters(ast):
+def rename_metal_keyword_parameters(ast, *, functions=None):
     """Return ``ast`` with keyword-spelled function parameters renamed.
 
     The replacement appends ``_`` until the name is used nowhere in the
@@ -245,11 +248,11 @@ def rename_metal_keyword_parameters(ast):
     keeps every reference bound to the same declaration. The input AST is
     not modified.
     """
-    if not any(
-        _keyword_parameter_names(node)
-        for node in _iter_nodes(ast)
-        if isinstance(node, FunctionNode)
-    ):
+    if functions is None:
+        functions = (
+            node for node in _iter_nodes(ast) if isinstance(node, FunctionNode)
+        )
+    if not any(_keyword_parameter_names(node) for node in functions):
         return ast
     ast = deepcopy(ast)
     used = _program_names(ast)

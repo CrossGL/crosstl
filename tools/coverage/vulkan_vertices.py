@@ -18,6 +18,7 @@ EXTRA = {
 }
 PROBES = {
     "vertex": "stage",
+    "invariant-position": "graphics",
     "vertex-index": "graphics",
     "instance-index": "graphics",
     **dict.fromkeys(PARAMETERS, "graphics"),
@@ -178,7 +179,7 @@ def _uses_base(name: str, language: str, origin: str) -> bool:
     return relative and language in ("rust", "spirv")
 
 
-def _annotations(text, *, patches=None, per_primitive=None):
+def _annotations(text, *, patches=None, per_primitive=None, invariants=None):
     """Read canonical disassembly, rejecting duplicate and indirect decorations."""
     from tests.conformance.interface import InterfaceChanged
 
@@ -198,6 +199,16 @@ def _annotations(text, *, patches=None, per_primitive=None):
             if target in per_primitive:
                 raise InterfaceChanged("Duplicate per-primitive decoration")
             per_primitive.add(target)
+            continue
+        if (
+            invariants is not None
+            and words[0] in ("OpDecorate", "OpMemberDecorate")
+            and words[-1] == "Invariant"
+        ):
+            target = tuple(words[1:-1])
+            if target in invariants:
+                raise InterfaceChanged("Duplicate Invariant decoration")
+            invariants.add(target)
             continue
         if words[0] == "OpDecorate":
             if patches is not None and words[2:] == ["Patch"]:
@@ -242,7 +253,9 @@ def entry(
     ):
         raise InterfaceChanged("Expected one vertex entry with no execution modes")
     _, entry_id, symbol, slots = entries[0]
-    decorations, members, definitions = _annotations(text)
+    # Invariant must decorate exactly the Position this entry writes.
+    invariants = set() if name == "invariant-position" else None
+    decorations, members, definitions = _annotations(text, invariants=invariants)
     interface = set(slots.split())
     block_members = 0
     extra = EXTRA.get(name)
@@ -314,7 +327,9 @@ def entry(
             and tag == ["BuiltIn", "Position"]
             and _vec4(type_id, definitions)
         ):
-            if extra:
+            if invariants is not None and invariants != {(key,)}:
+                raise InterfaceChanged("Expected an invariant Position output")
+            if extra or invariants is not None:
                 require_write(text, definitions, entry_id, key, None, "Position")
             attributes.append("Position")
         elif storage == "Output" and extra and tag == ["BuiltIn", extra]:
@@ -345,6 +360,10 @@ def entry(
                     raise InterfaceChanged("Unexpected gl_PerVertex member")
             attributes.append("Position")
             block_members = len(fields)
+            if invariants is not None:
+                if invariants != {(type_id, "0")}:
+                    raise InterfaceChanged("Expected invariant gl_PerVertex.Position")
+                require_write(text, definitions, entry_id, key, 0, "Position")
             if extra and extra in _PER_VERTEX[:block_members]:
                 require_write(text, definitions, entry_id, key, 0, "Position")
                 require_write(

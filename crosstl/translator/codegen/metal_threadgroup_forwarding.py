@@ -28,6 +28,7 @@ from .stage_utils import normalize_stage_name, stage_matches
 __all__ = [
     "METAL_GROUPSHARED_ENTRY_STAGES",
     "collect_metal_forwarded_threadgroup_storage",
+    "program_scope_storage",
 ]
 
 # Entry stages whose threadgroup memory Metal declares inside the entry function, so a
@@ -124,7 +125,7 @@ def _storage_uses(codegen, variable_names):
                 words = mentions[key] = names.intersection(mentioned_words(body))
             if name not in words:
                 return False
-        return codegen.node_uses_identifier(body, name)
+        return codegen.metal_function_uses_global(func, name)
 
     return uses
 
@@ -160,18 +161,23 @@ def _program_scope_entries(codegen, entries, reaching, name, entry_stages, uses)
     return used_entries
 
 
-def _forward_program_scope_storage(
-    codegen, global_vars, entries, helpers, helper_calls, entry_stages
-):
-    lowered_by_function = {}
-    lowered_ids = set()
+def program_scope_storage(codegen, global_vars):
+    """The declarations and name search shared by entry lowering and helper forwarding."""
     variables = [
         (node, codegen.metal_variable_name(node))
         for node in global_vars or []
         if codegen.is_program_scope_groupshared_global(node)
         and codegen.program_scope_groupshared_initializer(node) is None
     ]
-    uses = _storage_uses(codegen, (name for _, name in variables))
+    return variables, _storage_uses(codegen, (name for _, name in variables))
+
+
+def _forward_program_scope_storage(
+    codegen, storage, entries, helpers, helper_calls, entry_stages
+):
+    variables, uses = storage
+    lowered_by_function = {}
+    lowered_ids = set()
     for node, name in variables:
         if not name:
             continue
@@ -248,7 +254,14 @@ def _forward_stage_block_storage(codegen, ast, target_stage, helpers, helper_cal
 
 
 def collect_metal_forwarded_threadgroup_storage(
-    codegen, ast, target_stage, global_vars, all_functions, entry_stages
+    codegen,
+    ast,
+    target_stage,
+    global_vars,
+    all_functions,
+    entry_stages,
+    *,
+    storage=None,
 ):
     """Forward threadgroup storage to the helper functions that reach it.
 
@@ -269,8 +282,10 @@ def collect_metal_forwarded_threadgroup_storage(
         helper_calls.setdefault(func.name, set()).update(
             codegen.called_user_function_names(func)
         )
+    if storage is None:
+        storage = program_scope_storage(codegen, global_vars)
     lowered = _forward_program_scope_storage(
-        codegen, global_vars, entries, helpers, helper_calls, entry_stages
+        codegen, storage, entries, helpers, helper_calls, entry_stages
     )
     _forward_stage_block_storage(codegen, ast, target_stage, helpers, helper_calls)
     return lowered

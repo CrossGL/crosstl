@@ -1893,6 +1893,34 @@ def test_mesh_receipts_do_not_guess_from_partial_legacy_or_unsupported_evidence(
 
 
 def _operator_failure(name="unsigned-comparison"):
+    products = {
+        "matrix-negation": ("c99498b0", "4a800000", "negated matrix components"),
+        "vector-scalar-product": ("405242a7", "42000000", "vector-scalar products"),
+        "vector-unary-operators": ("499118f8", "4b800000", "vector unary components"),
+        "vector-scalar-arithmetic": (
+            "4a7371ff",
+            "4b800000",
+            "vector-scalar arithmetic",
+        ),
+        "matrix-product": ("43300000", "45000000", "matrix products"),
+        "vector-matrix-product": ("42500000", "45000000", "vector-matrix products"),
+        "matrix-compound-assignment": (
+            "4b2f54d3",
+            "4b800000",
+            "compound matrix assignments",
+        ),
+    }
+    if name in products:
+        expected, actual, rule = products[name]
+        return _supported(
+            name,
+            category="operator",
+            unrun=[
+                "on vulkan-lavapipe, its native probe diverged from the expected output\n"
+                f"the native {name} wrote 0x{actual} at word 63, "
+                f"expected 0x{expected} ({rule}, reference {'a' * 64})"
+            ],
+        )
     if name == "matrix-resize":
         return _supported(
             name,
@@ -2047,6 +2075,13 @@ def _operator_failure(name="unsigned-comparison"):
         "swizzle",
         "vector-conditional",
         "matrix-resize",
+        "matrix-product",
+        "vector-matrix-product",
+        "matrix-compound-assignment",
+        "matrix-negation",
+        "vector-scalar-product",
+        "vector-scalar-arithmetic",
+        "vector-unary-operators",
     ],
 )
 def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
@@ -2244,6 +2279,13 @@ def test_identical_source_text_with_different_vulkan_layouts_needs_two_checks():
         ("swizzle", 256, "bf24854e", "43800000"),
         ("vector-conditional", 64, "420a4855", "43000000"),
         ("matrix-resize", 64, "4808aba9", "48800000"),
+        ("matrix-negation", 64, "c99498b0", "4a800000"),
+        ("vector-scalar-product", 64, "405242a7", "42000000"),
+        ("vector-scalar-arithmetic", 64, "4a7371ff", "4b800000"),
+        ("vector-unary-operators", 64, "499118f8", "4b800000"),
+        ("matrix-compound-assignment", 64, "4b2f54d3", "4b800000"),
+        ("matrix-product", 64, "43300000", "45000000"),
+        ("vector-matrix-product", 64, "42500000", "45000000"),
     ],
 )
 def test_vector_reference_needs_a_checked_source_and_an_active_word(
@@ -2260,6 +2302,8 @@ def test_vector_reference_needs_a_checked_source_and_an_active_word(
     target = "pair-check/wgsl/runtime/vulkan-lavapipe"
     assert checker("hlsl", reason) == "pair-check/hlsl/runtime/vulkan-lavapipe"
     assert checker("glsl", reason) == target
+    if name == "vector-matrix-product":
+        assert checker("rust", reason) == target
     assert (
         checker("hlsl", reason.replace(f"word {extent-1}", f"word {extent}")) == target
     )

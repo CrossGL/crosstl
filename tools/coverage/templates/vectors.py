@@ -48,6 +48,46 @@ SWIZZLE_STORES = {
 }
 
 
+def unary_components(language):
+    # The two negations and the complement can hide one another in the
+    # weighted sum. Check the identities against the original scalar inputs.
+    mismatch = (
+        "n.x + fin[i] != 0.0 || n.y != 2.0"
+        " || b.x != 0 - iin[i] || b.y != 3"
+        " || c.x != -1 - iin[i] || c.y != 2"
+    )
+    if language != "rust":
+        mismatch = f"({mismatch})"
+    return [f"if {mismatch} {{", "    outp[i] = 16777216.0;", "}"]
+
+
+def scalar_components(language):
+    # A single rounded sum hides low bits and can cancel opposite errors.
+    # The divisor is 1, 2, 4 or 8, so scaling back is exact in binary32.
+    mismatch = (
+        "a.x != 1.0 - fin[i] || a.y != 1.0 - s"
+        " || b.x * s != 16.0 || b.y != 8.0"
+        " || c.x != fin[i] + 3.0 || c.y != s + 3.0"
+        " || e.x != 20 - iin[i] || e.y != 13"
+        " || g.x != iin[i] + 1 || g.y != 8"
+    )
+    if language != "rust":
+        mismatch = f"({mismatch})"
+    return [f"if {mismatch} {{", "    outp[i] = 16777216.0;", "}"]
+
+
+def scaled_components(language):
+    # The original sum cannot distinguish either product from its reversal.
+    # Doubling these bounded inputs by addition is exact in binary32.
+    mismatch = (
+        "v.x != (fin[i] + fin[i]) + (fin[i] + fin[i]) || v.y != 4.0"
+        " || w.x != fin[i] + fin[i] || w.y != 2.0"
+    )
+    if language != "rust":
+        mismatch = f"({mismatch})"
+    return [f"if {mismatch} {{", "    outp[i] = 32.0;", "}"]
+
+
 def selected_components(language):
     # Retain the first store. A low bit or two compensating changes can
     # disappear in its sum. The uploaded values keep that sum in [-63, 65].
@@ -259,6 +299,61 @@ def _axes(text: str) -> str:
         )
 
     return _ELEMENT.sub(name, text)
+
+
+def product_components(body, language, name, matrix_type):
+    """Preserve the weighted sum. Check the components before their errors can cancel."""
+    rows = language in ("hlsl", "slang")
+    declaration = "let" if language in ("wgsl", "rust") else matrix_type
+    # The input range 0..15 gives exact products. Both x + 2y sums are at most 504.5.
+    sentinel = "2048.0"
+    if name == "matrix-compound-assignment":
+        # Keep both results before the next assignment can hide an error.
+        scale = body.index("m *= 2.0;")
+        product = "m = mul(m, n);" if rows else "m *= n;"
+        if body[scale - 1] != product or body[scale + 1] != "m -= n;":
+            raise ValueError("expected the matrix product, scaling and subtraction")
+        body = [
+            *body[:scale],
+            f"{declaration} p = m;",
+            body[scale],
+            f"{declaration} s = m;",
+            *body[scale + 1 :],
+        ]
+        mismatch = (
+            "p[0][0] != f + 4.0 || p[0][1] != 7.0 || p[1][0] != 2.0 || p[1][1] != 3.0"
+            " || s[0][0] != 2.0 * f + 8.0 || s[0][1] != 14.0 || s[1][0] != 4.0 || s[1][1] != 6.0"
+            " || m[0][0] != 2.0 * f + 7.0 || m[0][1] != 12.0 || m[1][0] != 4.0 || m[1][1] != 5.0"
+            " || v.x != 2.0 * f + 19.0 || v.y != 9.0"
+        )
+        sentinel = "16777216.0"  # The six-term sum is at most 12,670,181.
+    elif name == "matrix-product":
+        # Bind the actual intermediate once. A wrong matrix can still
+        # produce the right vector when multiplied by (1, f).
+        product = "mul(m, n)" if rows else "(m * n)"
+        *inputs, vector, store = body
+        if vector.count(product) != 1:
+            raise ValueError("expected one matrix product in the vector initializer")
+        body = [
+            *inputs,
+            f"{declaration} p = {product};",
+            vector.replace(product, "p"),
+            store,
+        ]
+        mismatch = (
+            "p[0][0] != 3.0 * f || p[0][1] != 1.0 + 3.0 * f"
+            " || p[1][0] != 4.0 + 0.5 * f || p[1][1] != 6.5"
+            " || v.x != f * (7.0 + 0.5 * f) || v.y != 1.0 + 9.5 * f"
+        )
+    else:
+        mismatch = "v.x != 2.0 * f || v.y != 2.0 + 3.0 * f"
+    if rows:
+        mismatch = _transposed(mismatch)
+    elif language == "rust":
+        mismatch = _axes(mismatch)
+    if language != "rust":
+        mismatch = f"({mismatch})"
+    return [*body, f"if {mismatch} {{", f"    outp[i] = {sentinel};", "}"]
 
 
 def resized_components(language):

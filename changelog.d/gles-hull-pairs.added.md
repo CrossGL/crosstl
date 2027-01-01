@@ -1,0 +1,1 @@
+Check HLSL and Slang hull shaders against their OpenGL ES translations. Compare all clockwise control points, tessellation levels and shared patch values with independently checked Vulkan and ES readbacks.
