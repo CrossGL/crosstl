@@ -644,7 +644,10 @@ class CudaParser(
             declaration = self.parse_structured_binding_declaration()
             self.eat("SEMICOLON")
             return declaration
-        elif self.is_function_pointer_declaration_start():
+        elif (
+            self.is_function_pointer_declaration_start()
+            and not self.is_call_with_dereferenced_argument()
+        ):
             declaration = self.parse_function_pointer_variable_declaration()
             self.eat("SEMICOLON")
             return declaration

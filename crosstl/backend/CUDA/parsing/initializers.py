@@ -96,11 +96,14 @@ class CudaInitializerMixin:
             "SCOPE",
         }:
             return None
+        return self.declared_names().is_value(index)
+
+    def declared_names(self):
         if self.names is None:
             self.names = Declarations(
                 [token[1] for token in self.tokens], self.namespace_references
             )
-        return self.names.is_value(index)
+        return self.names
 
     def is_cast_expression(self):
         if self.current_token[0] != "LPAREN":
