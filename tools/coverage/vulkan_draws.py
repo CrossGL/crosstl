@@ -304,15 +304,6 @@ def accepts(result: Result) -> bool:
         or result.reference
     ):
         return False
-    if result.feature.name in vulkan_control.MODES:
-        # HLSL and Slang exports from these inputs use additional,
-        # unproven helper calls.
-        if (
-            result.direction == PAIR
-            and result.feature.language in ("rust", "spirv")
-            and result.into in ("hlsl", "slang")
-        ):
-            return False
     if result.direction == PAIR:
         # HLSL and Slang agree on the typed three-point POSITION input
         # and winding. The Slang patch constant also requires the HLSL target.
@@ -1281,7 +1272,11 @@ def _module(
         code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
     if dxc_patch or vulkan_control.direct_hull(language, name):
         if not vulkan_control.semantics(
-            code, signature, domain=dxc_patch and origin == "crossgl"
+            code,
+            signature,
+            domain=dxc_patch and origin == "crossgl",
+            indexed_export=origin in ("rust", "spirv-import")
+            and name in vulkan_control.MODES,
         ):
             return None, {
                 "outcome": "interface-changed",
