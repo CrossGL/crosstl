@@ -157,9 +157,8 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         or name in vulkan_task.PROBES
     ):
         return False
-    # DXC reloads and stores the whole record in both lanes. The native
-    # Rust bounds guard can also leave the launch inside a conditional.
-    if name == vulkan_task.LANES and language in ("hlsl", "rust"):
+    # DXC reloads and stores the whole record in both lanes.
+    if name == vulkan_task.LANES and language == "hlsl":
         return False
     # DirectX mesh shaders emit lines and triangles only.
     if language == "hlsl" and name == "mesh-output-points":
@@ -179,7 +178,17 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
     return language in LANGUAGES and target == ""
 
 
-def supports(feature: Feature, *, paired: bool = False) -> bool:
+def supports(
+    feature: Feature, *, paired: bool = False, translated: bool = False
+) -> bool:
+    # The original Rust input has a dynamically checked index. Its launch
+    # remains conditional. Only prove explicit stores on the translated side.
+    if (
+        feature.name == vulkan_task.LANES
+        and feature.language == "rust"
+        and not translated
+    ):
+        return False
     if feature.language == "gles" and _ES_PAIRS.get(feature.name) != feature.group:
         return False
     return (
@@ -1316,7 +1325,7 @@ def _module(
         elif geometry_probe:
             symbol = vulkan_geometry.entry(assembly, name, language)
         elif task:
-            symbol = vulkan_task.entry(assembly, name)
+            symbol = vulkan_task.entry(assembly, name, language=language)
         elif vertex:
             symbol, block_members, parameters = vulkan_vertices.entry(
                 assembly, name, language, origin

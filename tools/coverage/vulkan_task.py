@@ -73,6 +73,10 @@ def _instructions(text, entry):
         body = body[: call.start()] + target
     # Slang retains an unreachable return block after the launch terminator.
     body = re.sub(r"\n\s*%\w+ = OpLabel\s+OpReturn\s*$", "", body)
+    return _operations(body, aliases)
+
+
+def _operations(body, aliases):
     for line in body.strip().splitlines():
         words = line.split()
         if words:
@@ -156,12 +160,7 @@ def _launch(text, entry, definitions, payload, builtin, name):
         elif op == "OpControlBarrier" and not pending and not indexed:
             continue
         elif op == "OpEmitMeshTasksEXT" and not pending:
-            from tests.conformance.interface import InterfaceChanged
-
-            if args[3:] != [payload]:
-                raise InterfaceChanged("Task launch does not pass the declared payload")
-            if [mesh._int(i, definitions) for i in args[:3]] != [1, 1, 1]:
-                raise IndirectOutput("Expected a single mesh workgroup per task")
+            _single_group(args, payload, definitions)
             launched = True
         else:
             raise IndirectOutput("Expected a straight-line task write and launch")
@@ -169,7 +168,65 @@ def _launch(text, entry, definitions, payload, builtin, name):
         raise IndirectOutput("Expected a single mesh workgroup per task")
 
 
-def entry(text, name):
+def _single_group(args, payload, definitions):
+    from tests.conformance.interface import InterfaceChanged
+
+    if args[3:] != [payload]:
+        raise InterfaceChanged("Task launch does not pass the declared payload")
+    if [mesh._int(i, definitions) for i in args[:3]] != [1, 1, 1]:
+        raise IndirectOutput("Expected a single mesh workgroup per task")
+
+
+def _lane_branches(text, entry, definitions, payload, builtin):
+    """Each lane stores its own slot, then both reach the same launch."""
+
+    def require(condition):
+        if not condition:
+            raise IndirectOutput("Unproven task lane ownership or launch")
+
+    functions = mesh._functions(text)
+    require(set(functions) == {entry})
+    code = _operations(functions[entry], {})
+
+    def read(op, *operands):
+        key, opcode, args = next(code, (None, None, ()))
+        require(opcode == op and len(operands) == len(args))
+        require(all(want is None or want == got for want, got in zip(operands, args)))
+        return key, args
+
+    read("OpLabel")
+    lane, _ = read("OpLoad", None, builtin)
+    test, args = read("OpIEqual", None, lane, None)
+    require(mesh._int(args[2], definitions) == 0)
+    _, (join, _) = read("OpSelectionMerge", None, "None")
+    _, (_, first, second) = read("OpBranchConditional", test, None, None)
+    for slot, label in enumerate((first, second)):
+        require(read("OpLabel")[0] == label)
+        pointer, args = read("OpInBoundsAccessChain", None, payload, None, None)
+        require([mesh._int(i, definitions) for i in args[2:]] == [0, slot])
+        _, (_, value) = read("OpStore", pointer, None)
+        # Any literal data is safe. Only the rendered pixels can prove its value.
+        mesh._int(value, definitions)
+        read("OpBranch", join)
+
+    require(read("OpLabel")[0] == join)
+    # rust-gpu wraps the intrinsic in a literal true branch. Even a guard
+    # that seems true for both lanes can leave the launch divergent on Mesa.
+    _, (end, _) = read("OpSelectionMerge", None, "None")
+    _, (guard, launch, dead) = read("OpBranchConditional", None, None, None)
+    require(definitions[guard][0] == "OpConstantTrue")
+    require(read("OpLabel")[0] == launch)
+    _, op, args = next(code, (None, None, None))
+    require(op == "OpEmitMeshTasksEXT")
+    _single_group(args, payload, definitions)
+    require(read("OpLabel")[0] == dead)
+    read("OpBranch", end)
+    require(read("OpLabel")[0] == end)
+    read("OpUnreachable")
+    require(next(code, None) is None)
+
+
+def entry(text, name, *, language=""):
     from tests.conformance.interface import InterfaceChanged
 
     entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
@@ -189,5 +246,8 @@ def entry(text, name):
                 raise IndirectOutput(f"Expected task workgroup size {width} x 1 x 1")
             del decorations[key]
     payload, builtin = _interface(slots, name, definitions, decorations, members)
-    _launch(text, entry_id, definitions, payload, builtin, name)
+    if name == LANES and language == "rust":
+        _lane_branches(text, entry_id, definitions, payload, builtin)
+    else:
+        _launch(text, entry_id, definitions, payload, builtin, name)
     return symbol

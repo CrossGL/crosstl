@@ -11,6 +11,7 @@ from tests.conformance.interface import InterfaceChanged
 from tools.coverage import (
     execution,
     lowering,
+    pairs,
     probes,
     runner,
     rustgpu,
@@ -34,6 +35,11 @@ def test_task_comparisons_require_the_exact_stage_and_profile(language, name):
     if name == vulkan_task.LANES:
         if language in ("hlsl", "rust"):
             assert not execution.executable(row)
+            assert not execution.executable(replace(row, direction="input"))
+            assert not vulkan_draws.accepts(replace(row, direction=PAIR, into="glsl"))
+            assert vulkan_draws.supports(feature, translated=True) == (
+                language == "rust"
+            )
             return
         assert not vulkan_draws.accepts(replace(row, direction=PAIR, into="hlsl"))
     assert execution.executable(row)
@@ -251,7 +257,12 @@ def test_rust_task_emits_the_checked_record_and_profile_without_a_host(name):
     source = probes.build(feature, "rust").source
     text, reason = vulkan_draws._lower("rust", source, feature.target, "task")
     assert text, reason
-    assert vulkan_task.entry(text, name) == "main"
+    if name == vulkan_task.LANES:
+        # A compiling Rust probe with a data-dependent launch cannot be a reference.
+        with pytest.raises(vulkan_vertices.IndirectOutput):
+            vulkan_task.entry(text, name, language="rust")
+    else:
+        assert vulkan_task.entry(text, name, language="rust") == "main"
     assert vulkan_draws._supported_module(text, feature.target, name)
     assert not vulkan_draws._supported_module(text, rustgpu.MESH_CORE, name)
     assert not vulkan_draws._supported_module(
@@ -476,3 +487,120 @@ def test_a_lane_mutation_changes_the_frame_but_an_unproven_write_stays_unmeasure
     assert not both.runtime and "native probe diverged" in both.unrun
     for unverified in unknown, unsafe:
         assert not unverified.runtime and "straight-line" in unverified.unrun
+
+
+_SPLIT = (
+    _LANES.replace(
+        "%main = OpFunction",
+        "%bool = OpTypeBool\n%true = OpConstantTrue %bool\n%main = OpFunction",
+    )
+    .replace(
+        "%slot = OpAccessChain %scalar %sent %zero %index\nOpStore %slot %one",
+        """%first = OpIEqual %bool %index %zero
+OpSelectionMerge %join None
+OpBranchConditional %first %left %right
+%left = OpLabel
+%a = OpInBoundsAccessChain %scalar %sent %zero %zero
+OpStore %a %one
+OpBranch %join
+%right = OpLabel
+%b = OpInBoundsAccessChain %scalar %sent %zero %one
+OpStore %b %one
+OpBranch %join
+%join = OpLabel
+OpSelectionMerge %end None
+OpBranchConditional %true %launch %dead
+%launch = OpLabel""",
+    )
+    .replace(
+        "OpFunctionEnd",
+        """%dead = OpLabel
+OpBranch %end
+%end = OpLabel
+OpUnreachable
+OpFunctionEnd""",
+    )
+)
+
+
+def test_literal_task_writes_require_the_rust_shape_and_independent_pixels():
+    for slot in ("%a", "%b"):
+        changed = _SPLIT.replace(f"OpStore {slot} %one", f"OpStore {slot} %two")
+        assert vulkan_task.entry(changed, vulkan_task.LANES, language="rust") == "issue"
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_task.entry(_SPLIT, vulkan_task.LANES)
+    with pytest.raises(InterfaceChanged):
+        vulkan_task.entry(
+            _SPLIT.replace("%one %one %one %sent", "%one %one %one"),
+            vulkan_task.LANES,
+            language="rust",
+        )
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("OpIEqual", "OpINotEqual"),
+        ("%index %zero", "%index %one"),
+        ("%first %left %right", "%first %right %left"),
+        ("%sent %zero %one", "%sent %zero %zero"),
+        ("OpStore %a %one", "OpStore %a %one\nOpStore %a %one"),
+        ("OpStore %b %one", ""),
+        ("OpBranch %join", "OpBranch %launch"),
+        ("OpConstantTrue", "OpSpecConstantTrue"),
+        ("OpConstantTrue", "OpConstantFalse"),
+        ("%true %launch", "%first %launch"),
+        ("%true %launch %dead", "%true %dead %launch"),
+        ("OpEmitMeshTasksEXT %one", "OpEmitMeshTasksEXT %two"),
+        ("OpUnreachable", "OpReturn"),
+    ],
+)
+def test_unsafe_lane_branches_never_reach_the_worker(before, after):
+    assert before in _SPLIT
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_task.entry(
+            _SPLIT.replace(before, after), vulkan_task.LANES, language="rust"
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_slang_to_rust_observes_each_task_store_and_rejects_racing_writers():
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not all(
+        lowering.can_lower(lang) for lang in ("glsl", "slang", "rust")
+    ) or not validators.available("spirv"):
+        pytest.skip("requires GLSL, Slang, Rust and SPIR-V validators")
+    row = pairs.run_pair(
+        construct_feature("slang", vulkan_task.LANES),
+        "slang",
+        "rust",
+        construct_feature("rust", vulkan_task.LANES),
+    )
+    assert row.outcome == "supported" and row.sources
+    source, target = row.sources
+    assert "values[0] = 1;" in target and "values[1] = 1;" in target
+    assert "values[index] = 1;" in source
+    jobs = [
+        row,
+        replace(row, sources=(source, target.replace("[0] = 1;", "[0] = 2;"))),
+        replace(row, sources=(source, target.replace("[1] = 1;", "[1] = 3;"))),
+        replace(row, sources=(source, target.replace("[1] = 1;", "[0] = 1;"))),
+        replace(row, sources=(source.replace("[index] = 1;", "[index] = 2;"), target)),
+    ]
+    (good, first, second, unsafe, untrusted), devices = execution.run(
+        jobs, runtime.id, workers=1
+    )
+    assert devices == [runtime.id]
+    assert good.runtime == runtime.id and good.outcome == "supported"
+    for wrong in first, second:
+        assert (
+            wrong.outcome == "wrong"
+            and execution.failure(wrong.detail) == execution.DIVERGED
+        )
+    assert not unsafe.runtime and "lane ownership" in unsafe.unrun
+    assert not untrusted.runtime and "native probe diverged" in untrusted.unrun
