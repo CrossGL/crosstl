@@ -417,6 +417,36 @@ def _negation_faults(rows):
             yield replace(row, sources=bad), None
 
 
+def _matrix_arithmetic_faults(rows):
+    for row in rows:
+        if row.feature.name != "matrix-arithmetic":
+            continue
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        # Change two entries before computing the sum, keeping red unchanged.
+        cancel = "r[1][0] += 10.0; r[1][1] -= 1.0; " + place
+        changed = shader.replace(place, cancel)
+        yield replace(row, sources=(native, changed)), 1
+        yield replace(row, sources=(native.replace(place, cancel), changed)), None
+
+        # With red already computed, each matrix entry must be observed
+        # independently on the last pixel, including the constant 18.
+        color = "color = vec4(outp[0],"
+        assert color in native and color in shader
+        for field, slot in (
+            ("r[0][0]", 61),
+            ("r[0][1]", 62),
+            ("r[1][0]", 63),
+            ("r[1][1]", 61),
+        ):
+            flip = f"if (iin[i] == 15) {field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u); "
+            changed = shader.replace(color, flip + color)
+            yield replace(row, sources=(native, changed)), slot
+            bad = native.replace(color, flip + color)
+            yield replace(row, sources=(bad, shader)), None
+
+
 def _matrix_update_faults(rows):
     # All edits preserve the scalar, even when both programs share the error.
     for row in rows:
@@ -523,6 +553,9 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     negation = list(_negation_faults(cases))
     assert len(negation) == 4
     faults.extend(negation)
+    arithmetic = list(_matrix_arithmetic_faults(cases))
+    assert len(arithmetic) == 20
+    faults.extend(arithmetic)
     updates = list(_matrix_update_faults(cases))
     assert len(updates) == 4
     faults.extend(updates)

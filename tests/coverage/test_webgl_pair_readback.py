@@ -61,6 +61,11 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
                 "v.x += 16.0; v.y -= 1.0; outp[i] =",
             ),
             (
+                "matrix-arithmetic",
+                "outp[i] =",
+                "r[1][0] += 10.0; r[1][1] -= 1.0; outp[i] =",
+            ),
+            (
                 "vector-compound-assignment",
                 "outp[i] =",
                 "v.x += 64.0; v.y -= 1.0; outp[i] =",
@@ -102,10 +107,14 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
                     "outp[i] =", "v += vec2(2.0, -1.0); outp[i] ="
                 )
                 add(replace(row, sources=(native, same_sum)), execution.DIVERGED)
-            if name in {"matrix-negation", "matrix-compound-assignment"}:
+            matrices = {
+                "matrix-negation": "np",
+                "matrix-compound-assignment": "m",
+                "matrix-arithmetic": "r",
+            }.get(name)
+            if matrices:
                 # At sample eight, the sum alone loses seven of eight negation
-                # flips and all four matrix update flips.
-                matrices = "np" if name == "matrix-negation" else "m"
+                # flips, all four matrix update flips and three arithmetic flips.
                 for matrix, column, row_index in itertools.product(
                     matrices, range(2), range(2)
                 ):
@@ -113,6 +122,12 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
                     flip = f"if (iin[i] == 8) {field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u); "
                     altered = shader.replace(old, flip + old)
                     add(replace(row, sources=(native, altered)), execution.DIVERGED)
+                    if name == "matrix-arithmetic":
+                        bad = native.replace(old, flip + old)
+                        add(replace(row, sources=(bad, shader)), "native")
+                if name == "matrix-arithmetic":
+                    both = tuple(src.replace(old, changed) for src in row.sources)
+                    add(replace(row, sources=both), "native")
             if name in {"vector-compound-assignment", "indexed-compound-assignment"}:
                 # A change in just the intermediate flag or index and the
                 # final write can cancel too. Check the native role separately.
