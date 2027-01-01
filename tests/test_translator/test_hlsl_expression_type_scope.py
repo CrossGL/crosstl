@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import inspect
 import sys
+import weakref
 
 import pytest
 
 import crosstl
+from crosstl.translator.ast import BinaryOpNode, IdentifierNode
 from crosstl.translator.codegen import hlsl_expression_type_scope
 from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 
@@ -114,3 +116,35 @@ def test_no_scope_outlives_the_generation():
     generator = HLSLCodeGen()
     generator.generate(crosstl.translator.parse(_horner(4)))
     assert generator.__dict__.get("_hlsl_expression_type_scope") is None
+
+
+@pytest.mark.parametrize(
+    "table", ["local_variable_types", "local_variable_source_types"]
+)
+def test_same_node_under_temporary_parameter_tables(table):
+    generator = HLSLCodeGen()
+    generator.local_variable_types = {"x": "int"}
+    variable = IdentifierNode("x")
+    tables = []
+
+    class Parameters(dict):
+        pass
+
+    @hlsl_expression_type_scope.expression_type_scope
+    def render(generator, _expression):
+        caller = getattr(generator, table)
+        for name in ("float", "int", "uint", "bool", "double"):
+            # Each callee temporarily shadows the caller's x.
+            setattr(generator, table, Parameters(x=name))
+            tables.append(weakref.ref(getattr(generator, table)))
+            try:
+                expected = name if table == "local_variable_types" else "int"
+                assert generator.expression_result_type(variable) == expected
+                assert generator.hlsl_source_expression_type(variable) == name
+            finally:
+                setattr(generator, table, caller)
+        assert generator.hlsl_source_expression_type(variable) == "int"
+
+    render(generator, BinaryOpNode(variable, "+", variable))
+    assert generator.__dict__.get("_hlsl_expression_type_scope") is None
+    assert all(table_ref() is None for table_ref in tables)

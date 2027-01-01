@@ -69,17 +69,22 @@ def expression_scoped_type_query(query):
         scope = self.__dict__.get(_SCOPE)
         if scope is None or expression is None or isinstance(expression, _LEAVES):
             return query(self, expression)
-        slot = (
-            name,
-            id(expression),
-            id(self.__dict__.get("local_variable_types")),
-            id(self.__dict__.get("local_variable_source_types")),
-        )
+        # A temporary callee environment can die and its id can be reused
+        # before this expression ends. Keep only the last environment for
+        # each query and node, and compare the tables themselves by identity.
+        variables = self.__dict__.get("local_variable_types")
+        sources = self.__dict__.get("local_variable_source_types")
+        slot = (name, id(expression))
         entry = scope.get(slot)
-        if entry is not None and entry[0] is expression:
-            return entry[1]
+        if (
+            entry is not None
+            and entry[0] is expression
+            and entry[1] is variables
+            and entry[2] is sources
+        ):
+            return entry[3]
         result = query(self, expression)
-        scope[slot] = (expression, result)
+        scope[slot] = (expression, variables, sources, result)
         return result
 
     return scoped
