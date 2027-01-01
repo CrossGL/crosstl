@@ -56,25 +56,51 @@ def _execution_error(row: dict) -> str:
     )
 
 
-def _compiler_pair(row: dict, validation: list[dict]) -> bool:
-    """Match the two commands from conformance.validators to one runner.prepare cell.
+def _compiler_checks(row: dict, validation: list[dict]) -> bool:
+    """Match the commands from conformance.validators to one runner.prepare cell.
 
     DXC reflects on the compiled binary. Likewise, spirv-val checks the assembled module.
     Tool paths can be overridden and Windows reports are also read on Linux.
     """
+    target, config = row["target"], row["config"]
+    expected = 1 if target in {"glsl", "metal"} else 2
     commands = [step.get("command") for step in validation]
-    if len(commands) != 2 or not all(
+    if len(commands) != expected or not all(
         isinstance(cmd, list)
         and cmd
         and all(isinstance(arg, str) and arg.strip() for arg in cmd)
         for cmd in commands
     ):
         return False
-    build, check = commands
-    target, config = row["target"], row["config"]
+    build = commands[0]
     if config not in {"strict", "relaxed"}:
         return False
-    if target == "hlsl":
+    if target == "glsl":
+        # glslang checks the same compute source for both configurations, without a binary.
+        if len(build) != 4 or build[1:3] != ["-S", "comp"]:
+            return False
+        source, output = build[3], None
+        shader, binary = "shader.comp", None
+    elif target == "metal":
+        from tests.conformance.native import METAL_LANGUAGE_VERSIONS
+
+        standards = {
+            f"-std=metal{major}.{minor}" for major, minor in METAL_LANGUAGE_VERSIONS
+        }
+        if (
+            len(build) != 10
+            or PurePosixPath(build[0]).name != "xcrun"
+            or build[1:4] != ["-sdk", "macosx", "metal"]
+            or build[4] not in standards
+            or build[5] != "-c"
+            or build[7] != "-o"
+            or build[9] != ("-fno-fast-math" if config == "strict" else "-ffast-math")
+        ):
+            return False
+        source, output = build[6], build[8]
+        shader, binary = "shader.metal", "shader.air"
+    elif target == "hlsl":
+        check = commands[1]
         if (
             len(build) < 10
             or build[2] != "-T"
@@ -89,6 +115,7 @@ def _compiler_pair(row: dict, validation: list[dict]) -> bool:
         source, output = build[1], build[9]
         shader, binary = "shader.hlsl", "shader.dxil"
     else:
+        check = commands[1]
         environment = ["--target-env", row["environment"]]
         if (
             len(build) != 6
@@ -101,12 +128,13 @@ def _compiler_pair(row: dict, validation: list[dict]) -> bool:
             return False
         source, output = build[3], build[5]
         shader, binary = "shader.spvasm", "shader.spv"
-    # A pair from a different case, route or configuration cannot verify this shader.
+    # A check from a different case, route or configuration cannot verify this shader.
     artifact = PurePosixPath(source.replace("\\", "/"))
+    if artifact.parts[-4:] != (row["case"], target, row["route"], shader):
+        return False
     return (
-        artifact.parts[-4:] == (row["case"], target, row["route"], shader)
-        and PurePosixPath(output.replace("\\", "/"))
-        == artifact.parent / config / binary
+        output is None
+        or PurePosixPath(output.replace("\\", "/")) == artifact.parent / config / binary
     )
 
 
@@ -143,7 +171,9 @@ def _error(row: dict) -> str:
         )
     ):
         return "missing or failed compiler check"
-    if row["target"] in {"hlsl", "spirv"} and not _compiler_pair(row, validation):
+    if row["target"] in {"glsl", "metal", "hlsl", "spirv"} and not _compiler_checks(
+        row, validation
+    ):
         return "incomplete or mismatched compiler checks"
     if row["runtime"].startswith("compile-only@"):
         if (
