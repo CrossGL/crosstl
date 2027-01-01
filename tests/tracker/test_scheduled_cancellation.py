@@ -84,6 +84,54 @@ def test_skip_one_cancelled_attempt_without_counting_it_as_a_failure(scheduled):
     assert engine.plan([result], [], new=0) == ([], 1)
 
 
+@pytest.mark.parametrize("count", [1, 2])
+def test_later_cancelled_workflows_leave_an_interrupted_streak_visible(
+    scheduled, count
+):
+    _, history, batches = scheduled
+    original = scan(scheduled)
+    for number in range(4, 4 + count):
+        history.insert(0, dict(history[0], id=number, conclusion="cancelled"))
+    requested = []
+
+    def read(number):
+        requested.append(number)
+        return batches[number]
+
+    current = scan(scheduled, read)
+    assert requested == [3, 2, 1]
+    assert current == original
+    (create,) = engine.plan([current], [])[0]
+    existing = engine.applied([], [(create, 10, 10)])
+    assert engine.plan([current], existing) == ([], 0)
+
+
+@pytest.mark.parametrize("between", [1, 2])
+def test_a_second_interruption_between_failures_still_breaks_the_streak(
+    scheduled, between
+):
+    _, history, _ = scheduled
+    history.insert(between, dict(history[0], id=4, conclusion="cancelled"))
+    history.insert(0, dict(history[0], id=5, conclusion="cancelled"))
+    assert not scan(scheduled).findings
+
+
+def test_a_passing_step_after_a_cancelled_workflow_recovers_the_report(scheduled):
+    _, history, batches = scheduled
+    (action,) = engine.plan([scan(scheduled)], [])[0]
+    existing = engine.applied([], [(action, 10, 10)])
+    history.insert(0, dict(history[0], id=4, conclusion="cancelled"))
+    history.insert(0, dict(history[0], id=5, conclusion="success"))
+    step = dict(batches[3][0]["steps"][0], conclusion="skipped")
+    batches[5] = [
+        dict(batches[3][0], id=105, run_id=5, conclusion="success", steps=[step])
+    ]
+    assert engine.plan([scan(scheduled)], existing) == ([], 0)
+    step["conclusion"] = "success"
+    (close,) = engine.plan([scan(scheduled)], existing)[0]
+    assert (close.kind, close.number) == ("close", 10)
+
+
 @pytest.mark.parametrize(
     "change",
     [
