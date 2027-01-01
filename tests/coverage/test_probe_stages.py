@@ -101,6 +101,42 @@ def test_raytracing_features_get_a_shader_of_their_stage(language, entry):
         assert payload[language] in probe.source
 
 
+CALL_SHADER = Feature(
+    "hlsl",
+    "function",
+    "CallShader",
+    Signature(VOID, (Param(Type("uint")), Param(Type.other("udt"), "inout"))),
+    group="intrinsics",
+    stage="closest-hit",
+    crossgl="CallShader",
+)
+
+
+def test_call_shader_forwards_the_callers_incoming_payload():
+    access = "(caller, closesthit, miss, anyhit)"
+    qualifier = f"float4 color : read{access} : write{access};"
+    source = probes.build(CALL_SHADER, "hlsl").source
+    assert qualifier in source
+    assert "uint a0 = uin[i + 0u];" in source
+    assert "CallShader(a0, payload);" in source
+    assert "outp[i] = 0u;" in source
+    assert qualifier in probes.build(CALL_SHADER, "hlsl", baseline=True).source
+    assert (
+        "read(caller) : write(anyhit, closesthit);" in probes.build(
+            WORLD_RAY_ORIGIN, "hlsl"
+        ).source
+    )
+    assert "raypayload" not in probes.build(CALL_SHADER, "slang").source
+
+
+@pytest.mark.skipif(not validators.available("hlsl"), reason="dxc is not installed")
+def test_dxc_accepts_forwarded_payload_qualifiers():
+    for baseline in (False, True):
+        probe = probes.build(CALL_SHADER, "hlsl", baseline=baseline)
+        verdict = validators.validate("hlsl", probe.source, "closest-hit", probe.entry)
+        assert verdict.accepted, verdict.log
+
+
 def test_a_raytracing_shader_without_a_hit_takes_no_payload():
     reorder = feature("ReorderThread", VOID, Type("uint"), stage="ray-generation")
     source = probes.build(reorder, "hlsl").source
