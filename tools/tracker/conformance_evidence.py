@@ -158,6 +158,22 @@ def _error(row: dict) -> str:
     return _execution_error(row)
 
 
+def _valid_failure_details(row: dict) -> bool:
+    """An early failure can omit any diagnostic. Validate present fields before grouping cases."""
+    validation = row.get("validation", [])
+    if not isinstance(validation, list) or not all(
+        isinstance(step, dict) and isinstance(step.get("log", ""), str)
+        for step in validation
+    ):
+        return False
+    return isinstance(row.get("comparison", {}), dict) and all(
+        isinstance(part, dict)
+        and isinstance(part.get("message", ""), str)
+        and isinstance(part.get("process", {}), dict)
+        for part in (row, row.get("translation", {}), row.get("execution", {}))
+    )
+
+
 def check_result(row: dict) -> None:
     """Only a verified result can retire a failure. Keep genuine failures even without a binary or output."""
     if row["outcome"] in ("preserved", "observed", "compiled-only", "refused"):
@@ -165,3 +181,10 @@ def check_result(row: dict) -> None:
             raise ValueError(
                 f"Unverified {row['outcome']} result for {row['case']} on {row['runtime']}: {reason}"
             )
+        if row["outcome"] != "refused":
+            return
+    # A refusal can itself be a regression against a previously working cell.
+    if not _valid_failure_details(row):
+        raise ValueError(
+            f"Malformed failure details for {row['case']} on {row['runtime']}"
+        )
