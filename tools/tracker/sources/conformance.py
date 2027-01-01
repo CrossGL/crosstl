@@ -163,6 +163,18 @@ def _reproduce(
     # The runner defaults to any available runtime and can silently compile a device test without running it.
     # Commands for different devices may need different hosts. Each also needs a fresh output directory.
     for (target, runtime, environment), configs in sorted(profiles.items()):
+        if target == "wgsl":
+            lines += [
+                "",
+                "Install naga-cli 30.0.1 and Node.js. Run `npm ci --prefix tools/coverage/webgpu --ignore-scripts`"
+                " and set `CROSSTL_COVERAGE_WEBGPU` to the absolute path of `tools/coverage/webgpu/node_modules/webgpu`."
+                " Check the HLSL source separately with DXC.",
+                "",
+                "```bash",
+                f"python -m tests.conformance.runner {selection} --targets hlsl --runtimes none --reference"
+                " --output conformance-out/hlsl-source",
+                "```",
+            ]
         selected = "none" if runtime.startswith("compile-only@") else runtime
         runner = (
             f"python -m tests.conformance.runner {selection} --targets {target} --runtimes {selected}"
@@ -274,6 +286,62 @@ def _reference(record: dict, native: dict) -> str | None:
     return None
 
 
+def _source_key(identity: str) -> str:
+    # These translations use the same Linux HLSL compile-only references as the scoreboard.
+    return identity.replace(
+        "|wgsl|strict|translated|", "|hlsl|strict|translated|"
+    ).replace("|translated|", "|reference|")
+
+
+def _wgsl_pair(identity: str, record: dict, native: dict) -> bool:
+    """Neither open nor retire a report without the exact DXC source and both WGSL decisions."""
+    from tests.conformance import wgsl
+
+    case = record.get("case")
+    if not (
+        identity == f"{case}|hlsl|wgsl|strict|translated|vulkan1.1|compile-only@linux"
+        and record.get("outcome") in ("invalid", "compiled-only")
+        and record["outcome"] == wgsl.outcome(case, record.get("validation"))
+        and _reference(record, native) == "compiled-only"
+        and isinstance(record.get("readings"), dict)
+        and record["readings"]
+        and record["readings"] == native.get("readings")
+        and record.get("rule") == native.get("rule")
+        and record.get("rule")
+    ):
+        return False
+    for row in (native, record):
+        if row.get("host") != "Linux" or any(
+            field in row
+            for field in (
+                "execution",
+                "comparison",
+                "outputSHA256",
+                "numericalMatch",
+                "inputUnchanged",
+                "outputGuardIntact",
+            )
+        ):
+            return False
+    if not (
+        isinstance(record.get("translation"), dict)
+        and record["translation"].get("status") == "translated"
+        and isinstance(record.get("artifactSHA256"), str)
+        and re.fullmatch("[a-f0-9]{64}", record["artifactSHA256"])
+    ):
+        return False
+    try:
+        check_result(native)
+    except ValueError:
+        return False
+    command = native["validation"][0]["command"]
+    return (
+        Path(command[0]).name == "dxc"
+        and command[2:9] == ["-T", "cs_6_6", "-E", "main", "-HV", "2021", "-Fo"]
+        and command[10:] == ["-Gis"]
+    )
+
+
 def _case(
     case: str,
     failures: dict[str, str],
@@ -293,7 +361,7 @@ def _case(
         _, source, target, config, _, environment, runtime = identity.split("|")
         profiles[target, runtime, environment].add(config)
         record = records.get(identity, {})
-        native = records.get(identity.replace("|translated|", "|reference|"), {})
+        native = records.get(_source_key(identity), {})
         reference = _reference(record, native)
         groups[(target, outcome, runtime, reference or "—")].add(config)
         same_failure |= reference == outcome
@@ -473,8 +541,12 @@ def scan(
         if route == "translated":
             scope[case].add(identity)
     for identity in sorted(identities):
-        case, _, _, _, route, _, runtime = identity.split("|")
+        case, _, target, _, route, _, runtime = identity.split("|")
         if route != "translated":
+            continue
+        if target == "wgsl" and not _wgsl_pair(
+            identity, records.get(identity, {}), records.get(_source_key(identity), {})
+        ):
             continue
         expected = cells.get(identity, {})
         outcome = records.get(identity, expected)["outcome"]
@@ -529,7 +601,7 @@ def _summary(cases: dict[str, dict], records: dict[str, dict]) -> list[str]:
     for case, failures in cases.items():
         for identity, outcome in failures.items():
             _, source, target, config, _, environment, runtime = identity.split("|")
-            native = records.get(identity.replace("|translated|", "|reference|"), {})
+            native = records.get(_source_key(identity), {})
             reference = _reference(records.get(identity, {}), native)
             if reference not in _MEANING and reference not in _FINE:
                 reference = "—"
