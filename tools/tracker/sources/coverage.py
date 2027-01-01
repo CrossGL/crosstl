@@ -287,45 +287,90 @@ def rows(report: dict, repository: str) -> Scan:
     )
 
 
+_FIRST_WORD = re.compile(
+    r"[1-9][0-9]* output words differ\. The first, word (0|[1-9][0-9]*), is "
+    r"(0x[0-9a-f]{8}); (the native probe writes|the exact checked result is) (0x[0-9a-f]{8})\."
+)
+
+
+def _first_word(detail: str):
+    """The compiler, device and first word compared by execution._disagreement, plus the actual value."""
+    header, _, body = detail.partition("\n")
+    match = _FIRST_WORD.fullmatch(body.partition("\n")[0])
+    if not match:
+        return None
+    index, actual, reference, expected = match.groups()
+    suffix = (
+        "'s exact checked result" if reference == "the exact checked result is" else ""
+    )
+    if actual == expected or not header.endswith(
+        f", the translation {execution.DIVERGED}{suffix}"
+    ):
+        return None
+    return (header, index, expected), actual
+
+
+def _measured_gaps(entry: dict, features):
+    """Attach a readback only for a confirmed failure on its own device."""
+    measured = None
+    for feature in features:
+        if feature["outcome"] not in _GAPS or timed_out(entry, feature):
+            continue
+        detail = feature.get("detail") or ""
+        word = None
+        if feature.get("runtime") and execution.failure(detail) == execution.DIVERGED:
+            if measured is None:
+                measured = {
+                    (f["category"], f["name"], f["detail"]): _first_word(f["detail"])
+                    for f, _ in report.execution_failures(entry)
+                }
+            word = measured.get((feature["category"], feature["name"], detail))
+        yield feature, word
+
+
+def _different_results(row, cell) -> bool:
+    """The same cause line can hide two answers. Different inputs or indices alone prove nothing."""
+    return (
+        row is not None and cell is not None and row[0] == cell[0] and row[1] != cell[1]
+    )
+
+
 def own_gaps(report: dict) -> list[tuple[dict, dict]]:
     """The ``(cell, feature)`` gaps of the matrix that no row has and the target's stages allow."""
     keyed = pairs.keys(report["backends"])
     sources: dict[str, dict] = defaultdict(dict)
     targets: dict[str, dict] = defaultdict(dict)
     for row in report["backends"]:
-        for feature in including_device_failures(row):
-            if feature["outcome"] not in _GAPS or timed_out(row, feature):
-                continue
+        for feature, word in _measured_gaps(row, including_device_failures(row)):
             name = (feature["category"], feature["name"])
             language = row["language"]
+            gap = language, feature, word
             if row["direction"] == "input":
-                sources[language].setdefault(name, []).append(feature)
+                sources[language].setdefault(name, []).append(gap)
             elif row["direction"] == "output":
                 semantic = keyed.get((language, *name))
                 if semantic is not None:
-                    targets[language].setdefault(semantic, []).append(feature)
+                    targets[language].setdefault(semantic, []).append(gap)
     found = []
     for cell in report.get("pairs", []):
-        for feature in cell.get("features") or []:
-            if feature["outcome"] not in _GAPS or timed_out(cell, feature):
-                continue
+        for feature, word in _measured_gaps(cell, cell.get("features") or ()):
             name = (feature["category"], feature["name"])
             source, target = cell["source"], cell["target"]
             semantic = keyed.get((source, *name))
             rows = (
-                *((source, gap) for gap in sources[source].get(name, ())),
-                *((target, gap) for gap in targets[target].get(semantic, ())),
+                *sources[source].get(name, ()),
+                *targets[target].get(semantic, ()),
             )
             if feature["outcome"] == "refused":
-                if any(gap for _, gap in rows) or _NO_STAGE.search(
+                if rows or _NO_STAGE.search(
                     text.refusal_code(feature.get("detail", ""))
                 ):
                     continue
             elif any(
-                gap
-                and gap["outcome"] == "wrong"
+                gap["outcome"] == "wrong"
                 and causes.cause(gap, language) == causes.cause(feature, source)
-                for language, gap in rows
+                and not _different_results(row_word, word)
+                for language, gap, row_word in rows
             ):
                 continue
             found.append((cell, feature))
