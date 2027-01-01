@@ -21,6 +21,7 @@ from . import (
     vulkan_interpolants,
     vulkan_mesh,
     vulkan_misses,
+    vulkan_payloads,
     vulkan_projections,
     vulkan_strip_feedback,
     vulkan_task,
@@ -181,7 +182,7 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
     ):
         return False
     if name == vulkan_misses.NAME or (
-        name == vulkan_callables.NAME and language != "rust"
+        name in (vulkan_callables.NAME, vulkan_payloads.NAME) and language != "rust"
     ):
         return language in vulkan_callables.LANGUAGES and not target
     if language == "rust":
@@ -238,8 +239,11 @@ def supports(
             or (
                 feature.stage == "ray-generation"
                 and feature.category == "graphics"
-                and feature.name == vulkan_callables.NAME
-                and feature.group == vulkan_callables.GROUP
+                and (feature.name, feature.group)
+                in (
+                    (vulkan_callables.NAME, vulkan_callables.GROUP),
+                    (vulkan_payloads.NAME, vulkan_payloads.GROUP),
+                )
             )
             or (
                 feature.stage == "task"
@@ -835,6 +839,7 @@ def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONM
     label = {
         ".rcall": "callable",
         ".rgen": "ray generation",
+        ".rmiss": "miss",
         ".mesh": "mesh",
         ".vert": "vertex",
         ".geom": "geometry",
@@ -903,7 +908,9 @@ def _lower_wgsl_mask(source: str, location: int):
     )
 
 
-def _lower(language: str, source: str, profile: str, stage="fragment"):
+def _lower(
+    language: str, source: str, profile: str, stage="fragment", *, shift_scene=False
+):
     if language == "spirv":
         return source, ""
     if language == "gles":
@@ -924,6 +931,7 @@ def _lower(language: str, source: str, profile: str, stage="fragment"):
         symbol,
         stage=stage,
         capture_position=stage == "vertex",
+        shift_scene=shift_scene,
         debug=False,
         keep_bindings=True,
         rust_profile=profile,
@@ -1663,16 +1671,16 @@ def run(items, selection, root: Path):
         return unavailable("no Vulkan device for graphics comparisons")
     runtime, device = available[0]
     root.mkdir()
-    callers = [
-        (i, row) for i, row in items if row.feature.name == vulkan_callables.NAME
-    ]
-    misses = [(i, row) for i, row in items if row.feature.name == vulkan_misses.NAME]
-    if callers or misses:
-        items = [
-            (i, row)
-            for i, row in items
-            if row.feature.name not in (vulkan_callables.NAME, vulkan_misses.NAME)
-        ]
+    ray_stages = {
+        vulkan_callables.NAME: "callable",
+        vulkan_misses.NAME: "miss",
+        vulkan_payloads.NAME: "payload",
+    }
+    rays = {stage: [] for stage in ray_stages.values()}
+    for i, row in items:
+        if row.feature.name in ray_stages:
+            rays[ray_stages[row.feature.name]].append((i, row))
+    items = [(i, row) for i, row in items if row.feature.name not in ray_stages]
     modules, jobs, records, outputs = {}, {}, {}, {}
     references = {}
     feedback_copy = cache(vulkan_strip_feedback.capture)
@@ -2042,16 +2050,17 @@ def run(items, selection, root: Path):
         i: (records[f"{i:05d}-native"], records[f"{i:05d}-translated"], outputs)
         for i, _ in items
     }
-    if callers:
-        found.update(
-            vulkan_callables.run(
-                callers, runtime, device, root / "callable", _lower, _fixture
+    for stage, launches in rays.items():
+        if launches:
+            found.update(
+                vulkan_callables.run(
+                    launches,
+                    runtime,
+                    device,
+                    root / stage,
+                    _lower,
+                    _fixture,
+                    stage=stage,
+                )
             )
-        )
-    if misses:
-        found.update(
-            vulkan_callables.run(
-                misses, runtime, device, root / "miss", _lower, _fixture, miss=True
-            )
-        )
     return found, runtime.id, {}

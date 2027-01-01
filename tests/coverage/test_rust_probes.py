@@ -307,6 +307,11 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
             ["-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing"],
         ),
         (
+            "ray-generation",
+            rustgpu.PAYLOAD_CORE,
+            ["-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing"],
+        ),
+        (
             "mesh",
             rustgpu.MESH_CORE,
             ["-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader"],

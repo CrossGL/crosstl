@@ -117,7 +117,7 @@ def test_no_implicit_rust_record_offset(tmp_path):
         pytest.fail("An unsupported miss stage must not be compiled for dispatch")
 
     module, refusal = vulkan_callables._compile(
-        tmp_path / "rust", "rust", "probe", unexpected, miss=True
+        tmp_path / "rust", "rust", "probe", unexpected, stage="miss"
     )
     assert module is None and refusal["outcome"] == "unavailable"
 
@@ -173,7 +173,7 @@ def test_all_returned_components_launch_words_and_guards_are_observed(tmp_path):
         (directory / "miss.bin").write_bytes(struct.pack("<34I", *words[12:]))
 
     def read():
-        return vulkan_callables._readback(RUNTIME, launches, responses, miss=True)
+        return vulkan_callables._readback(RUNTIME, launches, responses, stage="miss")
 
     data, record = read()
     assert record["outcome"] == "preserved"
