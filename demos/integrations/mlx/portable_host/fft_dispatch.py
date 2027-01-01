@@ -112,8 +112,8 @@ def _check_bluestein_tables(info, supplied):
         ("w_q", spectrum, tolerances),
     ):
         words = buffer_words(supplied[name], COMPLEX)
-        if len(words) != len(expected) or any(
-            abs(_complex(word) - value) > bound
+        if len(words) != len(expected) or not all(
+            abs(_complex(word) - value) <= bound
             for word, value, bound in zip(words, expected, tolerance)
         ):
             raise ValueError(
@@ -138,8 +138,8 @@ def check_tables(entry, supplied):
     expected = layout.rader_kernel_spectrum(info["raderN"])
     tolerance = RADER_SPECTRUM_TOLERANCE * info["raderN"]
     words = buffer_words(supplied["raders_b_q"], COMPLEX)
-    if any(
-        abs(_complex(word) - value) > tolerance for word, value in zip(words, expected)
+    if len(words) != len(expected) or not all(
+        abs(_complex(word) - value) <= tolerance for word, value in zip(words, expected)
     ):
         raise ValueError(f"{LABEL} Rader kernel spectrum differs from fft.cpp's")
 

@@ -1167,3 +1167,58 @@ def test_twiddle_table_tables_are_checked(monkeypatch, tmp_path):
             "twiddle",
             transform_length=1031,
         )
+
+
+def _table_buffers(memory):
+    return {
+        key: SimpleNamespace(data=ctypes.addressof(data), count=len(data))
+        for key, data in memory.items()
+    }
+
+
+@pytest.mark.parametrize("count", [15, 17])
+def test_rader_spectrum_requires_the_exact_number_of_words(count):
+    entry = "rader_fft_mem_256_float2_float2_n17_inv_1"
+    memory = rader_tables(17)
+    spectrum = memory["raders_b_q"]
+    assert len(spectrum) == 16
+    memory["raders_b_q"] = (ctypes.c_uint64 * count)(*spectrum[:count])
+    with pytest.raises(ValueError, match="kernel spectrum"):
+        fft_dispatch.check_tables(entry, _table_buffers(memory))
+
+
+@pytest.mark.parametrize(
+    "entry, name, index, message",
+    [
+        (
+            "rader_fft_mem_256_float2_float2_n17_inv_1",
+            "raders_b_q",
+            3,
+            "kernel spectrum",
+        ),
+        ("bluestein_fft_mem_256_float2_float2_n128_inv_0", "w_k", 1, "w_k differs"),
+        ("bluestein_fft_mem_256_float2_float2_n128_inv_0", "w_q", 5, "w_q differs"),
+        (
+            "bluestein_fft_mem_4096_float2_float2_n4096_inv_0_precomputed",
+            "w_q",
+            4105,
+            "w_q differs",
+        ),
+    ],
+)
+@pytest.mark.parametrize("part", [0, 1])
+def test_fft_rejects_nan_in_either_table_component(entry, name, index, message, part):
+    info = fft_layout.signature(entry)
+    if info["kind"] == "rader":
+        memory = rader_tables(info["raderN"])
+    else:
+        length = 1031 if info["precomputed"] else 47
+        memory = bluestein_tables(length, info["n"], precomputed=info["precomputed"])
+        memory["length"] = (ctypes.c_int32 * 1)(length)
+    supplied = _table_buffers(memory)
+    fft_dispatch.check_tables(entry, supplied)
+    components = list(struct.unpack("<ff", struct.pack("<Q", memory[name][index])))
+    components[part] = float("nan")
+    memory[name][index] = _complex_word(*components)
+    with pytest.raises(ValueError, match=message):
+        fft_dispatch.check_tables(entry, supplied)
