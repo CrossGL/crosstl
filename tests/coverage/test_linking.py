@@ -5,6 +5,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -176,6 +177,25 @@ def test_run_links_each_api_once_and_names_the_languages_without_a_context(monke
     assert [r.linked for r in linked] == ["opengl-llvmpipe", "", "", ""]
     assert linked[2].unrun == "llvmpipe's OpenGL has no mesh stage"
     assert linked[3] == results[3]
+
+
+def test_link_worker_starts_without_loading_the_execution_backends():
+    # Check a fresh interpreter, since the test runner also prepares jobs.
+    program = """
+import sys
+from tools.coverage import linking
+
+print('tools.coverage.execution' in sys.modules)
+print(linking.prepared('glsl', 'fragment', '#version 460 core'))
+"""
+    process = subprocess.run(
+        [sys.executable, "-c", program],
+        cwd=Path(linking.__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert process.stdout.splitlines() == ["False", "#version 450 core"]
 
 
 def test_a_worker_that_stops_loses_only_the_probe_it_was_linking(monkeypatch, tmp_path):

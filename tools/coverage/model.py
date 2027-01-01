@@ -6,6 +6,9 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 
+# Runtime comparisons and driver links can both launch native compiler processes.
+DEFAULT_WORKERS = 4
+
 SCALARS = (
     "bool",
     "int",
