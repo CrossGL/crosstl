@@ -184,7 +184,9 @@ def verified_checks(data: dict, commit: str) -> dict[str, frozenset[str]]:
                 checked[scope].add(f"{prefix}/{item}")
                 checked[scope].update(
                     f"validator/{command}/{prefix}/{item}"
-                    for command in validator_commands(language)
+                    for command in validator_commands(
+                        language, feature if route == "row" else None
+                    )
                 )
         # A merged HLSL probe can fail on one runtime and pass on another.
         # Require the verified device's own result for this exact program.
