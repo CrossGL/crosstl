@@ -12,6 +12,8 @@ from .test_crossgl_check import program
 @pytest.mark.parametrize(
     "helper, expression, accepted",
     [
+        ("float saturate(float x, float y) { return x+y; }", "saturate()", (1, 2)),
+        ("float roundEven() { return 1.0; }", "roundEven(1.0, 2.0)", (0, 1)),
         ("float clamp(float x) { return x; }", "clamp(fin[i], 1.0)", (1, 3)),
         ("float mix() { return 0.0; }", "mix(1.0, 2.0)", (0, 3)),
         (
@@ -94,3 +96,48 @@ def test_user_default_and_library_calls_use_distinct_functions(tmp_path, target)
     assert out == [
         x + 7 + (x + 1) * 0.5 + 2 * x + min(max(x, 0), 1) + 3 for x in values
     ]
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "acosh asinh atanh cosh degrees exp10 expm1 fabs frac isfinite isinf isnan "
+        "log10 log1p radians rcp rint roundEven saturate sinh tanh"
+    ).split(),
+)
+def test_unary_builtins_check_argument_counts(name):
+    crosstl.check(program(f"let value = {name}(fin[i]);"))
+    for count, arguments in [(0, ""), (2, "fin[i], 1.0")]:
+        with pytest.raises(TranslationDiagnostic) as error:
+            crosstl.check(program(f"let value = {name}({arguments});"))
+        assert (
+            error.value.project_diagnostic_code
+            == "project.translate.crossgl-argument-count"
+        )
+        assert error.value.function_name == name
+        assert error.value.accepted_counts == (1,)
+        assert error.value.argument_count == count
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_unary_calls_and_user_overloads_reach_different_functions(tmp_path, target):
+    source = """shader Unary {
+        float saturate(float x, float add) { return x + add; }
+        float roundEven(float x, float scale) { return x * scale; }
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            buffer float* data;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                float x = data[i];
+                data[i] = saturate(x, 3.0) + saturate(x)
+                        + roundEven(x, 2.0) + roundEven(x);
+            }
+        }
+    }"""
+    crosstl.check(source)
+    values = [-2.5, -1.5, -1.0, 0.0, 0.5, 1.0, 1.5, 2.5]
+    (out,) = kernel_values(
+        tmp_path, source, target, [("f", values)], len(values), suffix=".cgl"
+    )
+    assert out == [x + 3 + min(max(x, 0), 1) + x * 2 + round(x) for x in values]

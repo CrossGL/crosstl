@@ -1,0 +1,1 @@
+CrossGL keeps unary math calls such as `saturate(x)` and `roundEven(x)` separate from functions with the same name that take a different number of arguments. The checker also diagnoses missing and extra arguments before generating a shader (#2272).
