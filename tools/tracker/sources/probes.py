@@ -1933,6 +1933,29 @@ def _matrix_references(failures: list[_Probe]):
             yield replace(probe, shared_reference=True) if same else probe
 
 
+@dataclass(frozen=True)
+class _MatrixChecks(Scan):
+    direct_reports: dict[str, Finding] = field(kw_only=True)
+
+    def findings_for(self, managed: dict[str, Issue]) -> list[Finding]:
+        """An older matrix may still carry a failure fixed in the newer rows."""
+        if not self.create_only:
+            return self.findings
+        results = []
+        for finding in self.findings:
+            direct = self.direct_reports.get(finding.key)
+            if direct and (issue := managed.get(direct.key)):
+                if (
+                    issue.state == "open"
+                    and LABEL in issue.labels
+                    and issue.title == direct.title
+                    and issue.body.replace("\r\n", "\n").strip() == direct.body.strip()
+                ):
+                    continue
+            results.append(finding)
+        return results
+
+
 def matrix(
     report: dict, repository: str, *, diagnosed: set[tuple[str, ...]] | None = None
 ) -> Scan:
@@ -2013,8 +2036,30 @@ def matrix(
         key = make_key("pair-check", failure.checker, "runtime", failure.runtime)
         groups[key].append(failure)
     findings = []
+    direct_reports = {}
     for key, group in sorted(groups.items()):
         finding = _finding(key, group, repository, set(), observed)
+        # A receipt identifies the exact draw. Reconstruct both direct
+        # directions only when they explain every failure in this group.
+        first = group[0]
+        if all(
+            p.shared_reference
+            and _mesh_reference(p)
+            and p.diagnostic == first.diagnostic
+            for p in group
+        ):
+            rows = [
+                replace(
+                    first,
+                    language=first.source,
+                    source="",
+                    direction=direction,
+                    shared_reference=False,
+                )
+                for direction in ("input", "output")
+            ]
+            direct = make_key("probe", first.source, "runtime", first.runtime)
+            direct_reports[key] = _report(direct, rows, repository, set(), set())
         # The old key belongs to the target. Adopt an untouched report
         # only if its exact browser failures recur and the target needs
         # no separate report. Historical scans can omit compiler failures.
@@ -2032,11 +2077,12 @@ def matrix(
                     independent = replace(independent, previous=previous)
                 finding = replace(finding, previous=previous, independent=independent)
         findings.append(finding)
-    return Scan(
+    return _MatrixChecks(
         "matrix probe checks",
         findings,
         ("pair-check/",),
         "Every affected language pair now has a verdict for these probes.",
+        direct_reports=direct_reports,
         commit=(report.get("matrix", report) or {}).get("commit") or "",
         observed=observations(observed),
     )
