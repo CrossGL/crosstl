@@ -130,3 +130,96 @@ def test_one_condition_seen_before_and_after_a_local_shadows_the_module():
     body.insert(2, body[0])
     assert generator.function_parameter_has_reachable_use(helper, "p")
     assert generator.literal_int_constants == {"gate": 0}
+
+
+def test_the_same_body_is_checked_again_on_success_and_failure(monkeypatch):
+    source = """
+    shader Calls {
+        const int gate = 0;
+        compute {
+            layout(local_size_x=1, local_size_y=1, local_size_z=1) in;
+            layout(set=0, binding=0) buffer int* result;
+            int fetch(threadgroup int* p) {
+                if (gate) { return p[0]; }
+                return 7;
+            }
+            void main() {
+                threadgroup int[1] scratch;
+                result[0] = fetch(true ? nullptr : scratch);
+                result[1] = fetch(true ? nullptr : scratch);
+            }
+        }
+    }
+    """
+    shader = Parser(Lexer(source).tokens).parse()
+    generator = VulkanSPIRVCodeGen()
+    inspect = generator.function_parameter_has_reachable_use
+    answers = []
+
+    def track(function, parameter):
+        used = inspect(function, parameter)
+        answers.append((function.name, parameter, used))
+        return used
+
+    monkeypatch.setattr(generator, "function_parameter_has_reachable_use", track)
+    first = generator.generate(shader)
+    assert answers == [("fetch", "p", False)]
+    assert generator._inline_body_checks is None
+    shader.constants[0].value.value = 1
+    with pytest.raises(UnsupportedSPIRVFeatureError) as error:
+        generator.generate(shader)
+    assert error.value.feature == "null-pointer-argument"
+    assert answers[-1] == ("fetch", "p", True)
+    assert generator._inline_body_checks is None
+    shader.constants[0].value.value = 0
+    assert generator.generate(shader) == first
+    assert answers == [("fetch", "p", value) for value in (False, True, False)]
+
+
+def test_inline_answers_distinguish_overloads_and_generic_bindings():
+    source = """
+    shader Overloads {
+        int fetch(int* p) { if (gate) { return p[0]; } return 5; }
+        int fetch(uint* p) { return int(p[0]); }
+        int typed(int* p) { const T gate = 0; if (gate) { return p[0]; } return 5; }
+    }
+    """
+    conditional, other, typed = Parser(Lexer(source).tokens).parse().functions
+    generator = VulkanSPIRVCodeGen()
+    generator._inline_body_checks = {}
+    generator.literal_int_constants = {"gate": 0}
+
+    def reads(function):
+        return generator.inline_body_check(
+            generator.function_parameter_has_reachable_use, function, "p"
+        )
+
+    assert not reads(conditional)
+    assert reads(other)
+    conditional._generic_substitutions = {"gate": 1}
+    assert reads(conditional)
+    conditional._generic_substitutions["gate"] = 0
+    assert not reads(conditional)
+    assert reads(typed)
+    generator.current_generic_type_substitutions = {"T": "int"}
+    assert not reads(typed)
+    generator.current_generic_type_substitutions = {}
+    generator.current_generic_function_substitutions = {"T": "int"}
+    assert not reads(typed)
+
+
+def test_a_generator_extension_can_decide_reachability_per_call():
+    class Extension(VulkanSPIRVCodeGen):
+        reads_pointer = False
+
+        def function_parameter_has_reachable_use(self, function_node, parameter_name):
+            return self.reads_pointer
+
+    source = "shader Example { int fetch(int* p) { return p[0]; } }"
+    helper = Parser(Lexer(source).tokens).parse().functions[0]
+    generator = Extension()
+    generator._inline_body_checks = {}
+    check = generator.function_parameter_has_reachable_use
+    assert not generator.inline_body_check(check, helper, "p")
+    generator.reads_pointer = True
+    assert generator.inline_body_check(check, helper, "p")

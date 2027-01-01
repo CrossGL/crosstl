@@ -78,7 +78,9 @@ class SpirvPointerParameterMixin:
         for index, param, arg in bindings:
             param_name = getattr(param, "name", f"param{index}")
             if (
-                not self.function_parameter_has_reachable_use(function_node, param_name)
+                not self.inline_body_check(
+                    self.function_parameter_has_reachable_use, function_node, param_name
+                )
                 and value_result_qualifier(self, param) != "inout"
             ):
                 if not self.side_effect_free_call_argument(arg):
@@ -314,7 +316,8 @@ class SpirvPointerParameterMixin:
             and not has_top_level_value_return
         )
         if (
-            self.nested_inline_return_node(function_node) is not None
+            self.inline_body_check(self.nested_inline_return_node, function_node)
+            is not None
             or has_tail_expression
             or non_void_fallthrough
         ):

@@ -13,6 +13,7 @@ from ..ast import (
     CooperativeMatrixOpNode,
     ForNode,
     FunctionCallNode,
+    FunctionNode,
     IdentifierNode,
     IfNode,
     LiteralNode,
@@ -804,6 +805,24 @@ class VulkanSPIRVCodeGen(
                     visited,
                 )
 
+    def inline_body_check(self, check, function_node, *args):
+        """Reuse facts about an unchanging concrete helper while emitting this module."""
+        answers = getattr(self, "_inline_body_checks", None)
+        if (
+            answers is None
+            or type(self) is not VulkanSPIRVCodeGen
+            or type(function_node) is not FunctionNode
+            or function_node.generic_params
+            or getattr(function_node, "_generic_substitutions", None)
+            or self.current_generic_type_substitutions
+            or self.current_generic_function_substitutions
+        ):
+            return check(function_node, *args)
+        key = (function_node, check, args)
+        if key not in answers:
+            answers[key] = check(function_node, *args)
+        return answers[key]
+
     def nested_inline_return_node(self, function_node):
         visited = set()
 
@@ -1134,9 +1153,13 @@ class VulkanSPIRVCodeGen(
             ast, global_specialization_constant_declarations
         )
 
-        top_level_entries = self.emit_spirv_helper_functions(ast)
-
-        entry_points = self.emit_spirv_entry_functions(ast, top_level_entries)
+        # Module constants and the rewritten helper bodies are fixed at this point.
+        self._inline_body_checks = {}
+        try:
+            top_level_entries = self.emit_spirv_helper_functions(ast)
+            entry_points = self.emit_spirv_entry_functions(ast, top_level_entries)
+        finally:
+            self._inline_body_checks = None
 
         if entry_points:
             self.main_fn_id = entry_points[0][1].id
