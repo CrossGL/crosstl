@@ -18,6 +18,7 @@ __all__ = [
     "parse_helper_function",
     "type_spelling",
     "wave_operand_type",
+    "wave_operation_names",
 ]
 
 COMPONENTS = "xyzw"
@@ -97,6 +98,11 @@ def lane_read(value: HubType, spelling: str, operand="value", lane="lane") -> st
         f"WaveReadLaneAt({operand}.{c}, {lane})" for c in COMPONENTS[: value.lanes]
     )
     return f"{spelling}({reads})"
+
+
+def wave_operation_names(program):
+    """Yield the operations of the current tree, including those introduced by earlier passes."""
+    return (node.operation for node in program.walk() if isinstance(node, A.WaveOpNode))
 
 
 def wave_operand_type(scope, expr) -> HubType | None:

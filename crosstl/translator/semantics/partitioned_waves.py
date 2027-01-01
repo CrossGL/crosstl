@@ -38,6 +38,7 @@ from .lane_reads import (
     parse_helper_function,
     type_spelling,
     wave_operand_type,
+    wave_operation_names,
 )
 from .rewrite import call, child_slots, get_child, set_child
 from .scoped_walk import ScopedWalker
@@ -290,7 +291,9 @@ class _PartitionedWaveLowering(ScopedWalker):
         functions[:0] = self.functions
 
 
-def lower_partitioned_wave_operations(program, target, wide=()) -> int:
+def lower_partitioned_wave_operations(
+    program, target, wide=(), *, operations=None
+) -> int:
     """Lower ``program``'s partitioned wave operations for ``target``; return the number of calls lowered.
 
     With ``wide``, the nodes of operations on 64-bit numbers, only those are lowered.
@@ -298,10 +301,9 @@ def lower_partitioned_wave_operations(program, target, wide=()) -> int:
     if not isinstance(program, A.ShaderNode):
         return 0
     lowered = _lowered_operations(target)
-    if not wide and not any(
-        isinstance(node, A.WaveOpNode) and node.operation in lowered
-        for node in program.walk()
-    ):
+    if operations is None:
+        operations = wave_operation_names(program)
+    if not wide and lowered.isdisjoint(operations):
         return 0
     lowering = _PartitionedWaveLowering(program, str(target or ""), wide)
     lowering.run_program()
