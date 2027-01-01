@@ -7,6 +7,7 @@ import pytest
 
 from tests.coverage.issue_cases import backend_row, feature_entry
 from tests.tracker.test_published_fixes import COMMIT, OTHER, PUBLICATION, Repo, ticket
+from tools.coverage import execution, report
 from tools.tracker import __main__ as cli
 from tools.tracker import engine
 from tools.tracker.model import MARKER, items_marker, items_of
@@ -167,6 +168,98 @@ def test_probe_and_runtime_keys_require_the_same_device_program_and_checked_cate
         (data["matrix"] if pair else data)["commit"] = OTHER
     expected = {1, 2} if interruption == "complete" else set()
     assert publish(tmp_path, monkeypatch, data, *old) == expected
+
+
+def _mixed_hlsl(passed, failure):
+    def row(device):
+        feature = feature_entry("round", "supported") | {"runtime": device}
+        if device != passed:
+            feature.update(
+                outcome="wrong",
+                detail=f"on {device}, the translation {failure}\nMismatch",
+            )
+        return measured(feature)
+
+    return report._with_executions(row(DEVICE), row("d3d12-warp"))
+
+
+@pytest.mark.parametrize("passed", [DEVICE, "d3d12-warp"])
+@pytest.mark.parametrize("failure", [execution.REJECTED, execution.DIVERGED])
+def test_hlsl_publication_retires_only_the_recovered_device(
+    tmp_path, monkeypatch, passed, failure
+):
+    devices = [DEVICE, "d3d12-warp"]
+
+    merged = _mixed_hlsl(passed, failure)
+    assert merged["score"] == 0 and merged["counts"]["wrong"] == merged["executed"] == 1
+    data = report.loads(report.dumps(published(merged)))
+    issues = [
+        original("probe/hlsl/validator", "validator/dxc/hlsl/input/function/round", 5),
+        original("refusal/hlsl/input/math/no-spelling", "hlsl/input/round", 6),
+    ]
+    for i, device in enumerate(devices):
+        issues.extend(
+            [
+                original(
+                    f"probe/hlsl/runtime/{device}",
+                    f"runtime/{device}/hlsl/input/function/round",
+                    2 * i + 1,
+                ),
+                original(
+                    f"runtime/row/hlsl/input/{device}", "function/round", 2 * i + 2
+                ),
+            ]
+        )
+    expected = {1, 2} if passed == DEVICE else {3, 4}
+    assert publish(tmp_path, monkeypatch, data, *issues) == expected
+    # Repeating the same publication cannot resolve any remaining issue.
+    pending = [issue for issue in issues if issue["number"] not in expected]
+    assert not publish(tmp_path, monkeypatch, data, *pending)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "legacy",
+        "incomplete",
+        "conflict",
+        "count",
+        "duplicate",
+        "rejected",
+        "timeout",
+        "wrong",
+        "unknown",
+    ],
+)
+def test_hlsl_publication_requires_an_unambiguous_pass_on_the_named_device(
+    tmp_path, monkeypatch, invalid
+):
+    other = "d3d12-warp"
+    merged = _mixed_hlsl(DEVICE, execution.DIVERGED)
+    (result,) = merged["features"]
+    if invalid == "legacy":
+        del result["runtime_verdicts"]
+    elif invalid == "incomplete":
+        del result["runtime_verdicts"][other]
+    elif invalid == "conflict":
+        result["unrun"] = [f"on {DEVICE}, the translation did not run (timeout)"]
+    elif invalid == "count":
+        merged["executions"][DEVICE] = 0
+    elif invalid == "duplicate":
+        merged["features"].append(feature_entry("round", "untested"))
+    elif invalid == "rejected":
+        result["rejected"] = True
+    elif invalid == "timeout":
+        result["validation_timeout"] = "dxc"
+    elif invalid == "wrong":
+        result["runtime_verdicts"][DEVICE] = result["detail"].replace(other, DEVICE)
+    else:
+        result["runtime_verdicts"][DEVICE] = "unknown"
+    old = [
+        original(PROBE, f"runtime/{DEVICE}/hlsl/input/function/round"),
+        original(ROW_RUN, "function/round", 2),
+    ]
+    assert not publish(tmp_path, monkeypatch, published(merged), *old)
 
 
 def test_only_named_category_proves_a_pass_among_overloaded_names(

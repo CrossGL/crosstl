@@ -171,18 +171,22 @@ def verified_checks(data: dict, commit: str) -> dict[str, frozenset[str]]:
         tool = validators.TOOLS.get(row.get("target") or row.get("language"))
         programs = set()
         for feature in row.get("features", ()):
-            if not feature.get("category") or not _supported(feature):
+            if not feature.get("category"):
                 continue
             item = f"{feature['category']}/{feature['name']}"
             if counts[route, prefix, item] != 1:
                 continue
             programs.add(item)
+            if not _supported(feature):
+                continue
             if tool and feature.get("validator", row.get("validator")) == tool:
                 checked[scope].update(
                     (f"{prefix}/{item}", f"validator/{tool}/{prefix}/{item}")
                 )
+        # A merged HLSL probe can fail on one runtime and pass on another.
+        # Require the verified device's own result for this exact program.
         for kind, device, feature in _verified_devices(row):
-            if not feature.get("category"):
+            if not feature.get("category") or not _supported(feature):
                 continue
             item = f"{feature['category']}/{feature['name']}"
             if item not in programs:
