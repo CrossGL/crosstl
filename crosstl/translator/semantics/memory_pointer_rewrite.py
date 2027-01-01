@@ -24,7 +24,7 @@ from .memory_places import (
 from .memory_pointer_views import ViewWriter, _PointerFormError, _UnnamedBuffers
 from .memory_views import spelling
 from .pointer_addresses import AddressWriter
-from .rewrite import SKIPPED_FIELDS, is_pure
+from .rewrite import _field_plan, is_pure
 from .statement_split import header_parts, subtree
 
 __all__ = ["InstanceWriter", "_PointerFormError"]
@@ -325,28 +325,33 @@ class InstanceWriter(AddressWriter, ViewWriter):
             # The copy is also a snapshot of the original fields. Rewriting
             # these nodes only replaces values under existing keys.
             duplicate = object.__new__(type(node))
-            duplicate.__dict__ = node.__dict__.copy()
-            fields = duplicate.__dict__.items()
+            attributes = node.__dict__.copy()
+            duplicate.__dict__ = attributes
         else:
             # Extension nodes may have slots or their own copy protocol.
             duplicate = copy.copy(node)
-            fields = list(vars(node).items())
+            attributes = dict(vars(node))
         duplicate.annotations = dict(getattr(node, "annotations", None) or {})
         duplicate.parent = None
         copies = {}
-        for field, value in fields:
-            if field in SKIPPED_FIELDS:
+        # Reuse the order of structural fields. Only the layout is cached,
+        # since the same field can hold a scalar or a child on the next node.
+        for field in _field_plan(attributes):
+            value = attributes[field]
+            # Identifiers, operators and integer literals cannot alias a child.
+            if type(value) is str or type(value) is int:
                 continue
-            if id(value) not in copies:
+            key = id(value)
+            if key not in copies:
                 if isinstance(value, A.ASTNode):
-                    copies[id(value)] = self._child(node, field, value)
+                    copies[key] = self._child(node, field, value)
                 elif isinstance(value, list) and any(
                     isinstance(item, A.ASTNode) for item in value
                 ):
-                    copies[id(value)] = self._children(value, _reads_value(node, field))
+                    copies[key] = self._children(value, _reads_value(node, field))
                 else:
                     continue
-            setattr(duplicate, field, copies[id(value)])
+            setattr(duplicate, field, copies[key])
         if isinstance(duplicate, A.CommaExpressionNode) and any(
             isinstance(item, A.BlockNode) for item in duplicate.expressions
         ):

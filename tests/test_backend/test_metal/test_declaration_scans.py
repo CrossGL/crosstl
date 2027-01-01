@@ -414,3 +414,84 @@ def test_static_constexpr_calls_match_character_scan(preprocessor, seed):
         assert preprocessor._find_static_constexpr_calls(
             source, names
         ) == reference_find_static_constexpr_calls(preprocessor, source, names), source
+
+
+@pytest.mark.parametrize("type_name", ["Cell", "ns::Cell"])
+@pytest.mark.parametrize("indirection", ["", "*", "&&", "**"])
+def test_type_declaration_spacing_preserves_source_ranges(type_name, indirection):
+    prefix = "  " + type_name + " const volatile"
+    gap = " \t\u2003\n" * 12
+    source = prefix + gap + indirection + gap + "value \t= arg;"
+    expected = source.index("value")
+    (row,) = find_named_type_declarations(source, [type_name])
+    name, match = row
+    assert name == type_name
+    assert match.span() == (2, source.index("="))
+    assert match.span("name") == (expected, expected + len("value"))
+    assert match.group("indirection") == (indirection or None)
+    if indirection:
+        index = len(prefix) + len(gap)
+        assert match.span("indirection") == (index, index + len(indirection))
+    else:
+        assert match.span("indirection") == (-1, -1)
+
+
+def test_large_type_scan_only_matches_requested_names(monkeypatch):
+    from crosstl.backend.Metal import text_scanners
+
+    # Count the actual matches before the final filter. An unrelated
+    # declaration repeated through a library need never reach that filter.
+    seen = []
+    scan = text_scanners.declaration_matches
+
+    def observe(*args):
+        for match in scan(*args):
+            seen.append(match.group("type"))
+            yield match
+
+    monkeypatch.setattr(text_scanners, "declaration_matches", observe)
+    prefix = "float unrelated;\n" * 4096
+    source = prefix + (
+        "_Cell a; 1Cell b; Cell2 c; Cellé d; Cell11 e; "
+        "Cell1 volatile **ptr; {Cell inner;} Cell const &ref = x; Cellα y;"
+    )
+    spans = [(source.index("{") + 1, source.index("}"))]
+    matches = find_named_type_declarations(source, ["Cell", "Cell1", "Cellα"], spans)
+    assert [
+        (name, match.group("name"), match.group("indirection"), match.start())
+        for name, match in matches
+    ] == [
+        ("Cell1", "ptr", "**", source.index("Cell1 volatile")),
+        ("Cell", "ref", "&", source.index("Cell const")),
+        ("Cellα", "y", None, source.index("Cellα")),
+    ]
+    assert seen == ["Cell1", "Cell", "Cellα"]
+
+
+@pytest.mark.parametrize("qualifier", ["const", "volatile"])
+def test_large_type_scan_preserves_the_first_match_before_filtering(qualifier):
+    source = " " * 70_000 + f"Other {qualifier} value; {qualifier} arg;"
+    (row,) = find_named_type_declarations(source, [qualifier])
+    name, match = row
+    assert name == qualifier
+    assert match.group("name") == "arg"
+
+
+def test_type_scan_bounds_the_pattern_for_small_files_and_large_name_sets(monkeypatch):
+    from crosstl.backend.Metal import text_scanners
+
+    def unexpected(names):
+        pytest.fail("unnecessary pattern for these declarations")
+
+    monkeypatch.setattr(text_scanners, "identifier_branches", unexpected, raising=False)
+    large = " " * 70_000
+    for prefix, names in [
+        ("", ["Other"]),
+        (large, [f"T{i}" for i in range(100)]),
+        (large, ["T" * 1024]),
+        (large, [c + "Token" for c in "abcdefghijklmnopqrst"]),
+        (large, ["ns::Other"]),
+    ]:
+        (row,) = find_named_type_declarations(prefix + "Cell value;", ["Cell", *names])
+        assert row[0] == "Cell"
+        assert row[1].group("name") == "value"

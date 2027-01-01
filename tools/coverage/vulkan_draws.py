@@ -92,7 +92,7 @@ _ES_PAIRS = {
     "sample-mask-input": "BuiltIn.SampleMask",
     "sample-interpolation": "Decoration.Sample Capability.SampleRateShading",
 }
-_DEPTH_ATTACHMENT = (*_DEPTH, EARLY, _EARLY_DISCARD)
+_DEPTH_ATTACHMENT = (*_DEPTH, EARLY, _EARLY_DISCARD, "discard")
 PROBES = {
     **dict.fromkeys(_INTERPOLATION, "graphics"),
     "fragment": "stage",
@@ -246,6 +246,11 @@ def supports(
                 ]
                 and feature.category == "graphics"
                 and feature.group == vulkan_hits.GROUPS[feature.name]
+            )
+            or (
+                feature.name == feature.stage == "callable"
+                and feature.category == "stage"
+                and feature.group == "ExecutionModel.CallableKHR"
             )
             or (
                 feature.name == feature.stage == "miss"
@@ -544,6 +549,10 @@ def expected(
     if name in _DEPTH:
         # The fragment writes uv.x * 0.5 + 0.25, regardless of raster depth.
         values.extend([0.3125, 0.4375, 0.5625, 0.6875] * 4)
+    if name == "discard":
+        # Storing the clear color still writes raster depth. A discarded
+        # fragment leaves both attachments untouched.
+        values.extend([1.0, 1.0, 0.375, 0.375] * 4)
     if name in (EARLY, _EARLY_DISCARD):
         # Early tests write the raster depth even where the color was discarded.
         values.extend([0.375] * 16)
@@ -1728,6 +1737,7 @@ def run(items, selection, root: Path):
         vulkan_callables.NAME: "callable",
         vulkan_misses.NAME: "miss",
         "miss": "plain-miss",
+        "callable": "callee",
         vulkan_payloads.NAME: "payload",
         **vulkan_hits.ROUTES,
     }

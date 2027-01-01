@@ -1,11 +1,10 @@
 """How a change moves coverage: the published report against the report of a pull-request run.
 
-``python -m tools.coverage compare published.json coverage.json`` prints Markdown for the pull request's job summary:
-the rows whose score changed, then the backend features whose outcome changed, regressions first. A pull request may
-skip a leg, such as Metal when it touches no Metal code; rows the new report lacks are named and left out, and the
-CrossGL IR row of the published report is rebuilt from the rows both reports share, so a skipped leg does not read as
-an IR regression. When the IR row then appears in the table, the comment says that both of its scores cover only the
-measured languages, because they differ from the score on the README chart.
+The pull request summary from ``python -m tools.coverage compare published.json coverage.json`` shows changes in
+support scores, device executions and backend outcomes. Regressions come first in the outcome list. A pull request
+may skip a leg, such as Metal when it touches no Metal code. The summary names the missing rows and leaves them out.
+It rebuilds the published CrossGL IR row from the languages measured in both reports so a skipped leg does not read
+as an IR regression. When that row appears, the comment explains why the scores may differ from the README chart.
 
 The new report may come from a fork, whose run uses the fork's own workflow, and the comment workflow posts the result
 with a token that can write comments. So only the fields this module reads are kept, each checked, and the report's
@@ -23,12 +22,14 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable
 from typing import NamedTuple
 
 from . import ir
 from .model import DIRECTIONS, LANGUAGES, OUTCOMES
 from .publish import DETAIL_LIMIT, label
+from .report import execution_verdicts
 
 # Changed features listed in full; a pin bump can change hundreds, and the summary only needs to show the trend.
 LIMIT = 40
@@ -164,6 +165,41 @@ def _feature(feature: object) -> dict | None:
     return checked | ({"detail": detail} if isinstance(detail, str) else {})
 
 
+def _executed(row: dict) -> set[str] | None:
+    """Verified feature names, counted once even if a second device also ran them."""
+    total, features = row.get("executed"), row.get("features")
+    counts = row.get("executions", {} if total == 0 else None)
+    if (
+        row.get("executes") is not True
+        or not isinstance(row.get("runtime", ""), str)
+        or not isinstance(counts, dict)
+        or not all(type(n) is int and n > 0 for n in counts.values())
+        or type(total) is not int
+        or not isinstance(features, list)
+        or not features
+        or not all(
+            isinstance(f, dict)
+            and isinstance(f.get("name"), str)
+            and f["name"]
+            and f.get("outcome") in OUTCOMES
+            and isinstance(f.get("runtime", ""), str)
+            for f in features
+        )
+    ):
+        return None
+    # A partial or legacy row does not show a loss of execution coverage.
+    if len({f["name"] for f in features}) != len(features):
+        return None
+    if sum(bool(f.get("runtime")) for f in features) != total:
+        return None
+    # One device can have a valid comparison while the other has a stale count.
+    measured = list(execution_verdicts(row))
+    if Counter(device for _, device in measured) != counts:
+        return None
+    names = {f["name"] for f, _ in measured}
+    return names if len(names) == total else None
+
+
 def _row(row: object) -> dict | None:
     if not isinstance(row, dict) or row.get("offered") is not True:
         return None
@@ -174,13 +210,16 @@ def _row(row: object) -> dict | None:
         return None
     features = row.get("features")
     features = [_feature(f) for f in features] if isinstance(features, list) else []
-    return {
+    result = {
         "language": row["language"],
         "direction": row["direction"],
         "offered": True,
         "score": score,
         "features": [f for f in features if f is not None],
     }
+    if (ran := _executed(row)) is not None:
+        result["executed_names"] = sorted(ran)
+    return result
 
 
 def checked(report: dict) -> dict:
@@ -264,6 +303,21 @@ def _changes(
     return [(key[0], line) for key, line in sorted(changes)]
 
 
+def _execution_changes(rows, current) -> list[str]:
+    """Show gains and losses separately so equal totals cannot hide substitutions."""
+    lines = []
+    for key, row in current.items():
+        if key[0] == ir.LANGUAGE or key not in rows or "executed_names" not in row:
+            continue
+        before, after = _executed(rows[key]), set(row["executed_names"])
+        if before is None or before == after:
+            continue
+        lines.append(
+            f"| {_name(key)} | {len(before)} | {len(after)} | {len(after - before)} | {len(before - after)} |"
+        )
+    return lines
+
+
 def compare(
     published: dict, report: dict, limit: int = LIMIT, baseline: Baseline | None = None
 ) -> str:
@@ -302,7 +356,8 @@ def compare(
             for key, row in changed
         ]
     changes = _changes(rows, current)
-    if not changed and not changes:
+    executions = _execution_changes(rows, current)
+    if not changed and not changes and not executions:
         lines.append(f"{head}, coverage is unchanged.")
     elif not changed:
         lines.append(f"{head}, every score is unchanged.")
@@ -330,6 +385,15 @@ def compare(
         lines += [f"- {line}" for _, line in changes[:limit]]
         if len(changes) > limit:
             lines.append(f"- and {len(changes) - limit} more.")
+    if executions:
+        lines += [
+            "",
+            "Features run on a device, counted once per backend and direction",
+            "",
+            "| Backend | Published | This change | Newly run | No longer run |",
+            "|---|---:|---:|---:|---:|",
+            *executions,
+        ]
     skipped = [key for key in _rows(published) if key not in current]
     if skipped:
         lines += [

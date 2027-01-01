@@ -247,13 +247,18 @@ def _verdict(
             os.utime(path)
         except PermissionError:
             pass
-        return validators.Verdict(accepted == "1", log)
+        # A plain positive cache entry cannot establish that the second checker ran.
+        tint_pass = language == "wgsl" and accepted == "1+tint"
+        return validators.Verdict(accepted == "1" or tint_pass, log, via_tint=tint_pass)
     verdict = validators.validate(language, source, stage, entry, target)
     if verdict.timed_out:
         return verdict
     # Written aside and renamed, so a worker validating the same source at the same time never reads half a file.
     partial = path.with_suffix(f".{os.getpid()}")
-    partial.write_text(("1" if verdict.accepted else "0") + "\n" + verdict.log)
+    status = "1" if verdict.accepted else "0"
+    if language == "wgsl" and verdict.accepted and verdict.via_tint:
+        status = "1+tint"
+    partial.write_text(status + "\n" + verdict.log)
     try:
         partial.rename(path)
     except FileExistsError:
@@ -280,6 +285,16 @@ def _validated(
     return validators.Verdict(False, validators.first_error(verdict.log, language))
 
 
+def _timeout_tool(language: str, verdict: validators.Verdict) -> str:
+    if not verdict.timed_out:
+        return ""
+    return (
+        "tint"
+        if language == "wgsl" and verdict.via_tint
+        else validators.TOOLS[language]
+    )
+
+
 def validation_timeout(
     feature: Feature,
     direction: str,
@@ -302,7 +317,7 @@ def validation_timeout(
         semantic,
         into=language if partner else "",
         partner_target=partner.target if partner else "",
-        validation_timeout=tool,
+        validation_timeout=_timeout_tool(language, verdict),
     )
 
 
@@ -353,7 +368,9 @@ def _native_verdict(
     ):
         with tempfile.TemporaryDirectory(prefix="crosstl-tint-") as scratch:
             Path(scratch, "probe.wgsl").write_text(source, encoding="utf-8")
-            return feature, validators.run([*tint.command(), "probe.wgsl"], scratch)
+            return feature, replace(
+                validators.run([*tint.command(), "probe.wgsl"], scratch), via_tint=True
+            )
     fallback = FALLBACK_TARGETS.get(language, "")
     if (
         verdict.accepted
@@ -742,6 +759,13 @@ def _draw_sources(result, stage, operation, build, target, profile):
             return replace(result, unrun=f"no native {operation} draw: {reason}")
     keep("native" + suffix, native)
     checked = _validated(language, native, stage, "main", target)
+    if wgsl_samples.accepts(result):
+        # Keep the original storage verdict, but the draw still needs both compilers.
+        result = replace(
+            result,
+            tint_checked=result.tint_checked and checked.accepted and checked.via_tint,
+            validation_timeout=_timeout_tool(language, checked),
+        )
     if not checked.accepted:
         reason = "could not verify" if checked.timed_out else "invalid"
         return replace(result, unrun=f"{reason} native {operation} draw: {checked.log}")
@@ -777,23 +801,33 @@ def _draw_sources(result, stage, operation, build, target, profile):
             result,
             outcome="wrong",
             detail=f"{operation} draw: {checked.log}",
-            validation_timeout=validators.TOOLS[into] if checked.timed_out else "",
+            validation_timeout=_timeout_tool(into, checked),
         )
     return replace(
         result,
         feature=replace(feature, target=target),
         partner_target=profile if result.direction == PAIR else "",
+        tint_checked=result.tint_checked and checked.via_tint,
         sources=(native, translated),
     )
 
 
 def run_output(feature: Feature, language: str) -> Result:
     driver, translated = None, ""
+    tint_checked = False
     semantic, _ = lower(feature)
 
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[language] if outcome in ("supported", "wrong") else ""
-        verdict = Result(feature, "output", outcome, detail, tool, semantic)
+        verdict = Result(
+            feature,
+            "output",
+            outcome,
+            detail,
+            tool,
+            semantic,
+            tint_checked=tint_checked,
+        )
         return driver.judge(verdict, translated) if driver else verdict
 
     probe, refusal = None, ""
@@ -846,6 +880,7 @@ def run_output(feature: Feature, language: str) -> Result:
         )
     if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", verdict.log)
+    tint_checked = language == "wgsl" and validators.tint_passed(original, verdict)
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
@@ -955,10 +990,13 @@ def _encodes_otherwise(feature: Feature) -> bool:
 
 def run_input(feature: Feature, language: str) -> Result:
     driver, translated = None, ""
+    tint_checked = False
 
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[language] if outcome in ("supported", "wrong") else ""
-        verdict = Result(feature, "input", outcome, detail, tool)
+        verdict = Result(
+            feature, "input", outcome, detail, tool, tint_checked=tint_checked
+        )
         return driver.judge(verdict, translated) if driver else verdict
 
     try:
@@ -1013,6 +1051,7 @@ def run_input(feature: Feature, language: str) -> Result:
         return validation_timeout(feature, "input", language, verdict)
     if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", f"after the round trip: {verdict.log}")
+    tint_checked = language == "wgsl" and validators.tint_passed(native, verdict)
     # A placeholder in the CrossGL import is gone from the translation back, which writes only its neutral value.
     comment = placeholders.placeholder(crossgl) or placeholders.placeholder(translated)
     if comment:

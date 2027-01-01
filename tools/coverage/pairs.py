@@ -477,10 +477,10 @@ def due(
     return now - measured > max_age
 
 
-def _partner_rejection(
+def _partner_verdict(
     feature: Feature, source: str, target: str, partner: Feature
 ) -> tuple[Feature, validators.Verdict | None]:
-    """``partner`` as the target probes it and any failed check. As in the target's output row, a rejected probe
+    """``partner`` and its native verdict, if available. As in the target's output row, a rejected probe
     for the usual compiler target is retried for the fallback one (:func:`.runner._native_verdict`).
     """
     if target not in probes.DIALECTS or not validators.available(
@@ -497,7 +497,7 @@ def _partner_rejection(
     partner, verdict = runner._native_verdict(
         partner, target, native.source, native.entry
     )
-    return partner, None if verdict.accepted else verdict
+    return partner, verdict
 
 
 def _fallback_target(feature: Feature, target: str, partner: Feature) -> str:
@@ -864,6 +864,7 @@ def run_pair(
     """
 
     driver, translated = None, ""
+    tint_checked = False
 
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[target] if outcome in ("supported", "wrong") else ""
@@ -875,6 +876,7 @@ def run_pair(
             tool,
             into=target,
             partner_target=partner.target,
+            tint_checked=tint_checked,
         )
         return driver.judge(verdict, translated, partner=partner) if driver else verdict
 
@@ -903,18 +905,18 @@ def run_pair(
         rejected = _shaped_rejection(feature, source, probe)
         if rejected:
             return result("untested", rejected)
-    partner, rejected = _partner_rejection(feature, source, target, partner)
+    partner, reference = _partner_verdict(feature, source, target, partner)
     stage = _PROBE_STAGES.get(source, {}).get(feature.stage, feature.stage)
-    if rejected:
-        if rejected.timed_out:
+    if reference and not reference.accepted:
+        if reference.timed_out:
             return runner.validation_timeout(
-                feature, DIRECTION, target, rejected, native=True, partner=partner
+                feature, DIRECTION, target, reference, native=True, partner=partner
             )
         if stage == partner.stage:
-            driver = gles_extensions.retry(partner, target, rejected.log)
+            driver = gles_extensions.retry(partner, target, reference.log)
         if not driver:
             return result(
-                "untested", f"the target's own probe is rejected: {rejected.log}"
+                "untested", f"the target's own probe is rejected: {reference.log}"
             )
     options = runner.probe_options(feature)
     try:
@@ -969,6 +971,7 @@ def run_pair(
                 "sha256": hashlib.sha256(translated.encode()).hexdigest(),
             },
         )
+    tint_checked = target == "wgsl" and validators.tint_passed(reference, verdict)
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
@@ -981,7 +984,10 @@ def run_pair(
         feature.language == source
         and partner.language == target
         and not driver
-        and execution.webgl_pairs.matches(feature, partner)
+        and (
+            execution.webgl_pairs.matches(feature, partner)
+            or execution.webgl_from_gles.matches(feature, partner)
+        )
     ):
         return _webgl_pair(result("supported"), probe, translated)
     if target == "spirv":

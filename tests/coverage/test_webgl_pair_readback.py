@@ -1,4 +1,4 @@
-"""Compare Chromium WebGL 2 originals with real desktop and embedded GL targets."""
+"""Compare Chromium WebGL 2 and Mesa programs on their native APIs."""
 
 import itertools
 import os
@@ -433,7 +433,41 @@ def test_unmodified_webgl_fragments_on_the_real_browser_and_both_egl_contexts():
                 )
                 expected.append((target, verdict))
     assert len(cases) == 70
-    _assert_draws(cases, expected)
+    # These original fragments already store both views. Keep them in
+    # the same two browser batches as the single-view fragments.
+    name = "view-index"
+    faults = []
+    for target in ("glsl", "gles"):
+        row = pairs.run_pair(catalog[name], "webgl", target, _catalog(target)[name])
+        assert execution.executable(row), row
+        native, shader = row.sources
+        first, second = "float(gl_ViewID_OVR)", "float(uint(CROSSGL_VIEW_INDEX))"
+        assert native.count(first) == shader.count(second) == 1
+        cases.append(row)
+        expected.append((target, "pass"))
+        faults.append(None)
+        for value, component in (("0.0", 66), ("1.0", 2), ("1.0 - {}", 2)):
+            # Fixing the index at zero affects only the second view.
+            faults.extend([component] * 3)
+            left = native.replace(first, value.format(first))
+            right = shader.replace(second, value.format(second))
+            cases.extend(
+                (
+                    replace(row, sources=(left, shader)),
+                    replace(row, sources=(native, right)),
+                    replace(row, sources=(left, right)),
+                )
+            )
+            expected.extend(
+                ((target, "native"), (target, execution.DIVERGED), (target, "native"))
+            )
+    assert len(cases) == 90
+    results = _assert_draws(cases, expected)
+    for row, component in zip(results[70:], faults, strict=True):
+        if component is None:
+            assert "Two views verified on layers 1 and 2" in row.detail
+        else:
+            assert f"Component {component} " in (row.unrun or row.detail), row
 
 
 def test_webgl_vertex_feedback_on_the_real_browser_and_both_egl_contexts():
@@ -540,6 +574,7 @@ def _assert_draws(cases, expected):
         else:
             assert row.outcome == "wrong" and expect in row.detail, row
             assert issues.device_check(row.detail) == ("runtime", row.runtime)
+    return results
 
 
 def test_invariant_position_on_the_browser_and_both_egl_contexts(monkeypatch):
@@ -616,3 +651,159 @@ def test_invariant_position_on_the_browser_and_both_egl_contexts(monkeypatch):
                 row.outcome == "wrong" and execution.failure(row.detail) == verdict
             ), row
             assert issues.device_check(row.detail) == ("runtime", row.runtime)
+
+
+def test_centroid_at_partial_pixels_on_the_browser_and_both_egl_contexts(monkeypatch):
+    from tools.coverage import webgl_pairs
+
+    name = "centroid-interpolation"
+    original = _catalog("webgl")[name]
+    cases, expected = [], []
+    qualifier = "centroid in vec2 uv;"
+
+    def altered(text):
+        assert "vec4(uv," in text
+        # Only the four partial pixels have u + v above 0.8.
+        return text.replace(
+            "vec4(uv,", "vec4(uv.x + (uv.x + uv.y > 0.8 ? 1.0 : 0.0), uv.y,"
+        )
+
+    def dropped(text):
+        assert qualifier in text
+        return text.replace(qualifier, "/* centroid in vec2 uv; */ in vec2 uv;")
+
+    def compensated(text):
+        # The pixel center plus this offset reproduces all 64 values on
+        # the reference and on both targets, even without the qualifier.
+        return dropped(text).replace(
+            "vec4(uv,",
+            "vec4(uv - (gl_FragCoord.x + gl_FragCoord.y == 4.0"
+            " ? vec2(0.03125, 0.09375) : vec2(0.0)),",
+        )
+
+    for target in ("glsl", "gles"):
+        row = pairs.run_pair(original, "webgl", target, _catalog(target)[name])
+        assert execution.executable(row), row
+        native, shader = row.sources
+        for a, b, verdict in (
+            (native, shader, "pass"),
+            (altered(native), shader, "native"),
+            (native, altered(shader), "wrong"),
+            (altered(native), altered(shader), "both"),
+            (dropped(native), shader, "reference qualifier"),
+            (native, dropped(shader), "translation qualifier"),
+            (native, compensated(shader), "compensated target qualifier"),
+            (compensated(native), shader, "compensated native qualifier"),
+        ):
+            cases.append(replace(row, sources=(a, b)))
+            expected.append((target, verdict))
+
+    judge = webgl._judge
+    records = {}
+
+    def observe(row, identity, pair, **kwargs):
+        records[row.into, row.sources] = pair
+        return judge(row, identity, pair, **kwargs)
+
+    monkeypatch.setattr(webgl, "_judge", observe)
+    results, used = execution.run(cases)
+    assert set(used) == {webgl.RUNTIME, *webgl_pairs.DEVICES.values()}
+    clean = list(webgl._pixels(name))
+    for row, (target, verdict) in zip(results, expected, strict=True):
+        source, translated = records[target, row.sources]
+        if verdict.endswith("qualifier"):
+            if verdict.startswith("compensated"):
+                assert source["values"] == translated["values"] == clean
+            assert (
+                not row.runtime and "cannot verify the centroid input" in row.unrun
+            ), row
+            continue
+        assert translated["centroid"] is True
+        for reply, damaged in (
+            (source, verdict in ("native", "both")),
+            (translated, verdict in ("wrong", "both")),
+        ):
+            changed = [
+                i
+                for i, (pixel, want) in enumerate(
+                    zip(reply["values"], clean, strict=True)
+                )
+                if pixel != want
+            ]
+            assert changed == ([12, 24, 36, 48] if damaged else []), row
+        if verdict in ("native", "both"):
+            assert not row.runtime and "native probe diverged" in row.unrun, row
+        else:
+            assert row.runtime == webgl_pairs.device(target), row
+            assert row.outcome == ("wrong" if verdict == "wrong" else "supported"), row
+            if verdict == "wrong":
+                assert execution.failure(row.detail) == execution.DIVERGED
+                assert "Component 12 " in row.detail
+
+
+def test_glsl_es_fragments_and_their_webgl_translations():
+    from tools.coverage import webgl_from_gles
+
+    # Damage the input and output identically as well as independently.
+    # Even when the resulting images agree, neither satisfies the host.
+    changes = {
+        "discard": ("discard;", ";", 0),
+        "flat-interpolation": ("vec4(uv,", "vec4(uv.yx,", 0),
+        "fragment": ("vec4(uv,", "vec4(uv.yx,", 4),
+        "fragment-coordinate": ("gl_FragCoord.z", "0.75", 2),
+        "fragment-depth": ("0.25", "0.375", 0),
+        "front-facing": ("gl_FrontFacing", "true", 66),
+        "multiple-render-targets": ("uv.x, 1.0, 1.0", "uv.x, 0.0, 1.0", 66),
+        "point-coordinate": ("uv.x, 1.0", "uv.y, 1.0", 2),
+    }
+    assert changes.keys() == webgl_from_gles.NAMES
+    cases = []
+    for name, (before, after, _) in changes.items():
+        row = pairs.run_pair(
+            _catalog("gles")[name], "gles", "webgl", _catalog("webgl")[name]
+        )
+        assert execution.executable(row), row
+        native, shader = row.sources
+        old = before.replace("uv", "cgl_location_0")
+        new = after.replace("uv", "cgl_location_0")
+        assert native.count(before) == shader.count(old) == 1
+        bad_native = native.replace(before, after)
+        bad_shader = shader.replace(old, new)
+        cases.extend(
+            (
+                row,
+                replace(row, sources=(native, bad_shader)),
+                replace(row, sources=(bad_native, shader)),
+                replace(row, sources=(bad_native, bad_shader)),
+            )
+        )
+    # The companion binds location zero only, regardless of translated names.
+    row = next(r for r in cases if r.feature.name == "fragment")
+    native, shader = row.sources
+    cases.append(
+        replace(
+            row, sources=(native, shader.replace("cgl_location_0", "cgl_location_1"))
+        )
+    )
+    results, used = execution.run(cases)
+    assert set(used) == set(webgl_from_gles.DEVICES)
+    assert len(results) == len(cases)
+    assert [r.sources for r in results] == [r.sources for r in cases]
+    for index, (name, (_, _, slot)) in enumerate(changes.items()):
+        good, bad, source, both = results[4 * index : 4 * index + 4]
+        assert good.feature.name == name
+        assert good.runtime == bad.runtime == webgl_from_gles.RUNTIME
+        assert good.outcome == "supported" and not good.unrun
+        assert "OpenGL ES 3.2" in good.detail and "SwiftShader" in good.detail
+        assert bad.outcome == "wrong" and execution.DIVERGED in bad.detail
+        assert f"Component {slot} is " in bad.detail
+        assert source.unrun == both.unrun
+        for changed in (source, both):
+            assert changed.outcome == "supported" and not changed.runtime
+            assert (
+                f"native probe diverged from the expected output\nComponent {slot} is "
+                in changed.unrun
+            )
+    assert results[-1].outcome == "wrong"
+    assert results[-1].runtime == webgl_from_gles.RUNTIME
+    assert execution.REJECTED in results[-1].detail

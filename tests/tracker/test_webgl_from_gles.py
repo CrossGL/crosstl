@@ -1,0 +1,119 @@
+"""Keep a bad OpenGL ES original distinct from a wrong WebGL translation."""
+
+from dataclasses import replace
+
+from tools.coverage import report, webgl
+from tools.coverage import webgl_from_gles as host
+from tools.coverage import webgl_pairs
+from tools.coverage.model import Feature, Result
+from tools.tracker import engine
+from tools.tracker.model import Issue, items_of
+from tools.tracker.sources import coverage, probes
+
+
+def _draw(name, *, source=False, target=False):
+    feature = Feature("gles", webgl_pairs.FRAGMENTS[name], name, None, stage="fragment")
+    row = Result(feature, "pair", "supported", into="webgl")
+    a, b = (list(webgl._pixels(name)) for _ in range(2))
+    # The last component of the final draw can be past index 99.
+    if source:
+        a[-1] = 8.5
+    if target:
+        b[-1] = 8.5
+    return webgl._judge(
+        row,
+        "OpenGL ES and Chromium",
+        [{"values": a}, {"values": b}],
+        device=host.RUNTIME,
+    )
+
+
+def _report(*rows):
+    return {"backends": [], "pairs": report._pairs(list(rows), [], True)}
+
+
+def _source(*rows):
+    return probes.matrix(_report(*rows), "o/r")
+
+
+def _targets(*rows):
+    return [
+        f for f in coverage.matrix(_report(*rows), "o/r").findings if not f.structural
+    ]
+
+
+def test_each_glsl_es_fragment_needs_its_own_confirmed_recovery():
+    names = sorted(host.NAMES)
+    broken = [_draw(name, source=True) for name in names]
+    joint = [_draw(name, source=True, target=True) for name in names]
+    good = [_draw(name) for name in names]
+    target = [_draw(name, target=True) for name in names]
+    assert all(not r.runtime and r.outcome == "supported" for r in broken + joint)
+    scan = _source(*broken)
+    (found,) = scan.findings
+    assert found.key == f"pair-check/gles/runtime/{host.RUNTIME}"
+    assert items_of(found.body) == {
+        f"runtime/{host.RUNTIME}/gles/webgl/{webgl_pairs.FRAGMENTS[name]}/{name}"
+        for name in names
+    }
+    assert "GLSL ES fragment on llvmpipe" in found.body
+    assert "WebGL translation remains unmeasured" in found.body
+    assert (
+        "--backend webgl" in found.body and f"--runtimes {host.RUNTIME}" in found.body
+    )
+    assert _source(*joint).findings == scan.findings
+    assert not _targets(*broken) and not _targets(*joint)
+    assert not _source(*target).findings
+    (wrong,) = _targets(*target)
+    assert wrong.key.startswith("matrix/webgl/")
+    assert len(items_of(wrong.body)) == len(names)
+
+    issue = Issue(1, found.key, "open", found.title, found.body, found.labels)
+    for later in (
+        broken,
+        joint,
+        good[1:],
+        [replace(r, runtime="") for r in good],
+        [replace(r, runtime=webgl_pairs.device("gles")) for r in good],
+    ):
+        assert not engine.plan([_source(*later)], [issue])[0]
+    (edit,) = engine.plan([_source(*broken[1:], good[0])], [issue])[0]
+    assert edit.kind == "edit" and edit.key == issue.key
+    partial = engine.applied([issue], [(edit, issue.number, issue.id)])
+    assert not engine.plan([_source(*good[2:])], partial)[0]
+    (close,) = engine.plan([_source(*good[1:])], partial)[0]
+    assert close.kind == "close" and close.key == issue.key
+
+
+def test_glsl_es_source_evidence_is_specific_to_the_device_case_and_component():
+    failure = _draw("fragment-depth", source=True)
+    assert "Component 255 is 8.5, expected 1." in failure.unrun
+    for damaged in (
+        failure.unrun.replace(host.RUNTIME, webgl.RUNTIME),
+        failure.unrun.replace("255", "256"),
+        failure.unrun.replace("255", "0255"),
+        failure.unrun.replace("8.5", "1.0"),
+        failure.unrun.replace("8.5", "NaN"),
+        failure.unrun.replace("8.5", "8.50001"),
+        failure.unrun.replace("expected 1.", "expected 2."),
+        failure.unrun.replace("native probe", "translation"),
+        failure.unrun + "\nextra",
+    ):
+        assert not _source(replace(failure, unrun=damaged)).findings
+    for changes in (
+        {"category": "stage"},
+        {"name": "view-index"},
+        {"name": "fragment"},
+    ):
+        assert not _source(
+            replace(failure, feature=replace(failure.feature, **changes))
+        ).findings
+    for conflict in (
+        {"validator": "dxc"},
+        {"withheld": ["missing contexts"]},
+        {"unrun": [failure.unrun, f"on {host.RUNTIME}, incomplete WebGL 2 readback"]},
+        {"runtime": host.RUNTIME},
+    ):
+        data = _report(failure)
+        data["pairs"][0]["features"][0].update(conflict)
+        assert not probes.matrix(data, "o/r").findings

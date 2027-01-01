@@ -251,6 +251,11 @@ def _readbacks(items):
     requests = [
         {
             "name": r.feature.name,
+            **(
+                {"fromGles": True}
+                if r.feature.language == "gles" and r.into == "webgl"
+                else {}
+            ),
             "samples": _samples(r.feature),
             "texture": (
                 webgl_textures.descriptor(r.feature.name)
@@ -305,6 +310,12 @@ def _judge(result, identity, pair, *, device=RUNTIME):
     ):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
+    if name == "centroid-interpolation" and result.into:
+        from . import webgl_centroid
+
+        if reason := webgl_centroid.missing(result, pair):
+            return replace(result, unrun=f"on {device}, {reason}")
+        identity += " Both centroid inputs and a four-sample partial-pixel control were verified."
     if name in webgl_textures.NAMES:
         # A pair carrying a companion is the original zero-offset draw.
         # Direct rows and the companion itself use the nonzero literal.
@@ -348,6 +359,12 @@ def _judge(result, identity, pair, *, device=RUNTIME):
             )
         else:
             values = record["values"]
+            if index and name == "view-index" and result.into:
+                if record.get("multiview") is not True:
+                    return replace(
+                        result, unrun=f"on {device}, missing two-view control"
+                    )
+                identity += " Two views verified on layers 1 and 2."
             if not index and name in webgl_math.NAMES:
                 slot = webgl_math.native_difference(name, values, expected)
                 if slot is None:

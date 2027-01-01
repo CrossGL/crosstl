@@ -72,6 +72,91 @@ OpFunctionEnd
 """
 
 
+def test_bias_must_reach_the_sample_from_the_exact_input_slot():
+    biased = (
+        _MODULE.replace(
+            "%one = OpConstant %u 1", "%one = OpConstant %u 1\n%two = OpConstant %u 2"
+        )
+        .replace(
+            "%coord = OpCompositeConstruct",
+            "%k = OpInBoundsAccessChain %pf %a %two\n%bias = OpLoad %float %k\n%coord = OpCompositeConstruct",
+        )
+        .replace("%sampler %coord", "%sampler %coord Bias %bias")
+    )
+    assert sampling.entry(biased, "probe", 8, None, varying=False, biased=True)
+    with pytest.raises(InterfaceChanged):
+        sampling.entry(biased, "probe", 8, None, varying=False)
+    for module in (
+        _MODULE,
+        biased.replace("%a %two", "%a %one"),
+        biased.replace("Bias %bias", "Bias %s"),
+        biased.replace("%v2 %s %t", "%v2 %bias %t"),
+        biased.replace("Bias %bias", "Bias %z"),
+        biased.replace("Bias %bias", "Lod %bias"),
+        biased.replace("Bias %bias", "Bias|Offset %bias %coord"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            sampling.entry(module, "probe", 8, None, varying=False, biased=True)
+
+
+def _projected_module(biased):
+    module = (
+        _MODULE.replace("%v2 = OpTypeVector %float 2", "%v3 = OpTypeVector %float 3")
+        .replace(
+            "%one = OpConstant %u 1", "%one = OpConstant %u 1\n%two = OpConstant %u 2"
+        )
+        .replace(
+            "%coord = OpCompositeConstruct %v2 %s %t",
+            "%k = OpInBoundsAccessChain %pf %a %two\n%q = OpLoad %float %k\n"
+            "%coord = OpCompositeConstruct %v3 %s %t %q",
+        )
+        .replace("OpImageSampleImplicitLod", "OpImageSampleProjImplicitLod")
+    )
+    if biased:
+        module = (
+            module.replace(
+                "%two = OpConstant %u 2",
+                "%two = OpConstant %u 2\n%three = OpConstant %u 3",
+            )
+            .replace(
+                "%coord = OpCompositeConstruct",
+                "%l = OpInBoundsAccessChain %pf %a %three\n%bias = OpLoad %float %l\n%coord = OpCompositeConstruct",
+            )
+            .replace("%sampler %coord", "%sampler %coord Bias %bias")
+        )
+    return module
+
+
+@pytest.mark.parametrize("biased", [False, True])
+def test_projection_and_bias_expect_distinct_input_slots(biased):
+    source = _projected_module(biased)
+
+    def validate(text, projected=True):
+        return sampling.entry(
+            text, "probe", 8, None, varying=False, biased=biased, projected=projected
+        )
+
+    assert validate(source)
+    with pytest.raises(InterfaceChanged):
+        validate(source, projected=False)
+    changes = [
+        ("ProjImplicitLod", "ImplicitLod"),
+        ("%v3 %s %t %q", "%v3 %s %t %s"),
+        ("%v3 %s %t %q", "%v3 %s %q %t"),
+        ("%v3 %s %t %q", "%v3 %q %t %q"),
+        (
+            "%r = OpImageSample",
+            "%extra = OpImageSampleImplicitLod %v %sampler %coord\n%r = OpImageSample",
+        ),
+    ]
+    if biased:
+        changes += [("Bias %bias", "Bias %q"), ("%v3 %s %t %q", "%v3 %s %t %bias")]
+    for original, changed in changes:
+        assert source.count(original) == 1
+        with pytest.raises(InterfaceChanged):
+            validate(source.replace(original, changed))
+
+
 def test_requires_the_original_descriptor_layout_and_requested_fragment_inputs():
     [texture] = sampling.entry(_MODULE, "probe", 8, None, varying=False)
     assert texture["type"] == vulkan_resources.COMBINED and texture["dimension"] == "2D"

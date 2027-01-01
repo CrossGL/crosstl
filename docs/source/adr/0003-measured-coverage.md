@@ -722,6 +722,11 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+The Vulkan `discard` probe checks the 4×4 RGBA32F image and the D32 depth attachment.
+Fragments in the left half must leave both clears intact. The right half must store
+the expected color and the raster depth of 0.375. Writing the background color
+instead of discarding a fragment changes depth even when every color word matches.
+
 The two-stream geometry probe runs in GLSL and SPIR-V. Only stream zero reaches the
 framebuffer. A second Vulkan draw captures both streams in disjoint ranges, each with four
 expected positions and four untouched guards. The copy adds only transform feedback
@@ -764,6 +769,21 @@ Its two-texel change per pixel selects level one. Check two coordinates and repe
 second with different texture data. Each draw must return the expected RGBA32F texel,
 preserve the input and both guards, and leave the other 15 pixels clear. An incomplete
 comparison or a failed native reference leaves the row without execution credit.
+
+The Rust `Image::sample_bias` and `Image::sample_with(bias)` probes retain their original
+method calls. The submitted sample must consume `fin[2]` as its SPIR-V `Bias` operand.
+Both varying gradients preserve the same covered coordinate. At one texel per pixel,
+changing only the bias from zero to one must select level one. At two texels per pixel,
+changing only the bias from zero to minus one must select level zero. Check both directions
+at each coordinate and texture upload, in addition to the original uniform-coordinate draw.
+
+The two Rust projected texture probes keep `sample_with_project_coordinate` and
+`sample_with_project_coordinate_with` on the native side. Check for exactly one
+`OpImageSampleProjImplicitLod` using the divisor from `fin[2]` and, for the biased
+form, `Bias` from `fin[3]`. Hold the numerator fixed while changing the divisor from
+one to two. Divide before applying repeat addressing. In the varying companion the same
+change halves the gradient from two texels per pixel to one. Check the corresponding
+mip transition, then use opposite biases at the two divisors to reverse it.
 
 GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
 samples separately. Check two explicit sample indices or two signed offsets per fragment,
@@ -880,8 +900,8 @@ the native readback and independent host arithmetic. The target's surrounding
 pixels must remain clear. Missing readbacks leave the comparison unmeasured.
 
 The fragment stage and the probes for fragment coordinates, face orientation,
-flat interpolation, point coordinates, depth, multiple render targets and
-discard already write colors. Both APIs execute the original programs
+flat and centroid interpolation, point coordinates, depth, multiple render targets,
+view indices and discard already write colors. Both APIs execute the original programs
 without projections. The 4×4 viewport starts at the lower left, with two
 extra rows and columns of guard pixels in the translated framebuffer.
 Both face orientations, the last vertex's flat value and the two backgrounds
@@ -893,6 +913,31 @@ coordinates use a single four-pixel point and check the upper-left origin.
 For fragment depth, require the active depth output and run four depth-equality
 draws. Each draw must leave exactly one column colored. Check guard pixels on
 every attachment and pass.
+
+In the reverse direction, llvmpipe executes the GLSL ES 3.20 source and
+SwiftShader executes its unmodified WebGL 2 translation. The vertex helpers
+supply the same UV coordinates at location zero on ES and through
+`cgl_location_0` on WebGL. Compare the fragment stage, fragment coordinates,
+face orientation, flat interpolation, point coordinates, depth, multiple
+render targets and discard against the same independent pixel expectations.
+An incorrect native image leaves the translation unmeasured. Replay this
+direction with `--runtimes opengles-llvmpipe-to-webgl2-swiftshader`.
+
+For centroid interpolation, both APIs resolve a four-sample floating-point image.
+Only the sample at (3/8, 1/8) is covered on each of the four diagonal edge
+pixels. Check Mesa's sample positions and draw a control to establish this
+coverage before comparing the 64 components. Also require glslang's trees
+for the original and translated fragments to retain the centroid qualifier on
+the active UV input. An unverified declaration or an inconclusive control leaves
+the comparison unmeasured, even if both images happen to agree.
+
+For view indices, Chromium and Mesa each draw both views in a single call.
+Mesa must expose `GL_OVR_multiview2` and at least two views. The host verifies
+that logical views 0 and 1 map to layers 1 and 2, then checks a control draw
+before running the translated fragment. Compare all 128 components from
+each program against the expected UV coordinates, view index and alpha.
+Layers 0 and 3 and every guard pixel must remain untouched. A missing
+extension or inconclusive control leaves the pair unmeasured.
 
 For vertex, vertex-index, instance-index, point-size and invariant-position pairs, both APIs
 capture the original programs' interleaved transform feedback. The GL target

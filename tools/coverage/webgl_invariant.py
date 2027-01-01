@@ -68,22 +68,10 @@ def position(text: str | None) -> bool | None:
     return _member(proc.stdout.decode("utf-8", errors="replace"))
 
 
-def profiles(row):
-    """The browser must consume the original ESSL 300 shader, with no profile changes on Mesa."""
-    from .webgl_pair_draw import _version
-
-    return (
-        row.into in ("gles", "glsl")
-        and len(row.sources) == 2
-        and all(isinstance(s, str) for s in row.sources)
-        and row.sources[0].startswith("#version 300 es\n")
-        and row.sources[1].startswith(_version(row.into == "gles", row.feature.name))
-    )
-
-
 def translated_position(row) -> bool | None:
     """Check the exact GL source submitted to Mesa after receiving complete transform feedback."""
     from . import gles_qualifiers
+    from .webgl_pair_draw import profiles
 
     if not profiles(row):
         return None

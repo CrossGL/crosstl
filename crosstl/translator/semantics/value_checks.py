@@ -36,15 +36,17 @@ _SWIZZLE_LETTERS = frozenset("".join(_COMPONENT_NAMES))
 _COMPONENT_OPS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
 _ASSIGNMENTS = {"="} | {op + "=" for op in _COMPONENT_OPS}
 
-# Only the vector operands share a width. The last argument to refract
-# is a scalar ratio even for a vector incident ray and normal.
-_MATCHED_VECTOR_ARITIES = {
+_GEOMETRIC_ARITIES = {
+    "length": 1,
+    "normalize": 1,
     "dot": 2,
     "distance": 2,
-    "cross": 2,
     "reflect": 2,
     "refract": 3,
     "faceforward": 3,
+}
+
+_MATCHED_VECTOR_ARITIES = {
     "min": 2,
     "max": 2,
     "clamp": 3,
@@ -76,6 +78,8 @@ _MATRIX_COUNTS = {
 # also checks vector widths. Its single-argument form has no second width.
 _MATH_COUNTS = {
     **_MATRIX_COUNTS,
+    "cross": (2,),
+    **{name: (count,) for name, count in _GEOMETRIC_ARITIES.items()},
     **{name: (count,) for name, count in _MATCHED_VECTOR_ARITIES.items()},
     **{
         name: (1,)
@@ -101,12 +105,10 @@ _MATH_COUNTS = {
             "isfinite",
             "isinf",
             "isnan",
-            "length",
             "log",
             "log10",
             "log1p",
             "log2",
-            "normalize",
             "radians",
             "rcp",
             "rint",
@@ -664,6 +666,30 @@ class _CheckedValues(ShapeWalker):
                 self.four_lane_products[call] = value
             previous = value
 
+    def _check_geometric_arguments(self, call, name):
+        # Some targets broadcast scalars in dot, distance and faceforward.
+        # reflect and refract require matching incident and normal shapes.
+        width = None
+        for position, argument in enumerate(call.arguments, 1):
+            shape = self._known_shape(argument)
+            if shape is None:
+                continue
+            if shape[0] == "scalar" and name in {"dot", "distance", "faceforward"}:
+                continue
+            if name == "refract" and position == 3:
+                width = 1
+            if shape[0] == "matrix" or (width is not None and shape[1] != width):
+                raise InvalidArgumentError(
+                    call,
+                    name,
+                    shape[-1],
+                    position,
+                    self.target,
+                    expected_lanes=width,
+                    expected="a scalar or vector",
+                )
+            width = shape[1]
+
     def _check_vector_widths(self, call, name):
         # Only constrain known vector widths. Scalar broadcasts and results
         # whose width is selected by the surrounding expression stay implicit.
@@ -673,8 +699,6 @@ class _CheckedValues(ShapeWalker):
             if value is None:
                 continue
             width = previous.lanes if previous is not None else None
-            if name == "refract" and position == 3:
-                width = 1
             if width is not None and width != value.lanes:
                 if previous is not None and self._target_reports_width(
                     name, previous, value
@@ -775,6 +799,8 @@ class _CheckedValues(ShapeWalker):
                     raise _argument_count_error(call, name, accepted, self.target)
                 if name == "cross":
                     self._check_cross(call)
+                elif name in _GEOMETRIC_ARITIES:
+                    self._check_geometric_arguments(call, name)
                 elif count == _MATCHED_VECTOR_ARITIES.get(name):
                     self._check_vector_widths(call, name)
                 elif name in _MATRIX_COUNTS:
