@@ -11,7 +11,7 @@ from tests.coverage.issue_cases import (
     feature_entry,
     issues_after,
 )
-from tools.coverage import issues, report
+from tools.coverage import issues, report, validators
 from tools.coverage.model import Feature, Result
 from tools.tracker import engine
 from tools.tracker.model import Issue, items_of
@@ -115,8 +115,10 @@ def test_matrix_timeout_does_not_replace_a_previous_rejection_or_hide_a_differen
 
 
 @pytest.mark.parametrize("matrix", [False, True])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
 def test_missing_validator_needs_the_same_compiler_even_after_an_early_translation_exit(
     matrix,
+    newline,
 ):
     """A missing target checker can be masked when the translator exits first."""
     run = probes.matrix if matrix else probes.rows
@@ -138,7 +140,9 @@ def test_missing_validator_needs_the_same_compiler_even_after_an_early_translati
     assert "time limit" not in finding.body
     old = _open(finding)
     # An existing issue used the route alone before missing checkers shared timeout evidence.
-    legacy = replace(old, body=old.body.replace("validator/nvcc/", ""))
+    legacy = replace(
+        old, body=old.body.replace("validator/nvcc/", "").replace("\n", newline)
+    )
     assert engine.plan([missing], [old]) == ([], 0)
     passed = feature_entry("add", "supported")
     for partial in (
@@ -172,7 +176,8 @@ def test_missing_validator_needs_the_same_compiler_even_after_an_early_translati
             assert engine.plan([current], [issue]) == ([], 0)
 
 
-def test_mixed_setup_keeps_construction_and_compiler_failures_independent():
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_mixed_setup_keeps_construction_and_compiler_failures_independent(newline):
     missing = feature_entry("add", "untested", detail="nvcc is not installed")
     rejected = feature_entry(
         "other", "untested", detail="the probe itself is rejected: invalid argument"
@@ -183,7 +188,9 @@ def test_mixed_setup_keeps_construction_and_compiler_failures_independent():
     checker = "validator/nvcc/cuda/output/function/add"
     assert items_of(issue.body) == {checker, "cuda/output/function/other"}
     assert engine.plan([scan], [issue]) == ([], 0)
-    legacy = replace(issue, body=issue.body.replace("validator/nvcc/", ""))
+    legacy = replace(
+        issue, body=issue.body.replace("validator/nvcc/", "").replace("\n", newline)
+    )
     (upgrade,), _ = engine.plan([scan], [legacy])
     assert upgrade.kind == "edit" and items_of(upgrade.body) == items_of(issue.body)
     assert engine.plan([scan], engine.applied([legacy], [(upgrade, 1, 1)])) == ([], 0)
@@ -231,3 +238,72 @@ def test_two_targets_using_one_checker_need_separate_shader_verdicts():
     assert engine.plan([scan(("gles", ""))], old) == ([], 0)
     (closed,), _ = engine.plan([scan(("glsl", ""), ("gles", ""))], old)
     assert closed.key == finding.key and closed.kind == "close"
+
+
+def test_only_a_successful_spirv_pipeline_proves_the_assembler_ran(monkeypatch):
+    # Exercise the validator's call order offline. Its report names only the last command.
+    commands = []
+    monkeypatch.setattr(validators, "command", lambda name: (name,))
+
+    def run(args, _folder):
+        commands.append(args[0])
+        return validators.Verdict(True)
+
+    monkeypatch.setattr(validators, "run", run)
+    assert validators.validate("spirv", "").accepted
+    assert commands == ["spirv-as", "spirv-val"]
+
+
+@pytest.mark.parametrize("pair", [False, True])
+def test_spirv_outages_name_the_missing_command_and_recover_together(pair):
+    def scan(*features):
+        row = backend_row("spirv", "output", list(features)) | {
+            "validator": "spirv-val"
+        }
+        if pair:
+            return probes.matrix(
+                {"pairs": [dict(row, source="glsl", target="spirv")]}, "o/r"
+            )
+        return probes.rows(coverage_report(row), "o/r")
+
+    checked = feature_entry("sqrt", "supported")
+    missing = feature_entry("sqrt", "untested", detail="spirv-as is not installed")
+    failed = scan(missing)
+    (finding,) = failed.findings
+    assert finding.key == ("pair-check/spirv-as" if pair else "probe/spirv/validator")
+    route = "glsl/spirv" if pair else "spirv/output"
+    marker = f"validator/spirv-as/{route}/function/sqrt"
+    assert items_of(finding.body) == {marker}
+    current = _open(finding)
+    previous = replace(
+        current,
+        body=current.body.replace("validator/spirv-as/", "").replace("\n", "\r\n"),
+    )
+    for issue in (current, previous):
+        for result in (
+            dict(checked, validator="spirv-as"),
+            dict(checked, validator="naga"),
+            dict(checked, outcome="refused"),
+            dict(checked, validation_timeout="spirv-val"),
+        ):
+            assert engine.plan([scan(result)], [issue]) == ([], 0)
+        (close,), _ = engine.plan([scan(checked)], [issue])
+        assert close.kind == "close" and close.key == finding.key
+
+    needs_validator = scan(dict(missing, detail="spirv-val is not installed"))
+    (action,), _ = engine.plan([needs_validator], [current])
+    second = f"validator/spirv-val/{route}/function/sqrt"
+    if pair:
+        assert action.kind == "create" and action.key == "pair-check/spirv-val"
+        assert items_of(action.body) == {second}
+    else:
+        assert action.kind == "edit" and action.key == finding.key
+        assert items_of(action.body) == {marker, second}
+    issues_now = engine.applied(
+        [current], [(action, 2 if pair else 1, 2 if pair else 1)]
+    )
+    assert engine.plan([needs_validator], issues_now) == ([], 0)
+    closed, _ = engine.plan([scan(checked)], issues_now)
+    assert {(a.kind, a.key) for a in closed} == {
+        ("close", issue.key) for issue in issues_now
+    }

@@ -114,6 +114,16 @@ def _reference_check(reason: str, *, output_only: bool = False) -> bool:
     )
 
 
+def validator_commands(language: str) -> tuple[str, ...]:
+    """Commands guaranteed to have passed when the primary checker accepts a shader."""
+    # The SPIR-V validator always receives the assembler's output. Other
+    # chains can skip a tool, e.g. WGSL extensions validated by Naga alone.
+    if language == "spirv":
+        return validators.toolchain(language)
+    tool = validators.TOOLS.get(language)
+    return (tool,) if tool else ()
+
+
 @dataclass(frozen=True)
 class _Probe:
     language: str
@@ -130,6 +140,7 @@ class _Probe:
     mesh_profile: bool = False
     reference_compiler: str = ""
     validation_target: str = ""
+    missing_tool: str = ""
 
     def uniform_failure(self) -> bool:
         """This reference uses uniform arrays instead of the input row's storage buffers."""
@@ -320,37 +331,38 @@ class _Probe:
             else f"{self.language}/{self.direction}"
         )
         device = f"{self.check}/{self.runtime}/" if self.runtime else ""
-        if self.check in ("timeout", "missing"):
+        if self.check == "timeout":
             device = f"validator/{validators.TOOLS[self.language]}/"
+        elif self.missing_tool:
+            device = f"validator/{self.missing_tool}/"
         return f"{device}{route}/{self.category}/{self.name}"
 
     def validation_gap(self) -> _Probe:
-        # A target checker outage can also be reported as a timeout. A source
-        # uniform check or a missing secondary tool has a different contract.
-        tool = validators.TOOLS.get(self.language)
-        if tool and self.reason == f"{tool} is not installed":
-            return replace(self, check="missing")
+        # Source uniform checks and optional dependencies have a different contract.
+        for tool in validator_commands(self.language):
+            if self.reason == f"{tool} is not installed":
+                return replace(self, missing_tool=tool)
         return self
 
     def observe_validator(
         self, entry: dict, feature: dict, observed: set[str], seen: set[str]
     ) -> None:
         tool = validators.TOOLS.get(self.language)
-        if not tool:
-            return
-        item = f"validator/{tool}/{self.item}"
-        # A repeated identity cannot tell us which probe passed. A translator
-        # refusal or compiler fallback can preempt the checker entirely.
-        if item in seen:
-            observed.discard(item)
-        elif (
+        passed = (
             feature["outcome"] == "supported"
             and feature.get("validator", entry.get("validator")) == tool
             and not feature.get("validation_timeout")
             and not feature.get("rejected")
-        ):
-            observed.add(item)
-        seen.add(item)
+        )
+        # A repeated identity cannot tell us which probe passed. A translator
+        # refusal or compiler fallback can preempt the checker entirely.
+        for command in validator_commands(self.language):
+            item = f"validator/{command}/{self.item}"
+            if item in seen:
+                observed.discard(item)
+            elif passed:
+                observed.add(item)
+            seen.add(item)
 
     def command(self, *, prefix: str = "", others: tuple[str, ...] = ()) -> str:
         route = (
@@ -1086,6 +1098,7 @@ def previous_validator_items(
     """An earlier missing-checker report recorded just the program, without the tool."""
     if any(item.startswith("validator/") for item in items):
         return items
+    body = body.replace("\r\n", "\n")
     checks = (
         body.partition("### Affected checks\n\n")[2].partition("\n\n")[0].splitlines()
     )
@@ -1097,9 +1110,6 @@ def previous_validator_items(
         first, second, category, name = route
         row = key == make_key("probe", first, "validator")
         target = first if row else second
-        tool = validators.TOOLS.get(target)
-        if not tool or (not row and key != make_key("pair-check", tool)):
-            return item
         probe = _Probe(
             target,
             second if row else "pair",
@@ -1110,11 +1120,15 @@ def previous_validator_items(
         )
         # A single outage can abbreviate a long list. In a mixed report only
         # migrate programs explicitly listed under this compiler's diagnostic.
-        for line in checks:
-            if line.startswith(f"- `{tool} is not installed` — ") and (
-                len(checks) == 1 or probe.description() in line
+        for tool in validator_commands(target):
+            if not row and key != make_key("pair-check", tool):
+                continue
+            if any(
+                line.startswith(f"- `{tool} is not installed` — ")
+                and (len(checks) == 1 or probe.description() in line)
+                for line in checks
             ):
-                return replace(probe, check="missing").item
+                return replace(probe, missing_tool=tool).item
         return item
 
     return frozenset(map(previous, items))

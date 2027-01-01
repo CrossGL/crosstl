@@ -254,3 +254,20 @@ def test_marker_digests_require_the_original_programs_in_the_same_publication(
             {1} if marker == one else set()
         )
         assert publish(tmp_path, monkeypatch, data(x, y), old) == {1}
+
+
+def test_spirv_checker_publication_covers_both_commands_only_on_the_matching_route(
+    tmp_path, monkeypatch
+):
+    old = original(
+        "pair-check/spirv-as", "validator/spirv-as/hlsl/spirv/type/matrix-resize"
+    )
+    result = feature_entry("matrix-resize", "supported", "type")
+    pair = measured(result, pair=True) | {"target": "spirv", "validator": "spirv-val"}
+    for change in (
+        {"validator": "spirv-as"},
+        {"source": "gles"},
+        {"features": [result, result]},
+    ):
+        assert not publish(tmp_path, monkeypatch, published(pairs=[pair | change]), old)
+    assert publish(tmp_path, monkeypatch, published(pairs=[pair]), old) == {1}
