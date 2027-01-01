@@ -364,3 +364,100 @@ OpExecutionMode %main VertexOrderCw""",
         assert invalid != three
         with pytest.raises(IndirectOutput):
             vulkan_control.entry(invalid, CONTROL, "rust", hull=True)
+
+
+def _indexed_points():
+    return (
+        _MODULE.replace(
+            "%id = OpVariable",
+            "%tmp = OpTypePointer Function %out\n%item = OpTypePointer Function %vec4\n%id = OpVariable",
+        )
+        .replace(
+            "%lane = OpLoad",
+            """%local = OpVariable %tmp Function
+%first = OpAccessChain %f %input %zero
+%v0 = OpLoad %vec4 %first
+%second = OpAccessChain %f %input %one
+%v1 = OpLoad %vec4 %second
+%third = OpAccessChain %f %input %two
+%v2 = OpLoad %vec4 %third
+%p0 = OpInBoundsAccessChain %item %local %zero
+OpStore %p0 %v0
+%p1 = OpInBoundsAccessChain %item %local %one
+OpStore %p1 %v1
+%p2 = OpInBoundsAccessChain %item %local %two
+OpStore %p2 %v2
+%lane = OpLoad""",
+        )
+        .replace(
+            "OpAccessChain %f %input %lane",
+            "OpInBoundsAccessChain %item %local %lane",
+        )
+    )
+
+
+@pytest.mark.parametrize("supplied", [3, 32])
+def test_local_point_copy_checks_source_extent_and_lane_ownership(supplied):
+    module = _indexed_points()
+    check = vulkan_control.entry
+    assert check(module, CONTROL, "rust", supplied=supplied) == "control"
+    with pytest.raises(IndirectOutput):
+        check(module, CONTROL, "glsl", supplied=supplied)
+    for before, after in (
+        ("Function %out", "Function %in"),
+        ("%input %two", "%input %three"),
+        ("%local %two", "%local %three"),
+        ("%local %lane", "%local %three"),
+        ("%local %lane", "%local %zero"),
+        ("OpStore %p1 %v1", ""),
+        ("OpStore %p2 %v2", "OpStore %p2 %v1"),
+        ("OpStore %p2 %v2", "OpStore %p2 %v2\nOpStore %p2 %v2"),
+        ("OpStore %p2 %v2", "%early = OpLoad %vec4 %p0\nOpStore %p2 %v2"),
+        ("%position %lane", "%position %zero"),
+    ):
+        assert before in module
+        with pytest.raises(IndirectOutput):
+            check(module.replace(before, after), CONTROL, "rust", supplied=supplied)
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_rust_counts_the_original_three_point_patch():
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not (
+        lowering.can_lower("rust")
+        and lowering.can_lower("glsl")
+        and validators.available("spirv")
+    ):
+        pytest.skip("requires rust-gpu, GLSL and SPIR-V tools")
+    feature = construct_feature("rust", vulkan_control.VERTICES)
+    row = runner.run_output(feature, "rust")
+    assert row.outcome == "supported" and row.sources
+    assert vulkan_control.input_points(row) == 3
+    source, target = row.sources
+    prefix = "[inPosition[0], inPosition[1], inPosition[2]]"
+    assert prefix in target and "inPosition: [Vec4; 32]" in target
+    wide = target.replace(prefix, "inPosition")
+    wrong = target.replace(
+        "(gl_PatchVerticesIn as f32)", "(gl_PatchVerticesIn as f32 * 2.0)"
+    )
+    assert wrong != target
+    checked, devices = execution.run(
+        [
+            row,
+            replace(row, sources=(source, wrong)),
+            replace(row, sources=(source, wide)),
+        ],
+        runtime.id,
+        workers=1,
+    )
+    assert devices == [runtime.id]
+    good, damaged, overread = checked
+    assert good.runtime == runtime.id and good.outcome == "supported"
+    assert damaged.outcome == "wrong"
+    assert execution.failure(damaged.detail) == execution.DIVERGED
+    assert not overread.runtime and "single-owner" in overread.unrun

@@ -463,6 +463,32 @@ class RustOperatorMixin:
         if plan is None or not self.rust_vector_arithmetic_requires_lanes(plan):
             return None
 
+        # Reading each lane of an indexed stage value separately repeats
+        # rust-gpu's bounds check. Scale the whole vector with glam.
+        if (
+            operator == "*"
+            and plan["operand_shape"] == "vector_scalar"
+            and isinstance(left_expr, ArrayAccessNode)
+            and isinstance(left_expr.array_expr, IdentifierNode)
+            and left_expr.array_expr.name in self.rust_stage_values
+            and not self.is_integer_literal_expression(left_expr.index_expr)
+            and self.normalize_scalar_type(
+                self.vector_type_info(left_type)["component_type"]
+            )
+            == "f32"
+            and self.normalize_scalar_type(right_type) == "f32"
+        ):
+            count = getattr(left_expr, "rust_control_prefix", None)
+            if count:
+                array = self.generate_expression(left_expr.array_expr)
+                points = ", ".join(f"{array}[{i}]" for i in range(count))
+                index = self.generate_array_index_expression(left_expr.index_expr)
+                left = f"[{points}][{index}]"
+            else:
+                left = self.generate_expression(left_expr)
+            right = self.generate_expression_with_type(right_expr, "f32")
+            return f"({left} * {right})"
+
         temp_bindings = []
         left_lanes = self.vector_comparison_operand_lanes(
             left_expr,

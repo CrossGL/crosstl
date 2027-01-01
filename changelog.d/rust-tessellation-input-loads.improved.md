@@ -1,0 +1,1 @@
+Rust control shaders that scale an unsized input at the start of each invocation now load just the required points of a small patch. The Vulkan check follows the local copy and verifies the output against the original patch size.
