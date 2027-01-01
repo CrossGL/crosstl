@@ -770,7 +770,7 @@ def test_native_host_ci_preserves_active_runs_and_keeps_job_queues():
     assert "concurrency" not in workflow
     concurrency = workflow["jobs"]["small-row-reductions"]["concurrency"]
     assert concurrency["group"] == (
-        "${{ github.workflow }}-${{ github.ref }}-small-row-reductions-"
+        "${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-small-row-reductions-"
         "${{ strategy.job-index }}"
     )
     assert concurrency["cancel-in-progress"] is False
