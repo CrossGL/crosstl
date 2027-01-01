@@ -40,11 +40,19 @@ __all__ = [
 def names_function_argument(code: str, start: int, end: int) -> bool:
     """Whether the template-id at ``code[start:end]`` is a whole call argument, ``combine<T>`` in ``apply(x, combine<T>)``."""
 
-    return code[end : end + 1] in {",", ")"} and code[:start].rstrip()[-1:] in {
-        "(",
-        ",",
-        "&",
-    }
+    if code[end : end + 1] not in {",", ")"}:
+        return False
+    # In a large library the name can be near the end of the file.
+    # Strip nearby whitespace in chunks so each check need only copy
+    # a bounded slice when the separator is close.
+    if start > len(code):
+        start = len(code)
+    while start > 1024:
+        before = code[start - 1024 : start].rstrip()
+        if before:
+            return before[-1] in "(,&"
+        start -= 1024
+    return code[:start].rstrip()[-1:] in {"(", ",", "&"}
 
 
 @lru_cache(maxsize=8)
@@ -137,6 +145,11 @@ def undeduced_argument_positions(
     }
 
 
+# Match on the original source. Copying its whole suffix for each qualified
+# name makes a sequence of static member lookups quadratic in file length.
+_GAP = re.compile(r"\s*")
+
+
 def static_member_function_argument(
     preprocessor: Any,
     code: str,
@@ -154,7 +167,7 @@ def static_member_function_argument(
 
     start, end = name_span
     arguments = None
-    following = len(code) - len(code[end:].lstrip())
+    following = _GAP.match(code, end if end >= 0 else len(code) + end).end()
     if code[following : following + 1] == "<":
         close = preprocessor._find_matching_angle(code, following)
         if close is None:
@@ -166,7 +179,7 @@ def static_member_function_argument(
             )
         ]
         end = close + 1
-        following = len(code) - len(code[end:].lstrip())
+        following = _GAP.match(code, end).end()
     if struct is None or not names_function_argument(code, start, following):
         return None
     if arguments is None:
