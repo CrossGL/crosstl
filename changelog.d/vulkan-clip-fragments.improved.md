@@ -1,0 +1,1 @@
+HLSL and Slang coverage now checks which pixels survive `clip(float2)` in both translation directions on Vulkan. Reading color and depth also catches a shader that paints the clear color instead of discarding a fragment.
