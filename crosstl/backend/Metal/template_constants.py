@@ -8,6 +8,7 @@ scan each argument once with the same lexical rules as
 substitution would replace.
 """
 
+from functools import lru_cache
 from typing import FrozenSet, Iterable, List, Sequence
 
 
@@ -76,6 +77,11 @@ def static_constant_references(argument: str) -> FrozenSet[str]:
     return frozenset(found)
 
 
+# Explicit template uses often repeat the same argument before and after
+# substitution. Cache only short spellings, never their scope-dependent values.
+_short_references = lru_cache(maxsize=512)(static_constant_references)
+
+
 def unresolved_constant_references(
     arguments: Sequence[str], unresolved_names: Iterable[str]
 ) -> List[str]:
@@ -84,10 +90,16 @@ def unresolved_constant_references(
     Substitution also strips the argument, so an argument with surrounding whitespace counts as changed for every
     name, as it does for the per-name substitution this replaces.
     """
-    names = list(unresolved_names)
     if any(argument != argument.strip() for argument in arguments):
-        return sorted(names)
+        return sorted(unresolved_names)
     referenced = set()
     for argument in arguments:
-        referenced |= static_constant_references(argument)
-    return sorted(name for name in names if name in referenced)
+        if len(argument) <= 256:
+            referenced |= _short_references(argument)
+        else:
+            referenced |= static_constant_references(argument)
+    # The binding table can have thousands of names in a single generated
+    # kernel. Only probe its keys for spellings that the argument uses.
+    if isinstance(unresolved_names, dict):
+        return sorted(name for name in referenced if name in unresolved_names)
+    return sorted(name for name in unresolved_names if name in referenced)
