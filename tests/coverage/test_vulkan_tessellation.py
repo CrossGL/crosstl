@@ -238,6 +238,8 @@ def test_another_first_corner_cannot_pass_or_hide_wrong_winding(tmp_path):
     [
         ("tessellation-evaluation", "[2] *", "[0] *"),
         (evaluation.POINTS, "[2] *", "[0] *"),
+        (evaluation.ODD, "[2] *", "[0] *"),
+        (evaluation.EVEN, "[2] *", "[0] *"),
         (evaluation.QUADS, "[3] *", "[1] *"),
         (evaluation.ISOLINES, "[1] *", "[0] *"),
         ("tessellation-level-input", "gl_TessLevelOuter[0]", "gl_TessLevelOuter[1]"),
@@ -261,6 +263,9 @@ def test_compare_positions_before_clipping(name, before, after):
     # Isolines have no triangle winding. Change their segment spacing instead.
     if name == evaluation.ISOLINES:
         wrong_mode = translated.replace("equal_spacing", "fractional_odd_spacing")
+    elif name in evaluation.SPACING:
+        spacing = "fractional_even" if name == evaluation.EVEN else "fractional_odd"
+        wrong_mode = translated.replace(f"{spacing}_spacing", "equal_spacing")
     elif name == evaluation.POINTS:
         wrong_mode = translated.replace(", point_mode", "")
     else:
@@ -286,6 +291,15 @@ def test_compare_positions_before_clipping(name, before, after):
         controls.extend(
             ((source, exchanged(translated)), (exchanged(source), translated))
         )
+    if name in evaluation.SPACING:
+        # Keep all boundary coordinates exact. Only the fourth lane of
+        # interior vertices is wrong on the second patch.
+        damaged = translated.replace(
+            "inPosition[0]",
+            "(inPosition[0] + (inPosition[0] - vec4(2)) * vec4(0, 0, 0, 1)"
+            " * gl_TessCoord.y * gl_TessCoord.z)",
+        )
+        controls.append((source, damaged))
     assert all(pair != row.sources for pair in controls)
     checked, devices = execution.run(
         [row, *(replace(row, sources=pair) for pair in controls)], runtime.id, workers=1
@@ -300,6 +314,12 @@ def test_compare_positions_before_clipping(name, before, after):
             not bad_reference.runtime and "native probe diverged" in bad_reference.unrun
         )
         checked = checked[:-2]
+    if name in evaluation.SPACING:
+        assert (
+            checked[-1].outcome == "wrong" and checked[-1].runtime == runtime.id
+        ), checked[-1].unrun
+        assert execution.failure(checked[-1].detail) == execution.DIVERGED
+        checked = checked[:-1]
     good, wrong, both, rebound, untrusted, unsafe = checked
     assert good.outcome == "supported" and good.runtime == runtime.id
     assert (
@@ -416,6 +436,83 @@ def test_point_mode_requires_its_execution_mode_and_fixed_slots(tmp_path):
     assert (
         _read(tmp_path, evaluation.POINTS, reference[:, [1, 2, 0, 3]])[0] == "diverged"
     )
+
+
+@pytest.mark.parametrize("language", ("glsl", "rust", "spirv"))
+@pytest.mark.parametrize(
+    "name,mode",
+    [
+        (evaluation.EVEN, "SpacingFractionalEven"),
+        (evaluation.ODD, "SpacingFractionalOdd"),
+    ],
+)
+def test_fractional_spacing_requires_the_declared_mode_and_profile(
+    language, name, mode
+):
+    feature = construct_feature(language, name)
+    row = Result(feature, "input", "supported", sources=("native", "translated"))
+    assert feature.group == f"ExecutionMode.{mode}"
+    assert execution.executable(row)
+    assert execution.executable(replace(row, direction="output"))
+    assert feature.target == (rustgpu.EVALUATION_CORE if language == "rust" else "")
+    for change in (
+        dict(group="ExecutionMode.SpacingEqual"),
+        dict(category="stage"),
+        dict(stage="tessellation-control"),
+        dict(target="vulkan"),
+        dict(language="hlsl"),
+        dict(language="slang"),
+    ):
+        assert not vulkan_draws.accepts(
+            replace(row, feature=replace(feature, **change))
+        )
+    for partner in ("glsl", "rust", "spirv", "wgsl", "hlsl", "slang"):
+        target = rustgpu.EVALUATION_CORE if partner == "rust" else ""
+        pair = replace(row, direction=PAIR, into=partner, partner_target=target)
+        assert vulkan_draws.accepts(pair) == (
+            partner in {"glsl", "rust", "spirv"} - {language}
+        )
+        assert not vulkan_draws.accepts(
+            replace(pair, partner_target=rustgpu.GEOMETRY_CORE)
+        )
+    exact = _MODULE.replace("SpacingEqual", mode)
+    assert evaluation.entry(exact, name, language) == ("evaluate", 0)
+    for other in ("", "SpacingEqual", *evaluation.SPACING.values()):
+        if other != mode:
+            with pytest.raises(InterfaceChanged):
+                evaluation.entry(exact.replace(mode, other), name, language)
+
+
+@pytest.mark.parametrize("name,count", [(evaluation.EVEN, 6), (evaluation.ODD, 7)])
+def test_fractional_spacing_checks_each_triangle_patch_and_guard(tmp_path, name, count):
+    image = vulkan_draws.expected(name).reshape(2, 8, 4)
+    assert _read(tmp_path, name, image)[0] == "preserved"
+    for patch, pixels in enumerate(image.view("<f4")):
+        triangles = pixels[:count]
+        assert len(set(map(tuple, triangles[:, :3]))) == count
+        assert (triangles[:, 3] == patch).all()
+        assert (pixels[count:] == [-11, -12, -13, -14]).all()
+    rotated = image.copy()
+    rotated[1, 0] = image[1, 0, [1, 2, 0, 3]]
+    assert _read(tmp_path, name, rotated) == ("unavailable", {})
+    rotated[1, 0] = image[1, 0, [1, 0, 2, 3]]
+    assert _read(tmp_path, name, rotated)[0] == "diverged"
+    rotated[1, -1] = image[1, -1, [1, 2, 0, 3]]
+    rotated[1, 0] = image[1, 0]
+    assert _read(tmp_path, name, rotated)[0] == "diverged"
+    for i in range(image.size):
+        damaged = image.copy()
+        damaged.flat[i] ^= np.uint32(1)
+        assert _read(tmp_path, name, damaged)[0] == "diverged"
+
+
+def test_fractional_spacing_uses_only_the_unadorned_triangle_interface():
+    from tests.conformance import vulkan_patches
+
+    with pytest.raises(ValueError):
+        vulkan_patches.reader(4, points=True, fractional=True)
+    with pytest.raises(ValueError):
+        vulkan_patches.control(hull_modes=True, fractional=True)
 
 
 def test_one_line_patch_keeps_every_guard_and_endpoint():

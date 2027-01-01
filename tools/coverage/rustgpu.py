@@ -129,6 +129,8 @@ EVALUATION_PROFILES = dict.fromkeys(
         "tessellation-domain-quads",
         "tessellation-domain-isolines",
         "tessellation-point-mode",
+        "tessellation-spacing-fractional-even",
+        "tessellation-spacing-fractional-odd",
     ),
     EVALUATION_CORE,
 )

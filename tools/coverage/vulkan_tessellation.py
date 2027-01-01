@@ -9,6 +9,9 @@ QUADS = "tessellation-domain-quads"
 ISOLINES = "tessellation-domain-isolines"
 POINTS = "tessellation-point-mode"
 PATCH_INPUT = "tessellation-patch-input"
+EVEN = "tessellation-spacing-fractional-even"
+ODD = "tessellation-spacing-fractional-odd"
+SPACING = {EVEN: "SpacingFractionalEven", ODD: "SpacingFractionalOdd"}
 PROBES = {
     POINTS: "graphics",
     QUADS: "graphics",
@@ -18,7 +21,7 @@ PROBES = {
     "tessellation-winding-cw": "graphics",
 }
 # The vector is a separate input on both the GLSL and DXC patch layouts.
-EVALUATIONS = {**PROBES, PATCH_INPUT: "graphics"}
+EVALUATIONS = {**PROBES, PATCH_INPUT: "graphics", **dict.fromkeys(SPACING, "graphics")}
 _LEVELS = {"TessLevelOuter": "4", "TessLevelInner": "2"}
 _FLOAT = ("OpTypeFloat", ["32"])
 
@@ -82,7 +85,7 @@ def _modes(text, name, language, entry_id):
     # DXC and slangc rely on the control stage for winding. DXC also
     # leaves spacing there. Neither has a clockwise evaluation probe.
     if language != "hlsl":
-        expected.append("SpacingEqual")
+        expected.append(SPACING.get(name, "SpacingEqual"))
     if name == POINTS:
         expected.append("PointMode")
     clockwise = name == "tessellation-winding-cw"
@@ -279,6 +282,19 @@ def alternate(name, words, expected):
     # Point slots are determined by position rather than submission order.
     if name == POINTS:
         return False
+    if name in SPACING:
+        # Each pixel records one triangle. Only a cyclic permutation
+        # preserves winding, with the patch ID and guards unchanged.
+        clear = expected[-4:]
+        for pixel, wanted in zip(words.reshape(-1, 4), expected.reshape(-1, 4)):
+            if np.array_equal(pixel, wanted):
+                continue
+            if np.array_equal(wanted, clear) or not (
+                np.array_equal(pixel, wanted[[1, 2, 0, 3]])
+                or np.array_equal(pixel, wanted[[2, 0, 1, 3]])
+            ):
+                return False
+        return True
     if name == QUADS:
         clear = expected.reshape(4, 4, 4)[0, 1]
         return all(
