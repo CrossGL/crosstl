@@ -151,3 +151,48 @@ def test_only_owners_that_name_a_struct_are_rewritten():
     assert "x = Inner::f(x);" in resolved
     assert "x = Inner::template f<float>(x);" in resolved
     assert "metal::precise::sqrt(x) + float(Outer::kN)" in resolved
+
+
+def test_only_qualified_alias_uses_need_static_constant_resolution(monkeypatch):
+    preprocessor = MetalPreprocessor()
+    resolve = preprocessor._resolved_static_data_member_initializers
+    requests = []
+
+    def track(struct):
+        requests.append(struct.name)
+        return resolve(struct)
+
+    monkeypatch.setattr(
+        preprocessor, "_resolved_static_data_member_initializers", track
+    )
+    rewrite = preprocessor._canonicalize_struct_static_alias_owners
+    source = """
+template<int N> struct Helper { static float get() { return float(N); } };
+struct Tile {
+    static constexpr constant int width = 7;
+    using Lane = Helper<width>;
+    float x;
+    float read() { return x; }
+    float magnitude() { return metal::abs(x); }
+    float note() { /* Lane::get() */ return x; }
+};
+"""
+    assert rewrite(source) == source
+    assert not requests
+
+    method = """
+    float sum() {
+        float y = Lane ::get();
+        { using Lane = Helper<3>; y += Lane::get(); }
+        return y + Lane::get();
+    }
+"""
+    for width in (7, 5):
+        tag = source.replace("width = 7", f"width = {width}")
+        output = rewrite(tag.replace("float x;", "float x;" + method))
+        assert f"float y = Helper<{width}> ::get();" in output
+        assert "y += Helper<3>::get();" in output
+        assert f"return y + Helper<{width}>::get();" in output
+        assert "/* Lane::get() */" in output
+        assert requests == ["Tile"]
+        requests.clear()

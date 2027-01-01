@@ -455,12 +455,16 @@ class MetalStructScopedAliasMixin:
             aliases = any_name(sorted(struct.type_aliases, key=len, reverse=True))
             pattern = re.compile(rf"(?<![A-Za-z0-9_:.])(?P<alias>{aliases})(?=\s*::)")
             members = [*struct.methods, *struct.template_methods, *struct.constructors]
-            constants = self._resolved_static_data_member_initializers(struct)
+            constants = None
             for member in members:
                 if member.span is None:
                     continue
                 start, end = member.span
+                if code.find("::", start, end) < 0:
+                    continue
                 body = code[start:end]
+                if pattern.search(body) is None:
+                    continue
                 ignored = self._find_comment_and_literal_spans(body)
                 local_aliases = self._local_type_alias_shadow_scopes(body)
                 local_bindings = self._collect_local_type_alias_bindings(
@@ -489,6 +493,11 @@ class MetalStructScopedAliasMixin:
                     target = self._canonicalize_struct_scoped_type(
                         target, struct, structs_by_name, excluded_aliases=shadowed
                     )
+                    # Only a resolved alias can depend on constants of this owner.
+                    if constants is None:
+                        constants = self._resolved_static_data_member_initializers(
+                            struct
+                        )
                     target = self._substitute_template_argument_static_constants(
                         target, constants
                     )
