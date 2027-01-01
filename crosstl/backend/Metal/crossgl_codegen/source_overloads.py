@@ -400,8 +400,15 @@ class MetalSourceOverloadMixin:
         if metal_type is None:
             return None
         plain = str(metal_type).strip()
+        # ASCII identifiers follow the same rule as [A-Za-z_] followed by
+        # word characters. Keep the original Unicode word rule otherwise.
+        identifier = (
+            plain.isidentifier()
+            if type(plain) is str and plain.isascii()
+            else _PLAIN_TYPE_NAME.fullmatch(plain)
+        )
         if (
-            _PLAIN_TYPE_NAME.fullmatch(plain)
+            identifier
             and plain not in self.local_type_alias_names
             and plain not in self.type_aliases
             and plain not in self.scalar_alias_names
@@ -435,7 +442,7 @@ class MetalSourceOverloadMixin:
             return None
 
         indirection = 0
-        while True:
+        while text.endswith("]"):
             array_match = re.fullmatch(r"(.+?)\s*\[[^\[\]]*\]", text)
             if array_match is None:
                 break
@@ -471,7 +478,7 @@ class MetalSourceOverloadMixin:
             return None
 
         indirection = 0
-        while True:
+        while text.endswith("]"):
             array_match = re.fullmatch(r"(.+?)\s*\[[^\[\]]*\]", text)
             if array_match is None:
                 break
