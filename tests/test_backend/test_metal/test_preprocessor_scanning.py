@@ -340,6 +340,64 @@ def test_namespace_and_ordinary_braces_share_the_literal_scan(monkeypatch, first
     assert calls == [source.index('"')]
 
 
+def test_function_scan_reuses_complete_namespace_and_body_scopes(monkeypatch):
+    source = """
+    namespace outer {
+      // ignore }
+      namespace /* } */ inner {
+        void helper() { const char *s = "} {"; if (true) {} }
+        kernel void apply() { /* } */ helper(); }
+      }
+    }
+    """
+    processor = MetalPreprocessor()
+
+    def unexpected(*args):
+        pytest.fail("matched a body whose closing brace was already known")
+
+    monkeypatch.setattr(processor, "_find_matching_brace", unexpected)
+    functions = processor._find_non_template_function_definitions(source, [])
+    assert [(fn.name, fn.is_entry) for fn in functions] == [
+        ("helper", False),
+        ("apply", True),
+    ]
+    assert [source[slice(*fn.body_span)].strip() for fn in functions] == [
+        'const char *s = "} {"; if (true) {}',
+        "/* } */ helper();",
+    ]
+    for fn in functions:
+        assert source[fn.span[1] - 1] == "}"
+    start, end = functions[0].body_span
+    remaining = processor._find_non_template_function_definitions(
+        source, [(start - 1, end + 1)]
+    )
+    assert [fn.name for fn in remaining] == ["apply"]
+
+
+def test_function_scan_keeps_the_stop_at_an_unclosed_body():
+    processor = MetalPreprocessor()
+    complete = "void before() {}"
+    broken = complete + " namespace A { namespace B { void hidden() {} }"
+    assert processor._find_lexical_brace_scopes(broken)
+    assert [
+        f.name for f in processor._find_non_template_function_definitions(broken, [])
+    ] == ["before"]
+    # A later scan on the same processor must use the new source's offsets.
+    repaired = broken + " }"
+    assert [
+        f.name for f in processor._find_non_template_function_definitions(repaired, [])
+    ] == ["before", "hidden"]
+
+
+@pytest.mark.parametrize("prefix", ("x", "1", "_", "μ"))
+def test_operator_suffix_inside_a_name_keeps_the_template_angle(prefix):
+    source = prefix + "operator<Cell{1}> item {2};"
+    find = MetalPreprocessor()._find_next_top_level_char
+    assert find(source, 1, "{") == source.rindex("{")
+    declared = "operator /* { */ <(Cell other) { return 0; }"
+    assert find(declared, 0, "{") == declared.rindex("{")
+
+
 def test_complete_nested_namespaces_keep_offsets_under_an_unclosed_parent():
     processor = MetalPreprocessor()
     source = (
