@@ -1,8 +1,8 @@
-"""Vulkan ray-generation callers checked with a separate callable stage."""
+"""Validate a ray-generation caller or miss stage against its fixed Vulkan counterpart."""
 
 import struct
 
-from . import lowering, rustgpu, validators
+from . import lowering, rustgpu, validators, vulkan_misses
 
 NAME = "ray-callable-data"
 LANGUAGES = ("glsl", "hlsl", "slang", "spirv")
@@ -246,23 +246,25 @@ def _failure(reason):
     return dict(outcome="unavailable", message=reason)
 
 
-def _compile(folder, language, source, lower, profile=""):
+def _compile(folder, language, source, lower, profile="", *, miss=False):
     from tests.conformance import validators as checks
 
+    if miss and (language not in LANGUAGES or profile):
+        return None, _failure("Unsupported miss shader profile")
     if language == "glsl" and source != lowering.vulkan_glsl(source):
-        return None, _failure("The ray generation shader needs a Vulkan source rewrite")
+        return None, _failure("The ray tracing shader needs a Vulkan source rewrite")
     if language == "rust":
         return _rust_module(folder, source, profile)
-    text, reason = lower(language, source, "", "ray-generation")
+    text, reason = lower(language, source, "", "miss" if miss else "ray-generation")
     if not text:
         return None, _failure(reason)
-    # Ray tracing requires SPIR-V 1.4 at minimum. The caller and fixed
-    # callable are both validated for the Vulkan 1.2 pipeline we bind.
+    # Validate both stages against Vulkan 1.2. Ray tracing requires SPIR-V 1.4.
     if validators.spirv_environment([text]) != validators.SPIRV_1_4_ENVIRONMENT:
-        return None, _failure("The callable probe needs a Vulkan 1.2 module")
+        return None, _failure("The ray tracing probe needs a Vulkan 1.2 module")
     folder.mkdir()
-    assembly = folder / "caller.spvasm"
-    binary = folder / "caller.spv"
+    name = "miss" if miss else "caller"
+    assembly = folder / f"{name}.spvasm"
+    binary = folder / f"{name}.spv"
     assembly.write_text(text)
     results, _ = checks.validate(
         assembly, "spirv", binary, "main", environment=validators.SPIRV_1_4_ENVIRONMENT
@@ -273,7 +275,7 @@ def _compile(folder, language, source, lower, profile=""):
             outcome="invalid" if status == "rejected" else status,
             validation=[item.to_json() for item in results],
         )
-    return _inspect(binary, rust=False)
+    return _inspect(binary, rust=False, miss=miss)
 
 
 def _rust_module(folder, source, profile):
@@ -296,23 +298,24 @@ def _rust_module(folder, source, profile):
     return _inspect(binary, rust=True)
 
 
-def _inspect(binary, *, rust):
+def _inspect(binary, *, rust, miss=False):
     from tests.conformance.interface import InterfaceChanged
 
     folder = binary.parent
     module = folder / "checked.spvasm"
     command = validators.command("spirv-dis")
     if not command:
-        return None, _failure("Callable verification requires spirv-dis")
+        return None, _failure("Ray verification requires spirv-dis")
     report = validators.run([*command, "--raw-id", binary, "-o", module], str(folder))
     if not report.accepted or not module.is_file():
-        return None, _failure(f"Cannot inspect the ray caller\n{report.log[:400]}")
+        return None, _failure(f"Cannot inspect the ray shader\n{report.log[:400]}")
     try:
-        symbol = entry(module.read_text(), rust=rust)
+        text = module.read_text()
+        symbol = vulkan_misses.entry(text) if miss else entry(text, rust=rust)
     except InterfaceChanged as error:
         return None, _failure(str(error))
     except (IndexError, KeyError, ValueError):
-        return None, _failure("Unrecognized caller disassembly")
+        return None, _failure("Unrecognized ray shader disassembly")
     return (binary, symbol), {}
 
 
@@ -345,24 +348,27 @@ def expected(seed):
     )
 
 
-def _readback(runtime, launches, records):
+def _readback(runtime, launches, records, *, miss=False):
     """A discrepancy is only a measurement after both replies from the same device."""
     import numpy as np
 
+    stage = "miss" if miss else "callable"
+    output_words = 12 if miss else 8
+    size = output_words + 34
     if (
         tuple(seed for seed, _ in launches) != tuple(map(_word, _SEEDS))
         or len({job for _, job in launches}) != 2
     ):
-        return None, _failure("Expected two independent callable launches")
+        return None, _failure(f"Expected two independent {stage} launches")
     identity = None
     observed = []
     wanted = []
     for seed, job in launches:
         record = records.get(job)
         if not record:
-            return None, _failure("Missing execution of a callable probe")
+            return None, _failure(f"Missing execution of a {stage} probe")
         if not record.get("status"):
-            return None, _failure("Incomplete callable status")
+            return None, _failure(f"Incomplete {stage} status")
         if record["status"] != "executed":
             return None, dict(outcome=record["status"], execution=record)
         if (
@@ -371,29 +377,31 @@ def _readback(runtime, launches, records):
             or runtime.expect not in record["device"]
             or not record.get("api")
         ):
-            return None, _failure("Wrong Vulkan device for callable launch")
+            return None, _failure(f"Wrong Vulkan device for {stage} launch")
         device = (record["device"], record.get("api"))
         if identity is not None and identity != device:
-            return None, _failure("Callable replies came from different devices")
+            return None, _failure(
+                f"{stage.title()} replies came from different devices"
+            )
         identity = device
         output = job.parent / "caller.bin"
-        audit = job.parent / "callable.bin"
+        audit = job.parent / f"{stage}.bin"
         if not output.is_file() or not audit.is_file():
-            return None, _failure("Missing caller result or callable trace")
+            return None, _failure(f"Missing caller result or {stage} trace")
         data = output.read_bytes()
         trace = audit.read_bytes()
-        if (len(data), len(trace)) != (32, 136):
-            return None, _failure("Incomplete caller result or callable trace")
-        observed.extend(struct.unpack("<42I", data + trace))
-        wanted.extend(expected(seed))
+        if (len(data), len(trace)) != (output_words * 4, 136):
+            return None, _failure(f"Incomplete caller result or {stage} trace")
+        observed.extend(struct.unpack(f"<{size}I", data + trace))
+        wanted.extend(vulkan_misses.expected(seed) if miss else expected(seed))
 
-    for i, (expected_word, actual) in enumerate(zip(wanted, observed)):
+    for i, (expected_word, actual) in enumerate(zip(wanted, observed, strict=True)):
         if actual != expected_word:
-            launch, offset = divmod(i, 42)
+            launch, offset = divmod(i, size)
             buffer = (
                 f"caller word {offset}"
-                if offset < 8
-                else f"callable trace word {offset-8}"
+                if offset < output_words
+                else f"{stage} trace word {offset-output_words}"
             )
             reason = f"Reply {_SEEDS[launch]}, {buffer} expected 0x{expected_word:08x}, got 0x{actual:08x}"
             return None, dict(
@@ -408,14 +416,14 @@ def _readback(runtime, launches, records):
     )
 
 
-def run(items, runtime, device, root, lower, fixture):
+def run(items, runtime, device, root, lower, fixture, *, miss=False):
     """Reuse immutable compiled modules only. Each launch gets two fresh buffers."""
-    from tests.conformance import runtimes, vulkan_callable
+    from tests.conformance import runtimes, vulkan_callable, vulkan_miss
 
     root.mkdir()
-    callee, reason = fixture(
-        root / "observer.rcall",
-        vulkan_callable.SHADER,
+    fixed, reason = fixture(
+        root / ("observer.rgen" if miss else "observer.rcall"),
+        vulkan_miss.CALLER if miss else vulkan_callable.SHADER,
         environment=validators.SPIRV_1_4_ENVIRONMENT,
     )
     modules, records, launches, outputs = {}, {}, {}, {}
@@ -425,30 +433,38 @@ def run(items, runtime, device, root, lower, fixture):
             (("native", native), ("translated", row.into or native))
         ):
             label = f"{index:05d}-{side}"
-            if not callee:
+            if not fixed:
                 records[label] = _failure(reason)
                 continue
             if not row.sources or len(row.sources) != 2 or not all(row.sources):
-                records[label] = _failure("Missing one of the ray generation sources")
+                records[label] = _failure("Missing one of the ray tracing sources")
                 continue
             profile = row.partner_target if part and row.into else row.feature.target
             key = (language, row.sources[part], profile)
             if key not in modules:
                 modules[key] = _compile(
-                    root / label, language, row.sources[part], lower, profile
+                    root / label, language, row.sources[part], lower, profile, miss=miss
                 )
             module, failure = modules[key]
             if not module:
                 records[label] = failure
                 continue
+            binary, symbol = module
+            # Bind the inspected module at its original entry. The fixed shader
+            # always uses main, in the other slot of the ray tracing pipeline.
+            if miss:
+                prepare, caller, secondary = vulkan_miss.stage, fixed, binary
+            else:
+                prepare, caller, secondary = vulkan_callable.stage, binary, fixed
             launches[label] = [
                 (
                     seed,
-                    vulkan_callable.stage(
+                    prepare(
                         root / f"{label}-{seed:08x}",
                         runtime,
-                        *module,
-                        callee,
+                        caller,
+                        symbol,
+                        secondary,
                         seed,
                         vulkan_memory_model=language == "rust",
                     ),
@@ -460,7 +476,9 @@ def run(items, runtime, device, root, lower, fixture):
         results = runtimes.execute(device, jobs, root)
         responses = dict(zip(jobs, results)) if len(results) == len(jobs) else {}
         for label, pair in launches.items():
-            outputs[label], records[label] = _readback(runtime, pair, responses)
+            outputs[label], records[label] = _readback(
+                runtime, pair, responses, miss=miss
+            )
 
     found = {}
     for index, _ in items:
@@ -474,7 +492,11 @@ def run(items, runtime, device, root, lower, fixture):
                 for key in ("device", "api")
             )
         ):
-            target = _failure("The ray callers ran on different Vulkan devices")
+            target = _failure(
+                "The ray programs ran on different Vulkan devices"
+                if miss
+                else "The ray callers ran on different Vulkan devices"
+            )
         found[index] = (
             {"runtime": runtime.id, **original},
             {"runtime": runtime.id, **target},
