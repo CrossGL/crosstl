@@ -40,6 +40,7 @@ from tools.coverage import (
     storage_probes,
     storage_writes,
     validators,
+    vulkan_derivatives,
     webgl_math,
     webgl_vectors,
 )
@@ -166,16 +167,77 @@ def _rust_validator(profile: object) -> str:
     return ""
 
 
+# The ordinary function probe has passed before the varying fragment draw
+# needs its Rust profile. A missing validator interrupts that second check.
+_RUST_DRAW = "derivative draw: profiled Rust probes require spirv-val"
+_NATIVE_DRAW = f"invalid native {_RUST_DRAW}"
+
+
+def _derivative_profile(source: str, target: str, feature: dict) -> str:
+    if "rust" not in (source, target) or feature.get("category") != "function":
+        return ""
+    name = feature["name"]
+    partner = vulkan_derivatives.counterpart(source, name, target)
+    if not partner:
+        return ""
+    return vulkan_derivatives.profile("rust", name if source == "rust" else partner)
+
+
+def missing_derivative_validator(entry: dict, feature: dict) -> str:
+    """Recognize only the setup failure from the corresponding Rust draw."""
+    target = entry.get("target") or entry.get("language")
+    source = entry.get("source", target)
+    if source == "rust":
+        if (
+            feature.get("outcome") != "supported"
+            or feature.get("unrun") != [_NATIVE_DRAW]
+            or feature.get("detail")
+        ):
+            return ""
+    elif (
+        target != "rust"
+        or feature.get("outcome") != "wrong"
+        or feature.get("detail") != _RUST_DRAW
+        or feature.get("unrun")
+    ):
+        return ""
+    if feature.get("validator", entry.get("validator")) != validators.TOOLS.get(
+        target
+    ) or any(
+        feature.get(k)
+        for k in (
+            "validation_timeout",
+            "reference_compiler",
+            "rejected",
+            "linked",
+            "runtime",
+            "runtime_failures",
+            "withheld",
+        )
+    ):
+        return ""
+    return _derivative_profile(source, target, feature)
+
+
 def validator_items(
-    language: str, item: str, feature: dict, *, pair: bool
+    language: str, item: str, feature: dict, *, source: str
 ) -> tuple[str, ...]:
     """List compiler evidence for this program, including earlier checker identities."""
-    commands = validator_commands(language, None if pair else feature)
-    if language == "rust" and (checker := _rust_validator(feature.get("rust_profile"))):
-        commands += ("spirv-val", checker)
+    commands = validator_commands(language, None if source else feature)
+    profile = feature.get("rust_profile")
+    reasons = feature.get("unrun")
+    blocked = isinstance(reasons, list) and _NATIVE_DRAW in reasons
+    if not blocked and (checker := _rust_validator(profile)):
+        if language == "rust":
+            commands += ("spirv-val", checker)
+        elif source == "rust" and profile == _derivative_profile(
+            source, language, feature
+        ):
+            # A Rust source also validates its own fragment before translation.
+            commands += (checker,)
     # DXC was the family marker for all earlier HLSL timeouts. A named
     # preview outage additionally needs proof of the actual executable.
-    if not pair and (preview := _preview_checker(language, feature)):
+    if not source and (preview := _preview_checker(language, feature)):
         commands += (preview,)
     return tuple(f"validator/{command}/{item}" for command in commands)
 
@@ -435,6 +497,15 @@ class _Probe:
                 return replace(self, validation_tool=tool)
         return self
 
+    def missing_draw(self, profile: str) -> _Probe:
+        return replace(
+            self,
+            reason=(
+                _NATIVE_DRAW if not self.source or self.source == "rust" else _RUST_DRAW
+            ),
+            validation_tool=f"spirv-val:{profile}",
+        )
+
     def observe_validator(
         self,
         entry: dict,
@@ -456,7 +527,7 @@ class _Probe:
             and not feature.get("rejected")
         )
         seen[item] = (
-            validator_items(self.language, item, feature, pair=bool(self.source))
+            validator_items(self.language, item, feature, source=self.source)
             if passed
             else ()
         )
@@ -658,7 +729,10 @@ def _report(
     elif matrix and timeouts:
         title = f"Check unfinished {key.rsplit('/', 1)[-1]} matrix validations"
     elif matrix:
-        tool = first.reason.partition(" is not installed")[0]
+        tool = (
+            first.validation_tool.partition(":")[0]
+            or first.reason.partition(" is not installed")[0]
+        )
         title = f"Provide {tool} for translation matrix checks"
     elif timeouts:
         title = f"Check unfinished {text.name(first.language)} probe validations"
@@ -686,6 +760,9 @@ def _report(
             cause += f" (slangc output checked as {probe.validation_target.upper()} by {compiler})"
         if probe.check == "timeout" and probe.validation_tool == "dxc-preview":
             cause = "DXC Preview for Shader Model 6.10 reported " + cause
+        if probe.reason in (_NATIVE_DRAW, _RUST_DRAW):
+            role = "native" if probe.reason == _NATIVE_DRAW else "translated"
+            cause = f"Missing spirv-val for the {role} Rust derivative draw"
         groups[cause].append(probe.description())
     listed = []
     for reason, names in sorted(
@@ -1504,6 +1581,11 @@ def rows(
                 ),
             )
             probe.observe_validator(row, feature, observed, seen)
+            if profile := missing_derivative_validator(row, feature):
+                groups[make_key("probe", language, "validator")].append(
+                    probe.missing_draw(profile)
+                )
+                continue
             if timed_out(row, feature):
                 groups[make_key("probe", language, "validator")].append(
                     replace(
@@ -1760,6 +1842,11 @@ def matrix(
                 mesh_profile=feature.get("rust_profile") == MESH_POINTS_LINES,
             )
             probe.observe_validator(cell, feature, observed, seen)
+            if profile := missing_derivative_validator(cell, feature):
+                groups[make_key("pair-check", "spirv-val")].append(
+                    probe.missing_draw(profile)
+                )
+                continue
             if tool := timed_out(cell, feature):
                 groups[make_key("pair-check", tool)].append(
                     replace(probe, check="timeout")

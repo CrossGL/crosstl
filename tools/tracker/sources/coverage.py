@@ -219,6 +219,13 @@ def _refusal(
     )
 
 
+def _pending_validation(entry: dict, feature: dict) -> bool:
+    """An unavailable checker can neither diagnose nor retire a translation bug."""
+    return bool(
+        timed_out(entry, feature) or probes.missing_derivative_validator(entry, feature)
+    )
+
+
 def _observed(entries: list[dict], left: str, right: str) -> frozenset[str]:
     """A shorter feature inventory cannot establish that a missing operation now works."""
     observed = frozenset(
@@ -226,7 +233,7 @@ def _observed(entries: list[dict], left: str, right: str) -> frozenset[str]:
         for row in entries
         for feature in row["features"]
         if feature["outcome"] in ("supported", "refused", "wrong")
-        and not timed_out(row, feature)
+        and not _pending_validation(row, feature)
     )
     if right != "target":
         return observed
@@ -256,7 +263,7 @@ def rows(report: dict, repository: str) -> Scan:
             if feature["outcome"] == "refused":
                 kind = text.refusal_code(feature.get("detail", "")) or "no-spelling"
                 groups[(family(feature), kind)].append(feature)
-            elif feature["outcome"] == "untested" or timed_out(row, feature):
+            elif feature["outcome"] == "untested" or _pending_validation(row, feature):
                 unmeasured.add(
                     f"{row['language']}/{row['direction']}/{feature['name']}"
                 )
@@ -314,7 +321,7 @@ def _measured_gaps(entry: dict, features):
     """Attach a readback only for a confirmed failure on its own device."""
     measured = None
     for feature in features:
-        if feature["outcome"] not in _GAPS or timed_out(entry, feature):
+        if feature["outcome"] not in _GAPS or _pending_validation(entry, feature):
             continue
         detail = feature.get("detail") or ""
         word = None
@@ -907,7 +914,7 @@ def matrix(report: dict, repository: str) -> Scan:
         f"{cell['source']}/{cell['target']}/{feature['name']}"
         for cell in cells
         for feature in cell["features"]
-        if feature["outcome"] == "untested" or timed_out(cell, feature)
+        if feature["outcome"] == "untested" or _pending_validation(cell, feature)
     )
     measured = tuple(matrix_key(target) for target in sorted(by_target))
     # A matrix measured without a runtime shows nothing about what its translations compute.
