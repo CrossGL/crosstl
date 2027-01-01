@@ -63,8 +63,6 @@ METAL_STATEMENT_DELIMITER_RE = re.compile(r"[()\[\]<>{};\"'/]")
 METAL_TEMPLATE_ID_RE = re.compile(r"(?<=\w)<(?![=<])")
 METAL_TEMPLATE_DELIMITER_RE = re.compile(r"[()\[\]<>{};\"'/]")
 METAL_COMMENT_LITERAL_RE = re.compile(r"[\"'/]")
-METAL_SCOPE_DELIMITER_RE = re.compile(r"[{}\"'/]")
-METAL_NAMESPACE_DELIMITER_RE = re.compile(r"namespace|[{}\"'/]")
 METAL_STRING_LITERAL_PATTERN = r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
 METAL_STRING_EXPRESSION_PATTERN = (
     rf"(?:{METAL_STRING_LITERAL_PATTERN})"
