@@ -411,6 +411,15 @@ integer results and negating the finite float makes this store distinguishable f
 memory. The host checks both successful and unsuccessful comparisons, every prior value and
 the remaining padding against the initial buffer. These launches do not test contention.
 
+On lavapipe, HLSL `GetDimensions` keeps the 28-byte receiver and repeats
+the same compiled shaders with a 52-byte receiver. Byte-address buffers
+report the byte size. Structured buffers report 7 and 13 elements, each
+with a four-byte stride. This includes the structured-buffer methods
+translated into WGSL. The host checks both uploads, the output guard
+and the native words before comparing the translated results. A direct
+row and a pair share a native mismatch only when the original source,
+compiled module, uploaded buffers, expected words and failure agree.
+
 On lavapipe, direct HLSL `ByteAddressBuffer` and `RWByteAddressBuffer` loads
 keep the read at byte 4 and repeat the same shader at byte 24 with different
 buffer contents. These aligned offsets differ in both their low and high address

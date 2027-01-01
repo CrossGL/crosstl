@@ -13,7 +13,7 @@ from tools.coverage import execution, lowering, probes
 from tools.coverage import runner as coverage_runner
 from tools.coverage import validators
 from tools.coverage.model import PAIR, Result
-from tools.coverage.storage_probes import BYTE_LOADS, alternate_byte_load, buffer_probe
+from tools.coverage.storage_probes import BYTE_LOADS, alternate_read, buffer_probe
 
 from .test_execution_rounding import module
 
@@ -25,7 +25,7 @@ HOST = "vulkan-lavapipe"
 def test_both_loads_use_distinct_words_and_aligned_addresses(feature, direction):
     row = Result(feature, direction, "supported")
     first = buffer_probe(row)
-    second = alternate_byte_load(row, HOST)
+    second = alternate_read(row, HOST)
     assert buffer_probe(row, via_spirv=False) == first
     assert first.slots(False) == second.slots(False)
     assert first.slots(True) == second.slots(True)
@@ -70,8 +70,8 @@ def test_only_direct_hlsl_byte_loads_on_lavapipe_have_a_second_launch():
             row, feature=replace(row.feature, name="ByteAddressBuffer.GetDimensions")
         ),
     ):
-        assert alternate_byte_load(changed, HOST) is None
-    assert alternate_byte_load(row, "d3d12-warp") is None
+        assert alternate_read(changed, HOST) is None
+    assert alternate_read(row, "d3d12-warp") is None
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,1 @@
+- Vulkan coverage now checks HLSL buffer sizes at two lengths, including structured buffers translated to WGSL. It catches fixed sizes, dropped size bits and incorrect strides while keeping native failures separate from translation errors.

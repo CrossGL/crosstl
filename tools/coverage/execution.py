@@ -151,8 +151,9 @@ from .storage_probes import (
     CounterProbe,
     RepeatedProbe,
     SlangWordProbe,
-    alternate_byte_load,
+    alternate_read,
     buffer_probe,
+    dimension_reference,
 )
 from .storage_writes import expected as expected_storage_write
 from .storage_writes import image_store, image_update, seed_image_store
@@ -1526,8 +1527,6 @@ def _case(
             )
         if bit_query is not None:
             return bit_queries.check_native(bit_query, capture[identity])
-        if receiver and identity.endswith("-native"):
-            return receiver.check_native(output)
         if isinstance(word_reference, rounded_sums.Reference):
             return word_reference.check(capture[identity])
         if word_reference is not None:
@@ -1555,6 +1554,10 @@ def _case(
                         f"expected {int(expected[i]):#010x} ({rule})"
                     )
                 }
+        # For size queries, compare the upload first to report the precise
+        # mismatch, then require the buffer fixture's independent check too.
+        if receiver and identity.endswith("-native"):
+            return receiver.check_native(output)
         if paired is not None:
             # Apply the matrix's existing bound for approximate functions to
             # the native reference only. Translation comparison stays unchanged.
@@ -2071,8 +2074,15 @@ def _execute(
                     else None
                 ),
             )
-        byte_read = alternate_byte_load(result, runtime) if via_spirv else None
-        extra = (byte_read.inputs(), None) if byte_read else None
+        read_again = alternate_read(result, runtime) if via_spirv else None
+        extra = None
+        if read_again:
+            payload = read_again.inputs()
+            reference = None
+            if read_again.byte_offset is None:
+                word_reference = dimension_reference(result, data, texts[0])
+                reference = dimension_reference(result, payload, texts[0])
+            extra = payload, reference
         if typed:
             readbacks = hlsl_texels.readbacks(
                 result, names, data, THREADS, WORDS, _UNWRITTEN, texts[0]
@@ -2314,14 +2324,18 @@ def _execute(
             elif extra is not None:
                 # Reuse the exact modules and bindings, retaining the entire
                 # first dispatch. Only the native shader supplies a reference.
-                prefix = "bytes" if byte_read else "texels" if typed else "halfway"
-                length = byte_read.out_count if byte_read else THREADS * WORDS
+                prefix = "texels" if typed else "halfway"
+                if read_again:
+                    prefix = (
+                        "bytes" if read_again.byte_offset is not None else "dimensions"
+                    )
+                length = read_again.out_count if read_again else THREADS * WORDS
                 second = f"{prefix}-{identity}"
                 supplemental.setdefault(length, {})[identity] = second
                 payload, reference = extra
-                if typed or byte_read:
+                if typed or read_again:
                     # Both launches must use the same compiled source. Verify
-                    # the address and every uploaded buffer on each launch.
+                    # every uploaded buffer on each launch.
                     assembly = runner.digest(text.encode())
                     for key, buffers in ((identity, data), (second, payload)):
                         receipts[key] = {
@@ -2340,8 +2354,8 @@ def _execute(
                         group,
                         slots=case.slots,
                         word_reference=reference if role == "native" else None,
-                        receiver=byte_read,
-                        allow_zero_sign=not byte_read
+                        receiver=read_again,
+                        allow_zero_sign=not read_again
                         and not typed
                         and not nearest_even.PRESERVES_ZERO.search(text),
                     )
@@ -2460,7 +2474,7 @@ def _judge(
     texel = via_spirv and hlsl_texels.accepts(result)
     device_runtime = (native or {}).get("runtime")
     typed = via_spirv and hlsl_texels.typed_views(result, device_runtime)
-    byte_read = alternate_byte_load(result, device_runtime) if via_spirv else None
+    read_again = alternate_read(result, device_runtime) if via_spirv else None
     partial_read = (
         rebound if typed and rebound and rebound.startswith(hlsl_texels.PARTIAL) else ""
     )
@@ -2487,11 +2501,17 @@ def _judge(
         )
     if webgpu_words is None and native["outcome"] != "preserved":
         return replace(result, unrun=_unran("its native probe", native))
-    if typed or byte_read:
-        label = "byte-address buffer" if byte_read else "typed buffer"
+    if typed or read_again:
+        label = "typed buffer"
+        if read_again:
+            label = (
+                "byte-address buffer"
+                if read_again.byte_offset is not None
+                else "buffer dimension"
+            )
         extent = (
-            2 * byte_read.out_count
-            if byte_read
+            2 * read_again.out_count
+            if read_again
             else THREADS * WORDS * (1 if partial_read or rebound else 2)
         )
         for role, record in (("native", native), ("translated", translated)):
@@ -2739,8 +2759,13 @@ def _judge(
         first, _, rest = found.partition("\n")
         if receiver:
             rest += f"\nReadback words are {receiver.description}."
-            if byte_read:
-                rest += f"\nWords {byte_read.out_count} onward start at byte {byte_read.byte_offset}."
+            if read_again:
+                extra = (
+                    f"start at byte {read_again.byte_offset}"
+                    if read_again.byte_offset is not None
+                    else f"describe {read_again.description}"
+                )
+                rest += f"\nWords {read_again.out_count} onward {extra}."
         elif typed and not partial_read:
             rest += f"\nWords {THREADS * WORDS} onward visit every texel once."
         elif nearest_even.accepts(result, runtime):
