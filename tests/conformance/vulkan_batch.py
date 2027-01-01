@@ -42,6 +42,7 @@ def _serve(channel):
                 "vulkan_callable",
                 "vulkan_miss",
                 "vulkan_payload",
+                "vulkan_hit",
             )
             or job["runtime"] != "vulkan-lavapipe"
         ):

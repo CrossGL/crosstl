@@ -55,6 +55,13 @@
 //   --scene-first swaps the scene and output bindings. --ray-query requests the optional RayQueryKHR capability.
 //   Neither fixed miss stage nor caller uses inline data in the shader binding table.
 //
+// usage: vkrun <--ray-report|--ray-attributes> <raygen.spv> <miss.spv> <entry> <output> <audit> <seed>
+//             <intersection.spv> <closest-hit.spv> [--vulkan-memory-model] [--ray-query]
+//   Trace two rays against one procedural box. The second ray masks out the only instance.
+//   Select the intersection or closest-hit entry respectively. The other three stages use main.
+//   The caller writes a 12-word result at binding zero. Only the fixed hit and miss stages
+//   can see the 34-word audit buffer at binding two.
+//
 // usage: vkrun <module.spv> <entry> <gx> <gy> <gz> [<set>.]<binding>:<in|out|inout|uniform|addresses|uniform-addresses>:<file>[:<bytes>] ...
 //              [push:<file>] [res:<manifest>] [readback:<file>] [spec0:<word>]
 //   A buffer lives in descriptor set 0 unless its binding names another set. `in`/`out`/`inout` buffers are
@@ -1018,17 +1025,17 @@ static int finish(VkPhysicalDevice pd, VkPhysicalDeviceProperties props, double 
 
 static VkDeviceSize align_bytes(VkDeviceSize count, VkDeviceSize align) { return (count + align - 1) & ~(align - 1); }
 
-// The TLAS contains one inactive instance, invisible to every ray. Keep its
-// inputs, storage and temporary build storage alive through queue completion.
+// Keep each acceleration structure and its input, storage and scratch
+// buffers alive until the queue has finished using them.
 typedef struct {
   VkBuffer buffers[3];
   VkDeviceMemory memory[3];
-  VkAccelerationStructureKHR tlas;
+  VkAccelerationStructureKHR handle;
   PFN_vkDestroyAccelerationStructureKHR destroy;
-} MissScene;
+} RayLevel;
 
-static int miss_scene(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PFN_vkGetBufferDeviceAddress address,
-                      MissScene *scene) {
+static int build_level(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PFN_vkGetBufferDeviceAddress address,
+                       const VkAccelerationStructureInstanceKHR *instance, RayLevel *scene) {
   PFN_vkGetAccelerationStructureBuildSizesKHR sizes =
       (PFN_vkGetAccelerationStructureBuildSizesKHR)vkGetDeviceProcAddr(dev, "vkGetAccelerationStructureBuildSizesKHR");
   PFN_vkCreateAccelerationStructureKHR create =
@@ -1045,33 +1052,38 @@ static int miss_scene(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PFN
   VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &caps};
   vkGetPhysicalDeviceProperties2(pd, &properties);
   const VkDeviceSize align = caps.minAccelerationStructureScratchOffsetAlignment;
-  if (!caps.maxInstanceCount || !caps.maxGeometryCount || !caps.maxDescriptorSetAccelerationStructures ||
-      !caps.maxPerStageDescriptorAccelerationStructures || !align) {
+  if (!caps.maxInstanceCount || !caps.maxGeometryCount || (!instance && !caps.maxPrimitiveCount) ||
+      !caps.maxDescriptorSetAccelerationStructures || !caps.maxPerStageDescriptorAccelerationStructures || !align) {
     printf("unavailable insufficient acceleration structure limits\n");
     return VKRUN_UNAVAILABLE;
   }
-  VkAccelerationStructureInstanceKHR instance = {0};
-  for (int i = 0; i < 3; i++)
-    instance.transform.matrix[i][i] = 1.0f;
-  instance.mask = 0xff;
-  // A null reference makes the instance inactive. All other fields remain valid.
-  instance.accelerationStructureReference = 0;
+  // A vertical ray through the origin crosses this box at distances
+  // [0.5, 1.5]. The procedural intersection reports distance 1.
+  const VkAabbPositionsKHR box = {-0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 1.5f};
   const VkBufferUsageFlags device_address = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-  scene->memory[0] = host_buffer(pd, dev, sizeof instance,
+  scene->memory[0] = host_buffer(pd, dev, instance ? sizeof *instance : sizeof box,
                                  device_address | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
-                                 &instance, &scene->buffers[0]);
+                                 instance ? (const void *)instance : &box, &scene->buffers[0]);
   VkBufferDeviceAddressInfo ai = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, scene->buffers[0]};
   VkDeviceAddress input = address(dev, &ai);
-  if (!input || input % 16) {
-    printf("unavailable the instance buffer needs a 16-byte aligned address\n");
+  if (!input || input % (instance ? 16 : 8)) {
+    printf("unavailable missing or misaligned acceleration structure input\n");
     return VKRUN_UNAVAILABLE;
   }
   VkAccelerationStructureGeometryKHR geometry = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
-  geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-  geometry.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-  geometry.geometry.instances.data.deviceAddress = input;
+  if (instance) {
+    geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    geometry.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    geometry.geometry.instances.data.deviceAddress = input;
+  } else {
+    geometry.geometryType = VK_GEOMETRY_TYPE_AABBS_KHR;
+    geometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+    geometry.geometry.aabbs.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR;
+    geometry.geometry.aabbs.data.deviceAddress = input;
+    geometry.geometry.aabbs.stride = sizeof box;
+  }
   VkAccelerationStructureBuildGeometryInfoKHR info = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
-  info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+  info.type = instance ? VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
   info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
   info.geometryCount = 1;
   info.pGeometries = &geometry;
@@ -1084,7 +1096,8 @@ static int miss_scene(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PFN
     return VKRUN_UNAVAILABLE;
   }
   scene->memory[1] = host_buffer(pd, dev, required.accelerationStructureSize,
-                                 VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, NULL, &scene->buffers[1]);
+                                 VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | (instance ? 0 : device_address),
+                                 NULL, &scene->buffers[1]);
   scene->memory[2] = host_buffer(pd, dev, required.buildScratchSize + align,
                                  device_address | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, NULL, &scene->buffers[2]);
   ai.buffer = scene->buffers[2];
@@ -1097,46 +1110,96 @@ static int miss_scene(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PFN
   config.type = info.type;
   config.buffer = scene->buffers[1];
   config.size = required.accelerationStructureSize;
-  CHECK(create(dev, &config, NULL, &scene->tlas));
-  info.dstAccelerationStructure = scene->tlas;
+  CHECK(create(dev, &config, NULL, &scene->handle));
+  info.dstAccelerationStructure = scene->handle;
   info.scratchData.deviceAddress = align_bytes(scratch, align);
   build(cb, 1, &info, &ranges);
   VkMemoryBarrier ready = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
                            VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR};
+  // The top level reads the bottom level before either can be traced.
   vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                       VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR, 0, 1, &ready, 0, NULL, 0, NULL);
+                       instance ? VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
+                                : VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                       0, 1, &ready, 0, NULL, 0, NULL);
   return 0;
 }
 
-static void release_scene(VkDevice dev, MissScene *scene) {
-  if (scene->tlas) scene->destroy(dev, scene->tlas, NULL);
+typedef struct {
+  RayLevel top, box;
+} RayScene;
+
+static int build_scene(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PFN_vkGetBufferDeviceAddress address,
+                       int procedural, RayScene *scene) {
+  // A zero reference makes the instance inactive for the miss-only paths.
+  VkAccelerationStructureInstanceKHR instance = {0};
+  for (int i = 0; i < 3; i++)
+    instance.transform.matrix[i][i] = 1.0f;
+  instance.mask = 0xff;
+  if (procedural) {
+    PFN_vkGetAccelerationStructureDeviceAddressKHR location =
+        (PFN_vkGetAccelerationStructureDeviceAddressKHR)vkGetDeviceProcAddr(dev, "vkGetAccelerationStructureDeviceAddressKHR");
+    if (!location) {
+      printf("unavailable missing acceleration structure address command\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    int status = build_level(pd, dev, cb, address, NULL, &scene->box);
+    if (status) return status;
+    VkAccelerationStructureDeviceAddressInfoKHR ai = {
+        VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, NULL, scene->box.handle};
+    instance.instanceCustomIndex = 37;
+    instance.accelerationStructureReference = location(dev, &ai);
+    if (!instance.accelerationStructureReference || instance.accelerationStructureReference % 256) {
+      printf("unavailable missing or misaligned procedural geometry address\n");
+      return VKRUN_UNAVAILABLE;
+    }
+  }
+  return build_level(pd, dev, cb, address, &instance, &scene->top);
+}
+
+static void release_level(VkDevice dev, RayLevel *scene) {
+  if (scene->handle) scene->destroy(dev, scene->handle, NULL);
   for (int i = 0; i < 3; i++) {
     vkDestroyBuffer(dev, scene->buffers[i], NULL);
     vkFreeMemory(dev, scene->memory[i], NULL);
   }
 }
 
-typedef enum { RAY_NONE, RAY_CALLABLE, RAY_MISS, RAY_PAYLOAD } RayRoute;
+static void release_scene(VkDevice dev, RayScene *scene) {
+  release_level(dev, &scene->top);
+  release_level(dev, &scene->box);
+}
+
+typedef enum { RAY_NONE, RAY_CALLABLE, RAY_MISS, RAY_PAYLOAD, RAY_REPORT, RAY_ATTRIBUTES } RayRoute;
+
+static int procedural_ray(RayRoute route) {
+  return route == RAY_REPORT || route == RAY_ATTRIBUTES;
+}
 
 typedef struct {
   int memory_model;
   int scene_first;
   int query;
+  const char *intersection, *closest;
 } RayOptions;
 
 static const char *ray_kind(RayRoute route) {
+  if (route == RAY_REPORT) return "intersection";
+  if (route == RAY_ATTRIBUTES) return "closest-hit";
   if (route == RAY_PAYLOAD) return "payload";
   if (route == RAY_MISS) return "miss";
   return "callable";
 }
 
-static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
-                        const VkPhysicalDeviceRayTracingPipelinePropertiesKHR *limits, const char *caller,
-                        const char *entry, const char *secondary, const char *out_path, const char *witness_path,
-                        uint32_t seed, RayRoute route, int scene_first) {
+static int run_ray_stages(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
+                          const VkPhysicalDeviceRayTracingPipelinePropertiesKHR *limits, const char *caller,
+                          const char *entry, const char *secondary, const char *out_path, const char *witness_path,
+                          uint32_t seed, RayRoute route, RayOptions options) {
+  const int scene_first = options.scene_first;
+  const int procedural = procedural_ray(route);
+  const uint32_t group_count = procedural ? 3u : 2u;
   const int miss = route == RAY_MISS;
   const int trace_scene = route != RAY_CALLABLE;
-  // Only the fixed stage has access to the independent trace buffer.
+  // Only fixed stages have access to the independent trace buffer.
   const VkShaderStageFlagBits secondary_stage =
       trace_scene ? VK_SHADER_STAGE_MISS_BIT_KHR : VK_SHADER_STAGE_CALLABLE_BIT_KHR;
   PFN_vkCmdTraceRaysKHR trace = (PFN_vkCmdTraceRaysKHR)vkGetDeviceProcAddr(dev, "vkCmdTraceRaysKHR");
@@ -1157,7 +1220,8 @@ static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   const VkDeviceSize secondary_size = miss ? 2 * secondary_stride : stride;
   // Align each region independently. The returned buffer address need not have the table base alignment.
   const VkDeviceSize gap = align_bytes(stride, alignment);
-  const VkDeviceSize allocation = alignment - 1 + gap + secondary_size;
+  const VkDeviceSize table_size = (group_count - 1) * gap + secondary_size;
+  const VkDeviceSize allocation = alignment - 1 + table_size;
   VkQueue queue;
   vkGetDeviceQueue(dev, qfi, 0, &queue);
   VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, qfi};
@@ -1170,33 +1234,36 @@ static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL,
                                     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
   CHECK(vkBeginCommandBuffer(cb, &begin));
-  MissScene scene = {0};
+  RayScene scene = {0};
   if (trace_scene) {
-    int status = miss_scene(pd, dev, cb, address, &scene);
+    int status = build_scene(pd, dev, cb, address, procedural, &scene);
     if (status) {
       vkDestroyCommandPool(dev, commands, NULL);
       release_scene(dev, &scene);
       return status;
     }
   }
-  // The fixed stage owns the trace beyond the seed. It records either
-  // two call or miss slots, or one payload and the incoming ray parameters.
+  // The fixed stages own the trace beyond the seed. They record either
+  // two slots, one payload with the incoming ray, or a hit and a miss.
   uint32_t output[12], note[34];
-  const size_t output_bytes = (miss ? 12 : 8) * sizeof(uint32_t);
+  const size_t output_bytes = (miss || procedural ? 12 : 8) * sizeof(uint32_t);
   for (size_t j = 0; j < 12; j++)
     output[j] = 0x4e880000u + (uint32_t)j;
   for (size_t j = 0; j < 34; j++)
     note[j] = 0x3c880000u + (uint32_t)j;
   note[0] = seed;
   note[1] = 0;
+  if (procedural) note[16] = 0;
   VkBuffer buffers[2];
   VkDeviceMemory memory[2];
   memory[0] = host_buffer(pd, dev, output_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, output, &buffers[0]);
   memory[1] = host_buffer(pd, dev, sizeof note, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, note, &buffers[1]);
+  VkShaderStageFlags observer = miss ? VK_SHADER_STAGE_RAYGEN_BIT_KHR : secondary_stage;
+  if (procedural)
+    observer |= route == RAY_REPORT ? VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR : VK_SHADER_STAGE_INTERSECTION_BIT_KHR;
   VkDescriptorSetLayoutBinding bindings[] = {
       {scene_first ? 1u : 0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_RAYGEN_BIT_KHR, NULL},
-      {trace_scene ? 2u : 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-       miss ? VK_SHADER_STAGE_RAYGEN_BIT_KHR : secondary_stage, NULL},
+      {trace_scene ? 2u : 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, observer, NULL},
       {scene_first ? 0u : 1u, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_RAYGEN_BIT_KHR, NULL},
   };
   VkDescriptorSetLayoutCreateInfo dsci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0,
@@ -1228,7 +1295,7 @@ static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   }
   if (trace_scene) {
     VkWriteDescriptorSetAccelerationStructureKHR acceleration = {
-        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, NULL, 1, &scene.tlas};
+        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, NULL, 1, &scene.top.handle};
     VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                   &acceleration,
                                   set,
@@ -1244,12 +1311,12 @@ static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   VkPipelineLayoutCreateInfo plci = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsLayout, 0, NULL};
   VkPipelineLayout layout;
   CHECK(vkCreatePipelineLayout(dev, &plci, NULL, &layout));
-  VkPipelineShaderStageCreateInfo stages[] = {
+  VkPipelineShaderStageCreateInfo stages[4] = {
       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_RAYGEN_BIT_KHR,
-       stage_module(dev, caller, 0), miss ? "main" : entry, NULL},
+       stage_module(dev, caller, 0), miss || procedural ? "main" : entry, NULL},
       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, secondary_stage, stage_module(dev, secondary, 1),
        miss ? entry : "main", NULL}};
-  VkRayTracingShaderGroupCreateInfoKHR groups[2];
+  VkRayTracingShaderGroupCreateInfoKHR groups[3];
   for (uint32_t j = 0; j < 2; j++) {
     groups[j] = (VkRayTracingShaderGroupCreateInfoKHR){VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
                                                        NULL,
@@ -1260,10 +1327,22 @@ static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
                                                        VK_SHADER_UNUSED_KHR,
                                                        NULL};
   }
+  if (procedural) {
+    stages[2] = (VkPipelineShaderStageCreateInfo){
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_INTERSECTION_BIT_KHR,
+        stage_module(dev, options.intersection, 2), route == RAY_REPORT ? entry : "main", NULL};
+    stages[3] = (VkPipelineShaderStageCreateInfo){
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR,
+        stage_module(dev, options.closest, 3), route == RAY_ATTRIBUTES ? entry : "main", NULL};
+    groups[2] = (VkRayTracingShaderGroupCreateInfoKHR){
+        VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR, NULL,
+        VK_RAY_TRACING_SHADER_GROUP_TYPE_PROCEDURAL_HIT_GROUP_KHR,
+        VK_SHADER_UNUSED_KHR, 3, VK_SHADER_UNUSED_KHR, 2, NULL};
+  }
   VkRayTracingPipelineCreateInfoKHR pipeline = {VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR};
-  pipeline.stageCount = 2;
+  pipeline.stageCount = procedural ? 4u : 2u;
   pipeline.pStages = stages;
-  pipeline.groupCount = 2;
+  pipeline.groupCount = group_count;
   pipeline.pGroups = groups;
   pipeline.layout = layout;
   pipeline.maxPipelineRayRecursionDepth = 1;
@@ -1273,12 +1352,12 @@ static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
     printf("error vkCreateRayTracingPipelinesKHR failed (%d)\n", (int)result);
     exit(2);
   }
-  unsigned char *ops = calloc(2, bytes);
+  unsigned char *ops = calloc(group_count, bytes);
   if (!ops) {
     printf("error shader group allocation failed\n");
     exit(2);
   }
-  CHECK(read_handles(dev, pipe, 0, 2, 2 * bytes, ops));
+  CHECK(read_handles(dev, pipe, 0, group_count, group_count * bytes, ops));
   VkBuffer sbt;
   VkDeviceMemory sbt_mem =
       host_buffer(pd, dev, allocation,
@@ -1291,7 +1370,7 @@ static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   }
   VkDeviceAddress start = align_bytes(base, alignment);
   VkDeviceSize offset = start - base;
-  if (offset + gap + secondary_size > allocation) {
+  if (offset + table_size > allocation) {
     printf("error invalid shader binding table offset\n");
     exit(2);
   }
@@ -1301,6 +1380,7 @@ static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   memcpy((unsigned char *)mapped + offset, ops, bytes);
   unsigned char *data = (unsigned char *)mapped + offset + gap;
   memcpy(data, ops + bytes, bytes);
+  if (procedural) memcpy(data + gap, ops + 2 * bytes, bytes);
   // Keep the same shader group handle in both miss records. Only the
   // four data words immediately following each handle differ.
   if (miss) {
@@ -1317,7 +1397,9 @@ static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
                                   other = {start + gap, secondary_stride, secondary_size}, empty = {0};
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, pipe);
   vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, layout, 0, 1, &set, 0, NULL);
-  trace(cb, &raygen, trace_scene ? &other : &empty, &empty, trace_scene ? &empty : &other, miss ? 2u : 1u, 1, 1);
+  VkStridedDeviceAddressRegionKHR hit = {start + 2 * gap, stride, stride};
+  trace(cb, &raygen, trace_scene ? &other : &empty, procedural ? &hit : &empty,
+        trace_scene ? &empty : &other, miss || procedural ? 2u : 1u, 1, 1);
   VkMemoryBarrier host = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
   vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0,
                        NULL, 0, NULL);
@@ -1332,7 +1414,7 @@ static int run_ray_pair(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   vkDestroyBuffer(dev, sbt, NULL);
   vkFreeMemory(dev, sbt_mem, NULL);
   vkDestroyPipeline(dev, pipe, NULL);
-  for (int i = 0; i < 2; i++)
+  for (uint32_t i = 0; i < pipeline.stageCount; i++)
     vkDestroyShaderModule(dev, stages[i].module, NULL);
   vkDestroyPipelineLayout(dev, layout, NULL);
   vkDestroyDescriptorPool(dev, pool, NULL);
@@ -1414,6 +1496,10 @@ static int ray_dispatch(VkPhysicalDevice pd, VkPhysicalDeviceProperties props, c
     printf("unavailable the device cannot bind a ray shader and launch a single ray\n");
     return VKRUN_UNAVAILABLE;
   }
+  if (procedural_ray(route) && (limits.maxRayDispatchInvocationCount < 2 || limits.maxRayHitAttributeSize < 16)) {
+    printf("unavailable insufficient procedural ray or hit attribute limits\n");
+    return VKRUN_UNAVAILABLE;
+  }
   if (miss && (limits.maxRayDispatchInvocationCount < 2 || limits.shaderGroupHandleSize % 16 ||
                limits.shaderGroupBaseAlignment % 16 ||
                align_bytes((VkDeviceSize)limits.shaderGroupHandleSize + 16, limits.shaderGroupHandleAlignment) >
@@ -1428,8 +1514,8 @@ static int ray_dispatch(VkPhysicalDevice pd, VkPhysicalDeviceProperties props, c
   info.ppEnabledExtensionNames = names;
   VkDevice dev;
   CHECK(vkCreateDevice(pd, &info, NULL, &dev));
-  int result = run_ray_pair(pd, dev, qci->queueFamilyIndex, &limits, args[2], args[4], args[3], args[5], args[6],
-                            (uint32_t)strtoul(args[7], NULL, 16), route, options.scene_first);
+  int result = run_ray_stages(pd, dev, qci->queueFamilyIndex, &limits, args[2], args[4], args[3], args[5], args[6],
+                              (uint32_t)strtoul(args[7], NULL, 16), route, options);
   vkDestroyDevice(dev, NULL);
   return result ? result : finish(pd, props, 0);
 }
@@ -1439,8 +1525,18 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--ray-miss")) ray = RAY_MISS;
   if (argc > 1 && !strcmp(argv[1], "--ray-payload")) ray = RAY_PAYLOAD;
   if (argc > 1 && !strcmp(argv[1], "--callable")) ray = RAY_CALLABLE;
+  if (argc > 1 && !strcmp(argv[1], "--ray-report")) ray = RAY_REPORT;
+  if (argc > 1 && !strcmp(argv[1], "--ray-attributes")) ray = RAY_ATTRIBUTES;
   RayOptions ray_options = {0};
   int next = 8;
+  if (procedural_ray(ray)) {
+    if (argc < 10 || !*argv[8] || !*argv[9] || !strncmp(argv[8], "--", 2) || !strncmp(argv[9], "--", 2)) {
+      printf("error missing procedural shader\n");
+      return 1;
+    }
+    ray_options.intersection = argv[next++];
+    ray_options.closest = argv[next++];
+  }
   if (ray && next < argc && !strcmp(argv[next], "--vulkan-memory-model")) {
     ray_options.memory_model = 1;
     next++;
@@ -1449,7 +1545,7 @@ int main(int argc, char **argv) {
     ray_options.scene_first = 1;
     next++;
   }
-  if (ray == RAY_PAYLOAD && next < argc && !strcmp(argv[next], "--ray-query")) {
+  if ((ray == RAY_PAYLOAD || procedural_ray(ray)) && next < argc && !strcmp(argv[next], "--ray-query")) {
     ray_options.query = 1;
     next++;
   }
