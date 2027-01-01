@@ -316,6 +316,7 @@ def _finding(
     matrix: str = "",
     members: tuple[str, ...] = (),
     mixed_steps: tuple[str, ...] = (),
+    pending_names: tuple[tuple[str, str], ...] = (),
     interrupted: bool = False,
     example: _Example | None = None,
     legacy: bool = False,
@@ -402,6 +403,7 @@ def _finding(
         parent="epic/quality",
         milestone=MILESTONE,
         weight=10,
+        pending_names=pending_names,
         previous=previous,
     )
 
@@ -500,9 +502,34 @@ def _interrupted(
     return {name for name, _ in matches & _steps(earlier, previous, _FAILED)}
 
 
+def _step_names(job: str, batches: list[list[dict]]) -> tuple[tuple[str, str], ...]:
+    """A skipped step can name an earlier failure, but never establish recovery."""
+    attempts = []
+    for batch in batches:
+        jobs = [entry for entry in batch if entry["name"] == job]
+        if len(jobs) != 1:
+            return ()
+        names = defaultdict(list)
+        for step in jobs[0].get("steps") or ():
+            label = step.get("name")
+            if isinstance(label, str) and label:
+                names[text.digest(job, label)].append(label)
+        attempts.append(
+            {(key, labels[0]) for key, labels in names.items() if len(labels) == 1}
+        )
+    # Only display the same unambiguous, unabridged check name from both attempts.
+    return tuple(
+        sorted(
+            (key, name)
+            for key, name in set.intersection(*attempts)
+            if text.short(name) == name and "`" not in name
+        )
+    )
+
+
 def _repeated(
     path: Path,
-    failed: list[dict[str, str]],
+    batches: list[list[dict]],
     shards: _Shards,
     repository: str,
     examples: dict[str, _Example],
@@ -510,6 +537,7 @@ def _repeated(
 ) -> list[Finding]:
     findings = []
     groups = defaultdict(list)
+    failed = [failures(batch) for batch in batches]
     repeated = set.intersection(*(set(batch) for batch in failed))
     for name in sorted(repeated | interrupted):
         steps = {batch[name] for batch in failed if name in batch}
@@ -526,6 +554,7 @@ def _repeated(
                     step,
                     repository,
                     mixed_steps=mixed,
+                    pending_names=_step_names(name, batches),
                     interrupted=name in interrupted,
                     example=examples.get(name),
                 )
@@ -654,7 +683,7 @@ def scan(
                 batches = [current] + [jobs(run["id"]) for run in latest[1:]]
                 findings = _repeated(
                     path,
-                    [failures(batch) for batch in batches],
+                    batches,
                     shards,
                     repository,
                     _examples(latest[0], current, repository),
