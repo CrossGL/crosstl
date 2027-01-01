@@ -300,6 +300,9 @@ class MetalAliasTemplateMixin:
                 and directive_offset >= use_offset
             ):
                 continue
+            end = directive.get("scope_end_offset")
+            if end is not None and use_offset is not None and use_offset >= end:
+                continue
             target = self.normalize_qualified_type_name(directive.get("target"))
             if not target:
                 continue
