@@ -490,13 +490,14 @@ def executable(result: Result) -> bool:
     if not native or not set(_SCALAR_INPUTS.values()).issuperset(native):
         return False
     if rust_fences.direct(result):
-        # Both live modules must prove the guarded write to binding one.
-        # Rust omits the unused input even from the generated source.
+        # Matching input declarations follow the usual interface rule. Only
+        # the verified barrier probe can omit the unused fin in translation.
+        if translated := input_buffers(result.sources[1]):
+            return native == translated
         return (
             memory_fences.applies(result)
             and native == ("fin",)
             and "fin: &[f32]" in result.sources[0]
-            and not input_buffers(result.sources[1])
         )
     return _cell(result) or native == input_buffers(result.sources[1])
 
@@ -3337,6 +3338,9 @@ def run(
             # establish that either barrier still dominates its marker.
             result = replace(result, runtime="", withheld="", runtime_failures={})
             results[index] = result
+            # Matching buffers alone cannot establish the barrier contract.
+            if not memory_fences.applies(result):
+                continue
         if not _attempted(result) or not executable(result):
             # Missing sources or an incompatible profile can skip the draw
             # queue entirely. Neither can attest to a previous comparison.

@@ -191,6 +191,21 @@ def test_omitting_the_dummy_input_is_specific_to_the_original_rust_probe():
     )
 
 
+def test_matching_declared_inputs_do_not_authorize_an_unknown_barrier():
+    row = _roundtrip()
+    source = row.sources[0]
+    unknown = replace(
+        row,
+        feature=replace(row.feature, group="other"),
+        sources=(source, source),
+        runtime=VULKAN,
+    )
+    assert execution.executable(unknown)
+    assert not execution.executable(replace(unknown, sources=row.sources))
+    [checked], used = execution.run([unknown], VULKAN, workers=1)
+    assert not used and not checked.runtime and not checked.withheld
+
+
 def test_a_disabled_or_ineligible_replay_has_no_device_credit():
     previous = replace(_roundtrip(), runtime=VULKAN)
     rows = [
