@@ -281,8 +281,11 @@ class SpirvGlobalDeclarationMixin:
         """
         layout_type = self.storage_layout_type(value_type, "std140")
         name = value_type.type.base_type
+        # A cbuffer declared earlier already holds the std140 clone of T.
+        # That member cannot share a type decorated as Block.
+        member_names = (name, layout_type.type.base_type)
         held = any(
-            self.held_struct_name(member_type) == name
+            self.held_struct_name(member_type) in member_names
             for members in self.current_struct_members.values()
             for member_type, _member_name in members
         )
