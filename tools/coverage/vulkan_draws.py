@@ -127,6 +127,9 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         "rust",
     ):
         return False
+    if name == vulkan_geometry.STREAMS:
+        # DXC emits two ordinary vertices on the same stream in Vulkan.
+        return language in ("glsl", "spirv") and not target
     if slang_patch(language, name):
         return target == "hlsl"
     if name == "invariant-position" and language in ("hlsl", "slang"):
@@ -256,6 +259,10 @@ def supports(
             or (
                 feature.stage == "geometry"
                 and feature.name in vulkan_geometry.TOPOLOGIES
+                and (
+                    feature.name != vulkan_geometry.STREAMS
+                    or feature.group == "Decoration.Stream Capability.GeometryStreams"
+                )
                 and feature.category == (
                     "stage" if feature.name == "geometry" else "graphics"
                 )
@@ -452,6 +459,10 @@ def expected(
             feedback=feedback,
         )
         return np.asarray(words, dtype="<f4").view("<u4")
+    if name == vulkan_geometry.STREAMS:
+        from tests.conformance import vulkan_geometry as geometry
+
+        return np.asarray(geometry.streams(feedback=feedback), dtype="<f4").view("<u4")
     if name in vulkan_geometry.TOPOLOGIES:
         from tests.conformance import vulkan_geometry as geometry
 
@@ -971,6 +982,8 @@ def _supported_module(
         )
     if parameters:
         required.add("DrawParameters")
+    if name == vulkan_geometry.STREAMS:
+        required.add("GeometryStreams")
     if name in ("clip-distance", "cull-distance"):
         required.add(vulkan_vertices.EXTRA[name])
     if (
@@ -1370,7 +1383,7 @@ def _module(
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
         elif geometry_probe:
             symbol, ids = vulkan_geometry.interface(assembly, name, language)
-            if name in vulkan_geometry.STRIPS:
+            if name in vulkan_geometry.STRIPS or name == vulkan_geometry.STREAMS:
                 position = (*ids, environment)
         elif task:
             symbol = vulkan_task.entry(assembly, name, language=language)
@@ -1546,7 +1559,9 @@ def _readback(
     outputs[key] = words
     if key.endswith("-native") and differs:
         i = int(np.flatnonzero(words != inputs)[0])
-        if key.startswith("feedback-"):
+        if key.startswith("feedback-") and name == vulkan_geometry.STREAMS:
+            label = f"stream {i//32} position {i%32//4} component {i%4}"
+        elif key.startswith("feedback-"):
             label = f"geometry feedback position {i//4} component {i%4}"
         elif (name in _DEPTH_ATTACHMENT or stencil) and i >= 64:
             pixel = i - 64
@@ -1605,6 +1620,9 @@ def _draw_pairs(items):
     for index, row in items:
         key = f"{index:05d}"
         yield key, row, row.sources, False
+        if row.feature.name == vulkan_geometry.STREAMS:
+            # The framebuffer sees stream zero only. Capture both streams.
+            yield "feedback-" + key, row, row.sources, False
         if row.feature.name == vulkan_tessellation.ISOLINES:
             # Drawing both lines on every patch hides a shader that exchanges
             # their coordinates. Vary the first patch on a second draw with
@@ -1963,7 +1981,10 @@ def run(items, selection, root: Path):
             elif topology:
                 vertex, fragment = helper, reader
                 options["geometry"] = module.binary
-                route = "feedback" if feedback else topology
+                if name == vulkan_geometry.STREAMS:
+                    route = "streams-feedback" if feedback else "streams"
+                else:
+                    route = "feedback" if feedback else topology
             elif mesh:
                 vertex, fragment, route = None, helper, mesh_reader.route(name)
                 options["mesh"] = module.binary
@@ -2043,6 +2064,8 @@ def run(items, selection, root: Path):
         elif row.feature.name in vulkan_geometry.STRIPS:
             _join_control(i, records, outputs, "visible strip")
             _join_control(i, records, outputs, "strip feedback", prefix="feedback-")
+        elif row.feature.name == vulkan_geometry.STREAMS:
+            _join_control(i, records, outputs, "stream feedback", prefix="feedback-")
         elif row.feature.name in FRAGMENT_CONTROLS:
             description = FRAGMENT_CONTROLS[row.feature.name].replace("-", " ")
             _join_control(i, records, outputs, description)

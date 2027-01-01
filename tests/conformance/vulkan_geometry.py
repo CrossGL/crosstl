@@ -76,3 +76,19 @@ def expected(topology="points"):
             )
         pixels[index] = point
     return [word for pixel in pixels for word in pixel]
+
+
+def streams(*, feedback=False):
+    """Four rasterized points, or two lists of four positions plus untouched guards."""
+    pixels = [(-11.0, -12.0, -13.0, -14.0)] * 16
+    captures = [-99.0] * 64
+    for i, pixel in enumerate((8, 1, 14, 7)):
+        w = 1 << i
+        depth = (i + 1) / 8
+        pixels[pixel] = (0.5, 0.5, depth, 1 / w)
+        x = (pixel % 4) * 0.5 - 0.75
+        y = (pixel // 4) * 0.5 - 0.75
+        for stream, scale in enumerate((w, 2 * w)):
+            offset = 32 * stream + 4 * i
+            captures[offset : offset + 4] = (x * scale, y * scale, depth * scale, scale)
+    return captures if feedback else [word for rgba in pixels for word in rgba]

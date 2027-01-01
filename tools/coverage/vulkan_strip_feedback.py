@@ -13,13 +13,13 @@ def _instruction(opcode, *operands):
     return struct.pack(f"<{count}I", (count << 16) | opcode, *operands)
 
 
-def _decorate(data, entry, output, block):
-    """Add exactly five declarations to an already validated geometry binary.
+def _decorate(data, entry, output, block, extra=""):
+    """Add feedback declarations to an already validated geometry binary.
 
     The IDs come from its checked, numeric disassembly. Insert only at
     instruction boundaries, leaving the header, IDs and code byte-for-byte
     intact. A standalone Position has its own offset. For gl_PerVertex only
-    member zero participates in capture.
+    member zero participates in capture. A second stream adds three binding declarations.
     """
     if len(data) < 20 or len(data) % 4 or data[:4] != b"\x03\x02#\x07":
         raise ValueError("Expected little-endian SPIR-V")
@@ -42,6 +42,14 @@ def _decorate(data, entry, output, block):
         if block
         else _instruction(71, position, 35, 0)  # OpDecorate Offset
     )
+    binding = b""
+    if extra:
+        stream = int(extra[1:])
+        binding = (
+            _instruction(71, stream, 36, 1)  # XfbBuffer
+            + _instruction(71, stream, 37, 16)  # XfbStride
+            + _instruction(71, stream, 35, 0)  # Offset
+        )
     return b"".join(
         (
             data[:20],
@@ -49,6 +57,7 @@ def _decorate(data, entry, output, block):
             data[20:mode],
             _instruction(16, entry_id, 11),  # OpExecutionMode Xfb
             data[mode:annotations],
+            binding,
             _instruction(71, position, 36, 0),  # OpDecorate XfbBuffer
             _instruction(71, position, 37, 16),  # OpDecorate XfbStride
             offset,
@@ -59,13 +68,14 @@ def _decorate(data, entry, output, block):
 
 def capture(module):
     """Validate the capture copy for the same Vulkan target as the original."""
+    label = "Stream" if len(module.position) == 5 else "Strip"
     command = validators.command("spirv-val")
     if not command or not module.position:
-        return None, "Strip capture needs spirv-val and a checked position output"
-    entry, output, block, environment = module.position
+        return None, f"{label} capture needs spirv-val and a checked position output"
+    entry, output, block, *extra, environment = module.position
     path = module.binary.with_suffix(".feedback.spv")
     try:
-        data = _decorate(module.binary.read_bytes(), entry, output, block)
+        data = _decorate(module.binary.read_bytes(), entry, output, block, *extra)
     except ValueError as error:
         return None, str(error)
     path.write_bytes(data)
@@ -73,5 +83,5 @@ def capture(module):
         [*command, "--target-env", environment, path], str(path.parent)
     )
     if not verdict.accepted:
-        return None, "Strip capture validation failed: " + verdict.log
+        return None, f"{label} capture validation failed: " + verdict.log
     return replace(module, binary=path), ""
