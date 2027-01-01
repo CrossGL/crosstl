@@ -1,15 +1,17 @@
 """Renderers of the expression kinds that ``MetalToCrossGLConverter.generate_expression`` dispatches on: operators, calls, member and subscript access, casts, vector constructors and texture samples."""
 
+from typing import NamedTuple
+
+from ....translator.codegen.type_query_memo import scoped_type_query
 from ....translator.math_namespaces import (
     metal_fast_math_operation,
     metal_precise_math_operation,
 )
 from ...comma_expressions import crossgl_comma_expression
 from ..aggregate_scalar_conversions import (
-    refuse_aggregate_builtin_operation,
+    binary_operand_conversions,
     refuse_structure_operator,
     render_condition,
-    render_converted_aggregate_comparison,
     render_converted_operand,
     render_explicit_aggregate_scalar_conversion,
 )
@@ -61,8 +63,39 @@ from .support import (
 )
 
 
+class _BinaryPlan(NamedTuple):
+    matrix: str | None = None
+    wide: tuple | None = None
+    profiled: bool = False
+    conversions: tuple | None = None
+
+
 class MetalExpressionMixin:
     """Members of ``MetalToCrossGLConverter``: one renderer per expression node kind of ``generate_expression``."""
+
+    @scoped_type_query
+    def _binary_plan(self, expr):
+        """Select a built-in operator before rendering changes the visible declarations."""
+        cooperative_matrix_operation = {
+            "*": "cooperative_matrix_multiply",
+            "+": "cooperative_matrix_add",
+            "-": "cooperative_matrix_subtract",
+        }.get(expr.op)
+        if cooperative_matrix_operation is not None and all(
+            self.is_metal_cooperative_matrix_expression(operand)
+            for operand in (expr.left, expr.right)
+        ):
+            return _BinaryPlan(matrix=cooperative_matrix_operation)
+        left = self.wide_vector_expression_info(expr.left)
+        right = self.wide_vector_expression_info(expr.right)
+        if left is not None or right is not None:
+            return _BinaryPlan(wide=(left, right))
+        if (
+            expr.op in {"/", "+", "-", "*"}
+            and self.metal_arithmetic_profile(expr.op)[0] is not None
+        ):
+            return _BinaryPlan(profiled=True)
+        return _BinaryPlan(conversions=binary_operand_conversions(self, expr))
 
     def generate_binary_expression(self, expr, is_main=False):
         """Render a Metal binary operator expression as CrossGL syntax."""
@@ -96,34 +129,22 @@ class MetalExpressionMixin:
             contracted = self.generate_metal_contracted_arithmetic(expr, is_main)
             if contracted is not None:
                 return contracted
-        cooperative_matrix_operation = {
-            "*": "cooperative_matrix_multiply",
-            "+": "cooperative_matrix_add",
-            "-": "cooperative_matrix_subtract",
-        }.get(expr.op)
-        if cooperative_matrix_operation is not None and all(
-            self.is_metal_cooperative_matrix_expression(operand)
-            for operand in (expr.left, expr.right)
-        ):
+        plan = self._binary_plan(expr)
+        if plan.matrix is not None:
             left = self.generate_expression(expr.left, is_main)
             right = self.generate_expression(expr.right, is_main)
-            return f"{cooperative_matrix_operation}({left}, {right})"
-        wide_vector_binary = self.generate_wide_vector_binary_expression(expr, is_main)
-        if wide_vector_binary is not None:
-            return wide_vector_binary
-        if (
-            expr.op in {"/", "+", "-", "*"}
-            and self.metal_arithmetic_profile(expr.op)[0] is not None
-        ):
+            return f"{plan.matrix}({left}, {right})"
+        if plan.wide is not None:
+            return self.generate_wide_vector_binary_expression(
+                expr, is_main, operand_info=plan.wide
+            )
+        helpers = plan.conversions
+        if plan.profiled:
             profiled = self.generate_profiled_metal_arithmetic(expr, is_main)
             if profiled is not None:
                 return profiled
-        conversion_plan = self.metal_builtin_lowered_conversion_plan(
-            expr.op,
-            (expr.left, expr.right),
-        )
-        if conversion_plan is not None:
-            helpers, _converted_types = conversion_plan
+            helpers = binary_operand_conversions(self, expr)
+        if helpers is not None:
             operands = []
             for index, (operand, helper) in enumerate(
                 zip((expr.left, expr.right), helpers)
@@ -145,18 +166,6 @@ class MetalExpressionMixin:
                     f"{helper_name}({self.generate_expression(operand, is_main)})"
                 )
             return f"{operands[0]} {expr.op} {operands[1]}"
-        converted = render_converted_aggregate_comparison(self, expr, is_main)
-        if converted is not None:
-            return converted
-        refuse_aggregate_builtin_operation(
-            self, expr, getattr(expr, "source_location", None)
-        )
-        refuse_structure_operator(
-            self,
-            expr.op,
-            (expr.left, expr.right),
-            getattr(expr, "source_location", None),
-        )
         left = self.generate_binary_operand(expr.left, expr.op, False, is_main)
         right = self.generate_binary_operand(expr.right, expr.op, True, is_main)
         source_types = [
