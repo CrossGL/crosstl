@@ -249,12 +249,17 @@ class _Probe:
             and match[2] != match[3]
         )
 
-    def webgl_scalar_mismatch(self) -> bool:
-        """The first readback of a projected scalar pair comes from Chromium."""
+    def webgl_component_mismatch(self) -> bool:
+        """Check the exact component of the original browser draw against the host expectation."""
         webgl = execution.webgl
-        if self.category not in webgl._SCALARS or not self.webgl_reference(self.reason):
+        if not self.webgl_reference(self.reason):
             return False
-        expected = webgl.scalar_results(self.category).get(self.name)
+        if self.name in execution.webgl_pairs.VERTICES:
+            expected = list(webgl._positions(self.name))
+        elif self.category in webgl._SCALARS:
+            expected = webgl.scalar_results(self.category).get(self.name)
+        else:
+            return False
         if not expected or not _reference_check(self.reason, output_only=True):
             return False
         match = re.fullmatch(
@@ -734,9 +739,20 @@ def _report(
     )
     extra = []
     if browser_checks:
+        positions = set(browser_checks).intersection(execution.webgl_pairs.VERTICES)
+        if positions:
+            what = (
+                "vertex feedback"
+                if len(positions) == len(browser_checks)
+                else "vertex feedback and scalar results"
+            )
+            problem = f"WebGL {what} in Chromium differed from the expected components."
+        else:
+            problem = (
+                "A WebGL scalar probe in Chromium differed from its expected component."
+            )
         intro.append(
-            "A WebGL scalar probe in Chromium differed from its expected component. "
-            "Check the original shader and the host calculation. The translation remains unmeasured."
+            f"{problem} Check the original shader and the host calculation. The translation remains unmeasured."
         )
     if host_checks:
         intro.append(
@@ -1322,7 +1338,7 @@ def _missing_checks(
         elif (
             probe.source == "webgl"
             and not feature.get("validation_timeout")
-            and failure.webgl_scalar_mismatch()
+            and failure.webgl_component_mismatch()
         ):
             failure = replace(failure, shared_reference=True)
         elif not feature.get("validation_timeout") and failure.opencl_zero_mismatch():
