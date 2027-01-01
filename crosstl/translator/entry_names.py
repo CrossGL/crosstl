@@ -128,9 +128,17 @@ def output_entry_name(function):
 
 def entry_name(program, name):
     """The name in ``program`` of the entry point that the source calls ``name``."""
+    if isinstance(name, (list, tuple)) and len(name) == 0:
+        return []
+    return _resolve_name(_entries(program), name)
+
+
+def _resolve_name(entries, name):
+    # A selection may name every kernel. Keep their source names only for this
+    # lookup, since later passes can change the set of entries.
     if isinstance(name, (list, tuple)):
-        return [entry_name(program, item) for item in name]
-    for entry in _entries(program):
+        return [_resolve_name(entries, item) for item in name]
+    for entry in entries:
         if entry.annotations[SOURCE_NAME] == name:
             return entry.name
     return name
