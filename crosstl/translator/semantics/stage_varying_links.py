@@ -366,6 +366,10 @@ def _interfaces(program, by_name, by_semantic, target):
         if entry is None:
             continue
         name = stage_name(stage)
+        # Only graphics stages can exchange varyings. Gathering structs walks
+        # every stage, even in a library containing thousands of compute entries.
+        if name not in _ORDER:
+            continue
         structs = {
             struct.name: struct
             for struct in [
