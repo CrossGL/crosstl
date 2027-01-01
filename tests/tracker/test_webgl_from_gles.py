@@ -20,10 +20,21 @@ def _draw(name, *, source=False, target=False):
         a[-1] = 8.5
     if target:
         b[-1] = 8.5
+    controls = {}
+    if name == "view-index":
+        controls["multiview"] = True
+    elif name == "centroid-interpolation":
+        row = replace(
+            row, sources=("#version 320 es\noriginal", "#version 300 es\ntranslation")
+        )
+        controls["centroid"] = True
+    records = [{"values": a, **controls}, {"values": b, **controls}]
+    if controls:
+        records[1]["control"] = list(webgl._pixels(name))
     return webgl._judge(
         row,
         "OpenGL ES and Chromium",
-        [{"values": a}, {"values": b}],
+        records,
         device=host.RUNTIME,
     )
 
@@ -42,7 +53,18 @@ def _targets(*rows):
     ]
 
 
-def test_each_glsl_es_fragment_needs_its_own_confirmed_recovery():
+def test_each_glsl_es_fragment_needs_its_own_confirmed_recovery(monkeypatch):
+    from tools.coverage import webgl_centroid
+
+    # The compiler tree is checked separately by the live comparison.
+    def qualified(source, *, translated_webgl=False):
+        return source == (
+            "#version 300 es\ntranslation"
+            if translated_webgl
+            else "#version 320 es\noriginal"
+        )
+
+    monkeypatch.setattr(webgl_centroid, "qualified", qualified)
     names = sorted(host.FRAGMENTS)
     broken = [_draw(name, source=True) for name in names]
     joint = [_draw(name, source=True, target=True) for name in names]
@@ -172,3 +194,27 @@ def test_native_vertex_feedback_and_fragment_pixels_share_only_the_source_report
     assert not _source(
         replace(bad, unrun=bad.unrun.replace("expected 2.", "expected 1."))
     ).findings
+
+
+def test_missing_multiview_support_cannot_file_or_resolve_a_shader_failure():
+    native = _draw("view-index", source=True)
+    translated = _draw("view-index", target=True)
+    matched = _draw("view-index")
+    for scan, issue_row in (
+        (_source, native),
+        (lambda row: coverage.matrix(_report(row), "o/r"), translated),
+    ):
+        (found,) = (f for f in scan(issue_row).findings if not f.structural)
+        issue = Issue(7, found.key, "open", found.title, found.body, found.labels)
+        for reason in (
+            "GL_OVR_multiview2 is unavailable",
+            "inconclusive WebGL view-index control",
+        ):
+            pending = replace(matched, runtime="", unrun=f"on {host.RUNTIME}, {reason}")
+            measured = scan(pending)
+            assert not any(not f.structural for f in measured.findings)
+            assert not any(
+                edit.number == 7 for edit in engine.plan([measured], [issue])[0]
+            )
+        actions = engine.plan([scan(matched)], [issue])[0]
+        assert [item.kind for item in actions if item.number == 7] == ["close"]

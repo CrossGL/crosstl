@@ -224,15 +224,15 @@ def _qualifier(version, feature):
 
 
 def _control(version, feature):
+    qualifier = _qualifier(version, feature)
     if feature == "view-index":
         return f"""{version}
 #extension GL_OVR_multiview2 : require
 precision highp float;
-in vec2 uv;
+{qualifier}in vec2 uv;
 layout(location = 0) out vec4 color;
 void main() {{ color = vec4(uv, float(gl_ViewID_OVR), 1.0); }}
 """
-    qualifier = _qualifier(version, feature)
     return f"""{version}
 precision highp float;
 {qualifier}in vec2 uv;
@@ -242,9 +242,9 @@ void main() {{ color = vec4(uv, 0.0, 1.0); }}
 
 
 def _vertex(version, feature):
+    qualifier = _qualifier(version, feature)
     if feature == "view-index":
         version += "\n#extension GL_OVR_multiview2 : require\nlayout(num_views = 2) in;"
-    qualifier = _qualifier(version, feature)
     if feature == "point-coordinate":
         return f"""{version}
 {qualifier}out vec2 uv;
