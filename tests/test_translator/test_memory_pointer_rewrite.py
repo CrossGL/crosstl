@@ -89,3 +89,62 @@ def test_an_extension_keeps_its_own_copy_protocol():
 
     writer = pointers.InstanceWriter.__new__(pointers.InstanceWriter)
     assert writer._copied(Extension("x")).name == "x_copy"
+
+
+def test_scalar_fields_do_not_need_an_alias_lookup(monkeypatch):
+    from crosstl.translator.semantics import memory_pointer_rewrite
+
+    seen = []
+
+    def identity(value):
+        seen.append(value)
+        return id(value)
+
+    writer = pointers.InstanceWriter.__new__(pointers.InstanceWriter)
+    monkeypatch.setattr(memory_pointer_rewrite, "id", identity, raising=False)
+    for node in (A.IdentifierNode("index"), A.LiteralNode(37, None)):
+        copy = writer._copied(node)
+        assert vars(copy) == vars(node)
+        assert copy.annotations is not node.annotations
+    assert not seen
+
+
+def test_additional_fields_reuse_the_layout_but_read_the_current_value():
+    class Writer(pointers.InstanceWriter):
+        def _child(self, node, field, value):
+            return A.IdentifierNode(value.name + "_copy")
+
+        def _children(self, values, read=False):
+            return [A.IdentifierNode(value.name + "_list") for value in values]
+
+    writer = Writer.__new__(Writer)
+    node = A.IdentifierNode("index")
+    node.source_location = A.IdentifierNode("metadata")
+    node.extra = node.alias = 37
+    assert writer._copied(node).extra == 37
+    node.extra = node.alias = A.IdentifierNode("x")
+    first = writer._copied(node)
+    assert first.extra is first.alias and first.extra.name == "x_copy"
+    node.extra = node.alias = [A.IdentifierNode("y")]
+    second = writer._copied(node)
+    assert second.extra is second.alias and second.extra[0].name == "y_list"
+    assert second.source_location is node.source_location
+    assert node.extra[0].name == "y"
+
+
+def test_extension_children_are_captured_before_rewriting_starts():
+    class Extension(A.IdentifierNode):
+        pass
+
+    class Writer(pointers.InstanceWriter):
+        def _child(self, node, field, value):
+            if field == "first":
+                node.second = A.IdentifierNode("changed")
+            return A.IdentifierNode(value.name + "_copy")
+
+    node = Extension("index")
+    node.first, node.second = A.IdentifierNode("x"), A.IdentifierNode("y")
+    result = Writer.__new__(Writer)._copied(node)
+    assert node.second.name == "changed"
+    assert result.first.name == "x_copy"
+    assert result.second.name == "y_copy"
