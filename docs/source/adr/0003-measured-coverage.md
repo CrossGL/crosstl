@@ -411,6 +411,14 @@ integer results and negating the finite float makes this store distinguishable f
 memory. The host checks both successful and unsuccessful comparisons, every prior value and
 the remaining padding against the initial buffer. These launches do not test contention.
 
+On lavapipe, direct HLSL `ByteAddressBuffer` and `RWByteAddressBuffer` loads
+keep the read at byte 4 and repeat the same shader at byte 24 with different
+buffer contents. These aligned offsets differ in both their low and high address
+bits. Both buffers have room for even a four-word read using the byte address
+as a word index. The host verifies the shader module, both inputs, the device
+and every native result word for each dispatch. Both launches contribute to
+one comparison. WARP keeps its original single dispatch.
+
 The HLSL `Buffer.Load` and `RWBuffer.Load` rows on lavapipe retain their original
 index array and run the same shader modules again with a permutation of all 64 texels.
 The same check applies to both methods targeting Rust and to `RWBuffer.Load` targeting
