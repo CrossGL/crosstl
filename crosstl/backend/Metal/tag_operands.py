@@ -45,18 +45,19 @@ def tag_operands_as_values(
             found.setdefault(match["name"], []).append(
                 (values[match["type"]], match.end())
             )
+        if not found:
+            continue
+        names = preprocessor._local_variable_names(masked[start:end])
         for name, declarations in found.items():
-            names = preprocessor._local_variable_names(masked[start:end])
             parameter = declarations[0][1] <= start
             if len(declarations) != 1 or (parameter and name in names):
                 # Another declaration of the name may hide this one.
                 continue
             value, behind = declarations[0]
-            for use in re.finditer(
-                rf"(?<![\w.])(?<!->)(?<!::){name}\b", masked[: function.body_span[1]]
-            ):
-                if use.start() < max(behind, start):
-                    continue
+            # Search only the visible part of this function. Offsets and
+            # lookbehinds still refer to the original masked source.
+            uses = re.compile(rf"(?<![\w.])(?<!->)(?<!::){name}\b")
+            for use in uses.finditer(masked, max(behind, start), end):
                 after = _operand_end(masked, use.start(), use.end())
                 if after is not None:
                     replacements.append((use.start(), after, value))
