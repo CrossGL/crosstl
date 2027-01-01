@@ -22,17 +22,17 @@
    "essl": "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
    "glsl": "UUUUUUUUUUURUUUUUUUUUUUUUUUUUUUUUUUU",
    "hlsl": "UUUUUUUUUUURSUSSSSSUUUUUUUUUUUUUUUUU",
-   "spirv": "UUUUUUUUUUURSUSSSSSUUUUUUUUUUUUUUUUU"
+   "spirv": "UUUUUUUUUUURUUUSSUSUUUUUUUUUUUUUUUUU"
   },
   "mlx": {
    "essl": "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
-   "glsl": "UUSUUUUURUSSUSSUUUSUURSUSUUUUUUUUSSSUUSSSUSSUSUUU",
-   "hlsl": "UUSUUSUURUSSUSSUUUSUURSUSUUUUSUUUSSSUUSSSUSSUSUUU",
-   "spirv": "UUSURSUURUSSUSSUUUSUUSSUSUUUUSUUUSUSUUSSSUSSUSSUU"
+   "glsl": "UUSUUUUURUSSUSSUUUSUURSUSUUUUUUUUUSSUUSSSUSSUSUUU",
+   "hlsl": "UUSUUUUURUSSUSSUUUSUURSUSUUUUSUUUSSSUUSSSUSSUSUUU",
+   "spirv": "UUSURSUURUSSUSSUUUSUUSSUSUUUUUUUUUUSUUSSSUSSUSSUU"
   },
   "pytorch-mps": {
    "essl": "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
-   "glsl": "SUUSSUUUUUUUUUUUUUUUUUUUUUSUUUUUUSUUUUUUUUSSUUSUUU",
+   "glsl": "SUUSSUUUUUUUUUUUUUUUUUUUUUUUUUUUUSUUUUUUUUSSUUSUUU",
    "hlsl": "SUUSSUUUUUUUUUUUUUUUUUUUUUSUUUUUUSUUUUUUUUSSUUSUUU",
    "spirv": "SUUSSUUUUUUUUUUUUUUUUUUUUUSUUUUUUSUUUUUUUUSSUUSUUR"
   },
@@ -80,7 +80,7 @@
   "U": "usable",
   "V": "validator-timeout"
  },
- "manifestSHA256": "7074b13d2807dfaf0f7a4566289f7c522f1a8564fcc08e76331b615da7144689",
+ "manifestSHA256": "ba19660446bc5a83e5eb4d2e6828e806c935f93ea78256100dec5869f97ac3db",
  "pairs": {
   "cuda->glsl": {
    "feasible": 27,
@@ -183,28 +183,28 @@
    "feasible": 237,
    "outcomes": {
     "refused": 21,
-    "sampled": 27,
-    "usable": 189
+    "sampled": 25,
+    "usable": 191
    },
-   "usableShare": 0.7975
+   "usableShare": 0.8059
   },
   "metal->hlsl": {
    "feasible": 240,
    "outcomes": {
     "refused": 25,
-    "sampled": 36,
-    "usable": 179
+    "sampled": 35,
+    "usable": 180
    },
-   "usableShare": 0.7458
+   "usableShare": 0.75
   },
   "metal->spirv": {
    "feasible": 240,
    "outcomes": {
     "refused": 24,
-    "sampled": 36,
-    "usable": 180
+    "sampled": 31,
+    "usable": 185
    },
-   "usableShare": 0.75
+   "usableShare": 0.7708
   },
   "spirv->essl": {
    "feasible": 284,
