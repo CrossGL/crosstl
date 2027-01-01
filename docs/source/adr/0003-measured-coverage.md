@@ -722,6 +722,11 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+The Vulkan `discard` probe checks the 4×4 RGBA32F image and the D32 depth attachment.
+Fragments in the left half must leave both clears intact. The right half must store
+the expected color and the raster depth of 0.375. Writing the background color
+instead of discarding a fragment changes depth even when every color word matches.
+
 The two-stream geometry probe runs in GLSL and SPIR-V. Only stream zero reaches the
 framebuffer. A second Vulkan draw captures both streams in disjoint ranges, each with four
 expected positions and four untouched guards. The copy adds only transform feedback
