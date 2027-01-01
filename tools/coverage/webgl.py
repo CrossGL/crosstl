@@ -354,6 +354,12 @@ def _judge(result, identity, pair, *, device=RUNTIME):
             )
         else:
             values = record["values"]
+            if index and name == "view-index" and result.into:
+                if record.get("multiview") is not True:
+                    return replace(
+                        result, unrun=f"on {device}, missing two-view control"
+                    )
+                identity += " Two views verified on layers 1 and 2."
             if not index and name in webgl_math.NAMES:
                 slot = webgl_math.native_difference(name, values, expected)
                 if slot is None:

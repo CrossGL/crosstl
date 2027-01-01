@@ -433,7 +433,41 @@ def test_unmodified_webgl_fragments_on_the_real_browser_and_both_egl_contexts():
                 )
                 expected.append((target, verdict))
     assert len(cases) == 70
-    _assert_draws(cases, expected)
+    # These original fragments already store both views. Keep them in
+    # the same two browser batches as the single-view fragments.
+    name = "view-index"
+    faults = []
+    for target in ("glsl", "gles"):
+        row = pairs.run_pair(catalog[name], "webgl", target, _catalog(target)[name])
+        assert execution.executable(row), row
+        native, shader = row.sources
+        first, second = "float(gl_ViewID_OVR)", "float(uint(CROSSGL_VIEW_INDEX))"
+        assert native.count(first) == shader.count(second) == 1
+        cases.append(row)
+        expected.append((target, "pass"))
+        faults.append(None)
+        for value, component in (("0.0", 66), ("1.0", 2), ("1.0 - {}", 2)):
+            # Fixing the index at zero affects only the second view.
+            faults.extend([component] * 3)
+            left = native.replace(first, value.format(first))
+            right = shader.replace(second, value.format(second))
+            cases.extend(
+                (
+                    replace(row, sources=(left, shader)),
+                    replace(row, sources=(native, right)),
+                    replace(row, sources=(left, right)),
+                )
+            )
+            expected.extend(
+                ((target, "native"), (target, execution.DIVERGED), (target, "native"))
+            )
+    assert len(cases) == 90
+    results = _assert_draws(cases, expected)
+    for row, component in zip(results[70:], faults, strict=True):
+        if component is None:
+            assert "Two views verified on layers 1 and 2" in row.detail
+        else:
+            assert f"Component {component} " in (row.unrun or row.detail), row
 
 
 def test_webgl_vertex_feedback_on_the_real_browser_and_both_egl_contexts():
@@ -540,6 +574,7 @@ def _assert_draws(cases, expected):
         else:
             assert row.outcome == "wrong" and expect in row.detail, row
             assert issues.device_check(row.detail) == ("runtime", row.runtime)
+    return results
 
 
 def test_invariant_position_on_the_browser_and_both_egl_contexts(monkeypatch):

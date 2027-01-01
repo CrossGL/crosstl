@@ -32,6 +32,7 @@ FRAGMENTS = {
     "front-facing": "graphics",
     "flat-interpolation": "graphics",
     "centroid-interpolation": "graphics",
+    "view-index": "graphics",
     "point-coordinate": "graphics",
     "fragment-depth": "graphics",
     "multiple-render-targets": "graphics",
@@ -166,7 +167,11 @@ def accepts(row):
             return False
     elif row.companion_sources:
         return False
-    if row.feature.name in {"invariant-position", "centroid-interpolation"}:
+    if row.feature.name in {
+        "invariant-position",
+        "centroid-interpolation",
+        "view-index",
+    }:
         from .webgl_pair_draw import profiles
 
         return _construct(row.feature) and profiles(row)

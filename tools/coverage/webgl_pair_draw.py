@@ -221,6 +221,14 @@ def _qualifier(feature):
 
 
 def _control(version, feature):
+    if feature == "view-index":
+        return f"""{version}
+#extension GL_OVR_multiview2 : require
+precision highp float;
+in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() {{ color = vec4(uv, float(gl_ViewID_OVR), 1.0); }}
+"""
     qualifier = _qualifier(feature)
     return f"""{version}
 precision highp float;
@@ -231,6 +239,8 @@ void main() {{ color = vec4(uv, 0.0, 1.0); }}
 
 
 def _vertex(version, feature):
+    if feature == "view-index":
+        version += "\n#extension GL_OVR_multiview2 : require\nlayout(num_views = 2) in;"
     if feature == "point-coordinate":
         return version + """
 out vec2 uv;
@@ -299,6 +309,10 @@ def _fragment(driver, context, source, feature, stack, own):
     if outputs != expected:
         return {"rebound": f"expected {expected}, found {outputs}"}
     vao = own(context.vertex_array(program, []))
+    if feature == "view-index":
+        from . import webgl_views
+
+        return webgl_views.draw(driver, context, vertex, vao, stack, own)
     if feature == "centroid-interpolation":
         from . import webgl_centroid
 
@@ -497,6 +511,11 @@ def draw(driver, api, identity, job):
     stage = "vertex" if job["feature"] in webgl_pairs.VERTICES else "fragment"
     if not source.startswith(_version(es, job["feature"])):
         return {"unrun": f"unexpected translated {stage} version"}
+    if job["feature"] == "view-index":
+        from . import webgl_views
+
+        if reason := webgl_views.unavailable(driver._gl):
+            return {"unrun": reason}
     checked = driver.link(linking.SHADER_TYPES[stage], source)
     math_probe = job["feature"] in webgl_math.NAMES
     if not math_probe and checked["status"] != "linked":

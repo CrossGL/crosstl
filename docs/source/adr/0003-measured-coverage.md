@@ -880,8 +880,8 @@ the native readback and independent host arithmetic. The target's surrounding
 pixels must remain clear. Missing readbacks leave the comparison unmeasured.
 
 The fragment stage and the probes for fragment coordinates, face orientation,
-flat and centroid interpolation, point coordinates, depth, multiple render targets and
-discard already write colors. Both APIs execute the original programs
+flat and centroid interpolation, point coordinates, depth, multiple render targets,
+view indices and discard already write colors. Both APIs execute the original programs
 without projections. The 4×4 viewport starts at the lower left, with two
 extra rows and columns of guard pixels in the translated framebuffer.
 Both face orientations, the last vertex's flat value and the two backgrounds
@@ -901,6 +901,14 @@ coverage before comparing the 64 components. Also require glslang's trees
 for the original and translated fragments to retain the centroid qualifier on
 the active UV input. An unverified declaration or an inconclusive control leaves
 the comparison unmeasured, even if both images happen to agree.
+
+For view indices, Chromium and Mesa each draw both views in a single call.
+Mesa must expose `GL_OVR_multiview2` and at least two views. The host verifies
+that logical views 0 and 1 map to layers 1 and 2, then checks a control draw
+before running the translated fragment. Compare all 128 components from
+each program against the expected UV coordinates, view index and alpha.
+Layers 0 and 3 and every guard pixel must remain untouched. A missing
+extension or inconclusive control leaves the pair unmeasured.
 
 For vertex, vertex-index, instance-index, point-size and invariant-position pairs, both APIs
 capture the original programs' interleaved transform feedback. The GL target
