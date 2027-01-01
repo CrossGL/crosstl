@@ -141,7 +141,7 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         language == "wgsl" or (name == "draw-index" and language == "hlsl")
     ):
         return False
-    if name == vulkan_control.CCW and language == "glsl":
+    if name in vulkan_control.MODES and language == "glsl":
         return False
     if name in vulkan_control.PROBES and language not in ("glsl", "spirv", "rust"):
         return vulkan_control.direct_hull(language, name) and not target
@@ -206,8 +206,10 @@ def supports(
         return False
     if feature.language == "gles" and _ES_PAIRS.get(feature.name) != feature.group:
         return False
-    spacing = vulkan_tessellation.SPACING.get(feature.name)
-    if spacing and feature.group != f"ExecutionMode.{spacing}":
+    mode = vulkan_tessellation.SPACING.get(feature.name)
+    if feature.name in vulkan_control.MODES:
+        mode = vulkan_control.MODES[feature.name][0]
+    if mode and feature.group != f"ExecutionMode.{mode}":
         return False
     return (
         _supported(feature.language, feature.target, feature.name, paired=paired)
@@ -293,7 +295,7 @@ def accepts(result: Result) -> bool:
         or result.reference
     ):
         return False
-    if result.feature.name == vulkan_control.CCW:
+    if result.feature.name in vulkan_control.MODES:
         # HLSL and Slang exports from these inputs use additional,
         # unproven helper calls.
         if (
@@ -398,6 +400,7 @@ def expected(
     name: str,
     language: str = "",
     *,
+    first_patch=0,
     input_points=3,
     clockwise=False,
     single_first=False,
@@ -427,11 +430,19 @@ def expected(
     if name in vulkan_control.PROBES:
         from tests.conformance import vulkan_patches
 
-        words = vulkan_patches.control_expected(
-            patch_vertices=name == vulkan_control.VERTICES,
-            input_points=input_points,
-            clockwise=clockwise,
-        )
+        if name == vulkan_control.EVEN:
+            words = vulkan_patches.fractional_expected(
+                even=True, clockwise=True, first_patch=first_patch
+            )
+        else:
+            # Odd and equal spacing both give one triangle at level one.
+            # The control entry must independently prove the exact mode.
+            words = vulkan_patches.control_expected(
+                patch_vertices=name == vulkan_control.VERTICES,
+                input_points=input_points,
+                clockwise=clockwise or name == vulkan_control.ODD,
+                points=name == vulkan_control.POINTS,
+            )
         return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_tessellation.EVALUATIONS:
         from tests.conformance import vulkan_patches
@@ -1475,6 +1486,10 @@ def _alternate_centroid(words, inputs, scalar=False):
     return True
 
 
+def _first_control_patch(name, key):
+    return 2 if name == vulkan_control.EVEN and key.startswith("visible-") else 0
+
+
 def _readback(
     job,
     record,
@@ -1503,6 +1518,7 @@ def _readback(
     inputs = expected(
         name,
         language,
+        first_patch=_first_control_patch(name, key),
         input_points=input_points,
         clockwise=clockwise,
         single_first=single_first,
@@ -1628,6 +1644,10 @@ def _draw_pairs(items):
             # their coordinates. Vary the first patch on a second draw with
             # the very same evaluation module and a fresh attachment.
             yield "visible-" + key, row, row.sources, True
+        if row.feature.name == vulkan_control.EVEN:
+            # Six triangles per patch fit two patches per draw. Reuse
+            # the exact same shader with a reader for the last pair.
+            yield "visible-" + key, row, row.sources, False
         if row.feature.name in vulkan_mesh.WITH_CONTROL and row.visible_mesh:
             yield "visible-" + key, row, row.visible_mesh, True
         if (
@@ -1755,6 +1775,15 @@ def run(items, selection, root: Path):
     def patch_fixture(filename, shader):
         return _fixture(root / filename, shader)
 
+    def control_observer(name):
+        if name == vulkan_control.POINTS:
+            return patch_fixture("observe-points.spvasm", vulkan_patches.POINT_OBSERVER)
+        if name == vulkan_control.CCW:
+            return patch_fixture(
+                "observe-order.spvasm", vulkan_patches.WINDING_OBSERVER
+            )
+        return patch_fixture("observe-spacing.spvasm", vulkan_patches.SPACING_OBSERVER)
+
     @cache
     def geometry(count, extra):
         return _fixture(
@@ -1773,7 +1802,8 @@ def run(items, selection, root: Path):
         clockwise = (
             control_probe
             and (row.direction == "output" or row.feature.language in ("hlsl", "slang"))
-            and name not in (vulkan_control.VERTICES, vulkan_control.CCW)
+            and name != vulkan_control.VERTICES
+            and name not in vulkan_control.MODES
         )
         mesh = name in vulkan_mesh.PROBES
         task = name in vulkan_task.PROBES
@@ -1795,7 +1825,7 @@ def run(items, selection, root: Path):
             elif (
                 side == "translated"
                 and source == "spirv"
-                and name == vulkan_control.CCW
+                and name in vulkan_control.MODES
             ):
                 # Keep imported copies distinct from the DXC reference,
                 # even when the two stages share a compilation cache.
@@ -1880,7 +1910,7 @@ def run(items, selection, root: Path):
                         or evaluation
                         or mesh
                         or clockwise
-                        or name == vulkan_control.CCW
+                        or name in vulkan_control.MODES
                         else ""
                     ),
                     scalar,
@@ -1898,12 +1928,16 @@ def run(items, selection, root: Path):
             if module and control_probe:
                 extra = name == vulkan_control.EXTRA
                 patch_first = extra and language in ("hlsl", "slang")
-                vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
-                winding = name == vulkan_control.CCW
-                if not reason and winding:
-                    observer, reason = patch_fixture(
-                        "observe-order.spvasm", vulkan_patches.WINDING_OBSERVER
+                even = name == vulkan_control.EVEN
+                points = name == vulkan_control.POINTS
+                if even:
+                    vertex, reason = patch_fixture(
+                        "patch-even.vert", vulkan_patches.EVEN_CONTROL_VERTEX
                     )
+                else:
+                    vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
+                if not reason and name in vulkan_control.MODES:
+                    observer, reason = control_observer(name)
                 elif not reason:
                     observer, reason = patch_fixture(
                         (
@@ -1918,10 +1952,22 @@ def run(items, selection, root: Path):
                         ),
                     )
                 if not reason:
-                    members = 0 if winding else 4
+                    members = 0 if name in vulkan_control.MODES else 4
+                    first = _first_control_patch(name, key_prefix)
+                    filename = f"triangles-reader-{members}.geom"
+                    if even:
+                        filename = f"control-even-{first}.geom"
+                    elif points:
+                        filename = "control-points.geom"
                     reader, reason = patch_fixture(
-                        f"triangles-reader-{members}.geom",
-                        vulkan_patches.reader(members),
+                        filename,
+                        vulkan_patches.reader(
+                            members,
+                            points=points,
+                            fractional=even,
+                            control=True,
+                            first_patch=first,
+                        ),
                     )
                     options["evaluation"] = (module.binary, observer, reader)
             if module and evaluation:
@@ -2059,6 +2105,8 @@ def run(items, selection, root: Path):
     for i, row in items:
         if row.feature.name == vulkan_tessellation.ISOLINES:
             _join_control(i, records, outputs, "single-line patch")
+        elif row.feature.name == vulkan_control.EVEN:
+            _join_control(i, records, outputs, "remaining control patches")
         elif row.feature.name in vulkan_mesh.WITH_CONTROL:
             _join_control(i, records, outputs, "visible mesh")
         elif row.feature.name in vulkan_geometry.STRIPS:
