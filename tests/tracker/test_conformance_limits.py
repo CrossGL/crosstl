@@ -165,3 +165,85 @@ def test_only_an_exact_held_driver_report_and_a_proven_new_regression_qualify():
     assert not _actions([old], *DRIVER, _wrong(), board=baseline(*DRIVER))
     (normal,) = _actions([], *DRIVER, _wrong())
     assert normal.key == old.key and len(items_of(normal.body)) == 3
+
+
+def test_driver_limit_confirmed_by_native_rejection_outside_the_scoreboard():
+    # The source shader itself cannot run on this OpenGL driver. Its translated
+    # Vulkan version has an independent and previously passing regression check.
+    case = "g_wave_rotations"
+
+    def driver(config, route="translated"):
+        return dict(
+            compiled(checked("glsl", config, case=case, route=route)),
+            host="Linux",
+            rule="Rotate active lanes",
+            runtime="opengl-llvmpipe",
+            outcome="driver-rejected",
+            execution={"status": "driver-rejected", "message": "extension unsupported"},
+        )
+
+    strict, relaxed = driver("strict"), driver("relaxed")
+    source = driver("strict", "reference")
+    target = checked("spirv", case=case)
+    failure = dict(
+        target,
+        outcome="diverged",
+        numericalMatch=False,
+        comparison={"n": 128, "mismatches": 128},
+    )
+    board = baseline(target)
+    original = next(
+        i
+        for i in created(scan(strict, relaxed, source, board=board))
+        if i.key != "conformance"
+    )
+    held = replace(
+        original,
+        state="closed",
+        reason="not_planned",
+        labels=original.labels + (LIMITATION,),
+    )
+    (new,) = _actions([held], strict, relaxed, source, failure, board=board)
+    assert new.key == f"conformance/{case}/spirv" and new.kind == "create"
+    assert "128 of 128" in new.body and "opengl-llvmpipe" not in new.body
+    issues = engine.applied([held], [(new, 42, 42)])
+    assert not _actions(issues, strict, relaxed, source, failure, board=board)
+    (close,) = _actions(issues, target, board=board)
+    assert (close.kind, close.number) == ("close", 42)
+    for missing in (
+        dict(source, inputSHA256="f" * 64),
+        dict(source, sourceSHA256="f" * 64, artifactSHA256="f" * 64),
+        dict(source, host="different platform"),
+        {k: v for k, v in source.items() if k != "rule"},
+        {k: v for k, v in source.items() if k != "host"},
+        dict(source, rule="different rule"),
+        dict(source, readings={"spec": False}),
+        dict(source, constantsSHA256="0" * 64),
+        dict(source, comparison={"n": 128, "mismatches": 1}),
+        dict(source, numericalMatch=True),
+        dict(source, outputSHA256="e" * 64),
+        dict(source, artifactSHA256="f" * 64),
+        dict(source, validation=[]),
+        dict(source, validation=strict["validation"]),
+        dict(source, translation={"status": "translated"}),
+        dict(source, validation=[dict(source["validation"][0], returncode=1)]),
+        dict(source, execution={}),
+        dict(source, execution=dict(source["execution"], runtime="another-driver")),
+        dict(source, execution=dict(source["execution"], status="executed")),
+        dict(source, execution=dict(source["execution"], message="")),
+        dict(source, config="relaxed"),
+        dict(source, runtime="opengl-other"),
+        dict(source, outcome="unavailable"),
+    ):
+        assert not _actions([held], strict, relaxed, missing, failure, board=board)
+    assert not _actions([held], strict, relaxed, failure, board=board)
+    assert not _actions([held], strict, source, failure, board=board)
+    assert not _actions([held], strict, relaxed, source, failure, board={})
+    assert not _actions(
+        [held],
+        strict,
+        relaxed,
+        source,
+        failure,
+        board=baseline(target, checked("glsl", case=case)),
+    )

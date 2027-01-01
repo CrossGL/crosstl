@@ -192,18 +192,32 @@ def _error(row: dict) -> str:
 
 def confirmed_translation(row: dict) -> bool:
     """Require complete evidence before separating a regression from a driver limit."""
-    if (
-        row["route"] != "translated"
-        or row["target"] not in {"glsl", "metal", "hlsl", "spirv"}
-        or row["runtime"].startswith("compile-only@")
-    ):
+    return row["route"] == "translated" and _confirmed_result(row)
+
+
+def confirmed_driver_reference(row: dict) -> bool:
+    """A driver rejection of the checked, unmodified source on its own runtime."""
+    return (
+        row["route"] == "reference"
+        and row["language"] == row["target"]
+        and row["outcome"] == "driver-rejected"
+        and row.get("artifactSHA256") == row.get("sourceSHA256")
+        and {"comparison", "outputGuardIntact", "inputUnchanged"}.isdisjoint(row)
+        and _confirmed_result(row)
+    )
+
+
+def _confirmed_result(row: dict) -> bool:
+    if row["runtime"].startswith("compile-only@"):
+        return False
+    if row["target"] not in {"glsl", "metal", "hlsl", "spirv"}:
         return False
     outcome = row["outcome"]
     if outcome in {"preserved", "diverged"}:
         return not _error(row)
     steps = row.get("validation")
     if not (
-        row.get("translation", {}).get("status") == "translated"
+        row.get("translation", {}).get("status") == row["route"]
         and _digest(row.get("artifactSHA256"))
         and steps
         and _compiler_checks(row, steps)
