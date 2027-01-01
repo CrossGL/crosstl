@@ -503,3 +503,49 @@ def test_an_untouched_report_of_the_same_browser_failure_keeps_its_issue_number(
         replace(issue, body=issue.body + "\ntriage"),
     ):
         assert all(a.number != issue.number for a in engine.plan([scan], [held])[0])
+
+
+def test_multiview_support_alone_cannot_close_a_failed_browser_pair():
+    feature = Feature("webgl", "graphics", "view-index", None, stage="fragment")
+    # Chromium rejected a misspelled gl_ViewID_OVR on the real two-view draw.
+    error = {"rejected": "ERROR: 0:7: 'gl_ViewID_OVRX' : undeclared identifier"}
+    native = {"values": list(webgl._pixels(feature.name))}
+    translated = dict(native, multiview=True)
+
+    def scan(row):
+        return probes.matrix({"pairs": report._pairs([row], [], True)}, "o/r")
+
+    for target, renderer in webgl_pairs.DEVICES.items():
+        device = webgl_pairs.device(target)
+        row = Result(feature, "pair", "supported", into=target)
+        invalid = webgl._judge(
+            row, "Chromium and Mesa", [error, translated], device=device
+        )
+        failure = scan(invalid)
+        (finding,) = failure.findings
+        assert finding.key == f"pair-check/webgl/runtime/{device}"
+        assert items_of(finding.body) == {
+            f"runtime/{device}/webgl/{target}/graphics/view-index"
+        }
+        issue = Issue(
+            9, finding.key, "open", finding.title, finding.body, finding.labels
+        )
+        assert not engine.plan([failure], [issue])[0]
+        for held in (
+            replace(row, unrun=f"on {renderer}, GL_OVR_multiview2 is unavailable"),
+            webgl._judge(row, "Chromium and Mesa", [native, native], device=device),
+            webgl._judge(
+                row,
+                "Chromium and Mesa",
+                [native, dict(translated, values=native["values"][:64])],
+                device=device,
+            ),
+        ):
+            assert not held.runtime and held.unrun
+            partial = scan(held)
+            assert not partial.findings and not engine.plan([partial], [issue])[0]
+        recovered = webgl._judge(
+            row, "Chromium and Mesa", [native, translated], device=device
+        )
+        (close,) = engine.plan([scan(recovered)], [issue])[0]
+        assert (close.kind, close.number) == ("close", 9)

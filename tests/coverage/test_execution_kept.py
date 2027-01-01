@@ -280,6 +280,8 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tools/coverage/webgpu/webgl.mjs",
         "tools/coverage/webgl_pairs.py",
         "tools/coverage/webgl_pair_draw.py",
+        "tools/coverage/webgl_centroid.py",
+        "tools/coverage/webgl_views.py",
         "tools/coverage/webgl_pair_feedback.py",
         "tools/coverage/webgl_vectors.py",
         "tools/coverage/webgl_uniforms.py",
