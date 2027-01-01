@@ -169,6 +169,78 @@ pub fn main(uv: Vec2, color: &mut Vec4) {{
 """
 
 
+class UnverifiedQuad(ValueError):
+    """The helper probe could call a derivative on a nonuniform path."""
+
+
+def _query_path(assembly, entry):
+    """DXC can wrap the query, and Slang wraps each derivative in a function."""
+    # Each additional function must be called once, directly by the entry.
+    # The uniform-flow check below covers both the entry and those callees.
+    functions = dict(
+        re.findall(
+            r"^\s*(%\d+) = OpFunction (.*?)^\s*OpFunctionEnd", assembly, re.M | re.S
+        )
+    )
+    call = r"= OpFunctionCall %\d+ (%\d+)"
+    targets = re.findall(call, functions.get(entry, ""))
+    if (
+        entry not in functions
+        or len(targets) > 2
+        or sorted(targets) != sorted(functions.keys() - {entry})
+        or targets != re.findall(call, assembly)
+    ):
+        raise UnverifiedQuad("Unverified helper-invocation call graph")
+    # In these modules each branch can store a flag in a function-local
+    # variable. Ignore only those stores when proving reconvergence.
+    local_variables = set(
+        re.findall(r"^\s*(%\d+) = OpVariable %\d+ Function\b", assembly, re.M)
+    )
+    return re.sub(
+        r"^\s*OpStore (%\d+) %\d+$",
+        lambda m: "" if m[1] in local_variables else m[0],
+        assembly,
+        flags=re.M,
+    )
+
+
+def helper_reads(assembly, entry, helper, *, companion: bool) -> bool:
+    """Prove unconditional helper reads and derivative execution."""
+    query = helper is None
+    if query:
+        assembly = _query_path(assembly, entry)
+    # rust-gpu materializes the flag with two empty branches and an OpPhi.
+    # Both arms rejoin before either derivative. Any other branch, early
+    # termination or demotion needs a separate quad-uniformity proof.
+    linear = re.sub(
+        r"OpSelectionMerge (%\d+) None\s+OpBranchConditional %\d+ (%\d+) (%\d+)"
+        r"\s+\2 = OpLabel\s+OpBranch \1\s+\3 = OpLabel\s+OpBranch \1\s+\1 = OpLabel",
+        "",
+        assembly,
+    )
+    if re.search(
+        r"^\s*Op(?:Branch|Switch|Kill|TerminateInvocation|Demote|Unreachable)",
+        linear,
+        re.M,
+    ):
+        raise UnverifiedQuad("Unverified helper-invocation control flow")
+    body = assembly
+    if not query:
+        function = re.search(
+            rf"^\s*{re.escape(entry)} = OpFunction .*?^\s*OpFunctionEnd",
+            assembly,
+            re.M | re.S,
+        )
+        if not function or not re.search(
+            rf"= OpLoad %\w+ {re.escape(helper)}\b", function[0]
+        ):
+            return False
+        body = function[0]
+    op = r"= (Op(?:DPd[xy]|Fwidth)\w*) "
+    expected = ["OpDPdx", "OpDPdy"] if companion else []
+    return sorted(re.findall(op, assembly)) == sorted(re.findall(op, body)) == expected
+
+
 def keeps_mode(assembly: str, op: str) -> bool:
     # A plane alone cannot tell fine and coarse derivatives apart.
     return not op or set(

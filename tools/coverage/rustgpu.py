@@ -70,6 +70,8 @@ FRAGMENT_PROFILES = dict.fromkeys(
         "fragment",
         "fragment-coordinate",
         "fragment-depth",
+        "early-fragment-tests",
+        "helper-invocation",
         "conservative-depth",
         "point-coordinate",
         "sample-mask",

@@ -581,31 +581,43 @@ def _with_sources(
         return replace(
             result, outcome="wrong", detail=f"{prefix}{entries.OUTPUT}\n{detail}"
         )
-    row = _mesh_sources(result, native, translated)
+    row = _graphics_sources(result, native, translated)
     if execution.opengl_sampler_pairs.direct(row):
         return _sampler_draw(row)
     return row
 
 
-def _mesh_sources(result: Result, native: str, translated: str) -> Result:
+def _graphics_sources(result: Result, native: str, translated: str) -> Result:
     """Keep both original programs and require the visible companion when applicable."""
-    if (
-        result.feature.name in vulkan_mesh.WITH_CONTROL
-        and execution.vulkan_draws.accepts(result)
-    ):
-        from .templates import meshes
+    mesh = result.feature.name in vulkan_mesh.WITH_CONTROL
+    companion = execution.vulkan_draws.FRAGMENT_CONTROLS.get(result.feature.name)
+    if (mesh or companion) and execution.vulkan_draws.accepts(result):
+        from .templates import meshes, pipeline
 
+        if mesh:
+            label, build = "visible triangle", meshes.visible_source
+        else:
+            label = companion.replace("-", " ")
+            build = (
+                pipeline.early_discard
+                if result.feature.name == execution.vulkan_draws.EARLY
+                else pipeline.helper_lanes
+            )
         control = _draw_sources(
             result,
-            "mesh",
-            "visible triangle",
-            meshes.visible_source,
+            result.feature.stage,
+            label,
+            build,
             result.feature.target,
             result.partner_target if result.into else result.feature.target,
         )
         if not control.sources:
             return control
-        result = replace(result, visible_mesh=control.sources)
+        if mesh:
+            result = replace(result, visible_mesh=control.sources)
+        else:
+            # Keep the same feature key. Both original programs must still run.
+            result = replace(result, companion_sources=control.sources)
     return replace(result, sources=(native, translated))
 
 

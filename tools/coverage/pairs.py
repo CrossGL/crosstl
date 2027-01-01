@@ -967,13 +967,13 @@ def run_pair(
             return runner._varying_draw(checked)
         if (
             execution.vulkan_draws.accepts(checked)
-            and execution.vulkan_draws.supports(partner)
+            and execution.vulkan_draws.supports(partner, paired=True)
             and feature.language == source
             and partner.language == target
             and partner.name == feature.name
             and stage == feature.stage
         ):
-            return runner._mesh_sources(checked, probe.source, translated)
+            return runner._graphics_sources(checked, probe.source, translated)
         return checked
     if (
         feature.language == source

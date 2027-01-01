@@ -77,6 +77,23 @@ void main() {{
 """
 
 
+def helper_vertex(location=0):
+    """Cover a three-pixel strip along each axis at the specified UV location."""
+    return f"""#version 450
+layout(location = {location}) out vec2 uv;
+void main() {{
+    // Cover (0, 0..2) and (1..3, 3). The other triangles are degenerate.
+    int i = gl_VertexIndex % 3;
+    vec2 p = vec2(i == 1 ? 0.875 : 0.375, i == 2 ? 4.0 : 0.0);
+    bool flip = gl_VertexIndex >= 3;
+    uv = vec2(flip ? 0.75 : 0.25, p.y - 1.5);
+    if (flip) p = p.yx + vec2(1.0, 3.0);
+    if (gl_VertexIndex >= 6) p = vec2(-1.0);
+    gl_Position = vec4(p * 0.5 - 1.0, 0.375, 1.0);
+}}
+"""
+
+
 def point_vertex(location=0):
     """Cover the 4x4 viewport with one point and a separate, constant UV varying."""
     return f"""#version 450
