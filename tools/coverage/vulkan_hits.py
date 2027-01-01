@@ -27,6 +27,7 @@ def entry(text, stage, *, rust=False):
         "report": "IntersectionKHR",
         "attributes": "ClosestHitKHR",
         "plain-miss": "MissKHR",
+        "callee": "CallableKHR",
     }[stage]
     if len(entries) != 1 or entries[0][1] != model:
         raise InterfaceChanged(f"Expected a single {model} entry point")
@@ -49,6 +50,8 @@ def entry(text, stage, *, rust=False):
         required["HitAttributeKHR"] = "3"
     if stage in ("attributes", "plain-miss"):
         required["IncomingRayPayloadKHR"] = "4"
+    if stage == "callee":
+        required["IncomingCallableDataKHR"] = "4"
     for key, (op, args) in definitions.items():
         if op != "OpVariable":
             continue
@@ -134,7 +137,7 @@ def _body(lines, definitions, function, stage):
             roots[result] = result
             if args[1] == "HitAttributeKHR":
                 hit = result
-            if args[1] == "IncomingRayPayloadKHR" or (
+            if args[1] in ("IncomingRayPayloadKHR", "IncomingCallableDataKHR") or (
                 result == hit and stage == "attributes"
             ):
                 initialized.add(result)

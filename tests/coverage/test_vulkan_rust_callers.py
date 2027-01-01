@@ -30,6 +30,7 @@ NAME = "ray-callable-data"
         (NAME, rustgpu.CALLABLE_CORE, rustgpu.PAYLOAD_CORE),
         ("ray-payload", rustgpu.PAYLOAD_CORE, rustgpu.CALLABLE_CORE),
         ("miss", rustgpu.MISS_CORE, rustgpu.PAYLOAD_CORE),
+        ("callable", rustgpu.CALLEE_CORE, rustgpu.CALLABLE_CORE),
         ("ray-custom-attributes", rustgpu.ATTRIBUTES_CORE, rustgpu.REPORT_CORE),
         ("ray-reported-attributes", rustgpu.REPORT_CORE, rustgpu.ATTRIBUTES_CORE),
     ],
@@ -190,6 +191,7 @@ def test_real_rust_payload_return_and_counter_are_independent():
         ("payload", rustgpu.PAYLOAD_CORE, "ray-generation"),
         ("report", rustgpu.REPORT_CORE, "intersection"),
         ("plain-miss", rustgpu.MISS_CORE, "miss"),
+        ("callee", rustgpu.CALLEE_CORE, "callable"),
         ("attributes", rustgpu.ATTRIBUTES_CORE, "closest-hit"),
     ],
 )

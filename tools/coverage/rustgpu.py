@@ -168,8 +168,10 @@ PAYLOAD_CORE = "vulkan1.2-ray-payload"
 REPORT_CORE = "vulkan1.2-ray-reported-attributes"
 ATTRIBUTES_CORE = "vulkan1.2-ray-custom-attributes"
 MISS_CORE = "vulkan1.2-miss"
+CALLEE_CORE = "vulkan1.2-callable"
 RAY_STAGES = {
     MISS_CORE: "miss",
+    CALLEE_CORE: "callable",
     CALLABLE_CORE: "ray-generation",
     PAYLOAD_CORE: "ray-generation",
     REPORT_CORE: "intersection",
@@ -177,6 +179,7 @@ RAY_STAGES = {
 }
 RAY_PROFILES = {
     "miss": MISS_CORE,
+    "callable": CALLEE_CORE,
     "ray-callable-data": CALLABLE_CORE,
     "ray-payload": PAYLOAD_CORE,
     "ray-reported-attributes": REPORT_CORE,
