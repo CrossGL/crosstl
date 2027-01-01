@@ -1300,6 +1300,13 @@ running the translation. Exact words distinguish ties away from zero for `round`
 from ties to an even integer for `rint` and preserve the sign of zero. Both
 dispatches count as one feature on the same device.
 
+The scalar OpenCL C `logb`, `minmag` and `maxmag` probes also run twice. Alongside
+the usual positive inputs, PoCL receives both signs of zero and infinity, subnormal
+values, neighboring exponents and ties between opposite signs. The host derives
+exponents and selects by magnitude independently. Both native readbacks must match
+every expected bit before the translated kernel runs with the same two uploads.
+The round trip executes the complete generated helper, including its tie breaker.
+
 The OpenCL C probes for `convert_float(int)` and its four rounding modes include both signed limits
 and positive and negative halfway values at every spacing above the exact integer range of binary32.
 The host uses integer arithmetic to choose the representable neighbor, including ties to even, and
