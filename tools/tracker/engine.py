@@ -176,6 +176,13 @@ def _retain(finding: Finding, missing: frozenset[str]) -> Finding | None:
 
 def _issue_items(issue: Issue) -> frozenset[str]:
     items = items_of(issue.body)
+    if (
+        issue.key.startswith(("probe/", "pair-check/"))
+        and " is not installed" in issue.body
+    ):
+        from .sources.probes import previous_validator_items
+
+        return previous_validator_items(issue.key, issue.body, items)
     if issue.key.startswith("corpus/"):
         from .sources.corpus import previous_items
 

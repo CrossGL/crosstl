@@ -320,22 +320,37 @@ class _Probe:
             else f"{self.language}/{self.direction}"
         )
         device = f"{self.check}/{self.runtime}/" if self.runtime else ""
-        if self.check == "timeout":
+        if self.check in ("timeout", "missing"):
             device = f"validator/{validators.TOOLS[self.language]}/"
         return f"{device}{route}/{self.category}/{self.name}"
 
-    def observe(self, entry: dict, feature: dict, observed: set[str]) -> None:
-        item = self.item
-        observed.add(item)
-        # A translator refusal or compiler fallback can preempt the checker that timed out.
+    def validation_gap(self) -> _Probe:
+        # A target checker outage can also be reported as a timeout. A source
+        # uniform check or a missing secondary tool has a different contract.
         tool = validators.TOOLS.get(self.language)
-        if (
-            tool
-            and feature["outcome"] == "supported"
+        if tool and self.reason == f"{tool} is not installed":
+            return replace(self, check="missing")
+        return self
+
+    def observe_validator(
+        self, entry: dict, feature: dict, observed: set[str], seen: set[str]
+    ) -> None:
+        tool = validators.TOOLS.get(self.language)
+        if not tool:
+            return
+        item = f"validator/{tool}/{self.item}"
+        # A repeated identity cannot tell us which probe passed. A translator
+        # refusal or compiler fallback can preempt the checker entirely.
+        if item in seen:
+            observed.discard(item)
+        elif (
+            feature["outcome"] == "supported"
             and feature.get("validator", entry.get("validator")) == tool
             and not feature.get("validation_timeout")
+            and not feature.get("rejected")
         ):
-            observed.add(f"validator/{tool}/{item}")
+            observed.add(item)
+        seen.add(item)
 
     def command(self, *, prefix: str = "", others: tuple[str, ...] = ()) -> str:
         route = (
@@ -1065,6 +1080,46 @@ def _missing_checks(
         yield failure
 
 
+def previous_validator_items(
+    key: str, body: str, items: frozenset[str]
+) -> frozenset[str]:
+    """An earlier missing-checker report recorded just the program, without the tool."""
+    if any(item.startswith("validator/") for item in items):
+        return items
+    checks = (
+        body.partition("### Affected checks\n\n")[2].partition("\n\n")[0].splitlines()
+    )
+
+    def previous(item: str) -> str:
+        route = item.split("/", 3)
+        if len(route) != 4:
+            return item
+        first, second, category, name = route
+        row = key == make_key("probe", first, "validator")
+        target = first if row else second
+        tool = validators.TOOLS.get(target)
+        if not tool or (not row and key != make_key("pair-check", tool)):
+            return item
+        probe = _Probe(
+            target,
+            second if row else "pair",
+            name,
+            category,
+            "",
+            source="" if row else first,
+        )
+        # A single outage can abbreviate a long list. In a mixed report only
+        # migrate programs explicitly listed under this compiler's diagnostic.
+        for line in checks:
+            if line.startswith(f"- `{tool} is not installed` — ") and (
+                len(checks) == 1 or probe.description() in line
+            ):
+                return replace(probe, check="missing").item
+        return item
+
+    return frozenset(map(previous, items))
+
+
 def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
     """Match the earlier issue's marker even after a large outage shrinks to just one failing probe."""
     return frozenset(
@@ -1078,6 +1133,7 @@ def rows(
     """One issue per language for native probe validation and one per language and runtime for missing verdicts."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
     observed = set()
+    seen = set()
     missing_ir = set()
     for row in report["backends"]:
         language, direction = row["language"], row["direction"]
@@ -1137,6 +1193,7 @@ def rows(
                     else ""
                 ),
             )
+            probe.observe_validator(row, feature, observed, seen)
             if timed_out(row, feature):
                 groups[make_key("probe", language, "validator")].append(
                     replace(probe, check="timeout")
@@ -1157,10 +1214,12 @@ def rows(
                         and detail.startswith(glsl_fences.UNKNOWN + " ")
                     )
                 ):
-                    groups[make_key("probe", language, "validator")].append(probe)
+                    groups[make_key("probe", language, "validator")].append(
+                        probe.validation_gap()
+                    )
                 continue
             if feature["outcome"] in _MEASURED:
-                probe.observe(row, feature, observed)
+                observed.add(probe.item)
                 if (
                     feature["outcome"] == "supported"
                     or (feature["category"], name) in other_device
@@ -1319,6 +1378,7 @@ def matrix(
     groups: dict[str, list[_Probe]] = defaultdict(list)
     blocked = []
     observed = set()
+    seen = set()
     for cell in report.get("pairs", ()):
         source, target = cell["source"], cell["target"]
         for feature, device in execution_verdicts(cell):
@@ -1349,13 +1409,14 @@ def matrix(
                 reference_compiler=feature.get("reference_compiler", ""),
                 mesh_profile=feature.get("rust_profile") == MESH_POINTS_LINES,
             )
+            probe.observe_validator(cell, feature, observed, seen)
             if tool := timed_out(cell, feature):
                 groups[make_key("pair-check", tool)].append(
                     replace(probe, check="timeout")
                 )
                 continue
             if feature["outcome"] in _MEASURED:
-                probe.observe(cell, feature, observed)
+                observed.add(probe.item)
                 if (
                     executing
                     and feature.get("unrun")
@@ -1372,7 +1433,9 @@ def matrix(
             elif feature["outcome"] == "untested" and (
                 missing := _MISSING.match(reason)
             ):
-                groups[make_key("pair-check", missing[1])].append(probe)
+                groups[make_key("pair-check", missing[1])].append(
+                    probe.validation_gap()
+                )
             elif feature["outcome"] == "untested" and probe.uniform_failure():
                 groups[make_key("pair-check", source, "uniform")].append(
                     replace(probe, check="uniform")

@@ -1,6 +1,7 @@
 """The compiler must return a verdict before a timeout or a hidden translation fault can close."""
 
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
@@ -11,8 +12,9 @@ from tests.coverage.issue_cases import (
     issues_after,
 )
 from tools.coverage import issues, report
+from tools.coverage.model import Feature, Result
 from tools.tracker import engine
-from tools.tracker.model import Issue
+from tools.tracker.model import Issue, items_of
 from tools.tracker.sources import coverage, probes
 
 
@@ -110,3 +112,122 @@ def test_matrix_timeout_does_not_replace_a_previous_rejection_or_hide_a_differen
         a.kind == "close" and a.key == before.key
         for a in engine.plan([coverage.matrix(clean, "o/r")], [before])[0]
     )
+
+
+@pytest.mark.parametrize("matrix", [False, True])
+def test_missing_validator_needs_the_same_compiler_even_after_an_early_translation_exit(
+    matrix,
+):
+    """A missing target checker can be masked when the translator exits first."""
+    run = probes.matrix if matrix else probes.rows
+    key = "pair-check/nvcc" if matrix else "probe/cuda/validator"
+    route = "spirv/cuda" if matrix else "cuda/output"
+
+    def scan(*entries, validator="nvcc"):
+        data = _report(*entries, matrix=matrix)
+        row = data["pairs" if matrix else "backends"][0]
+        if not validator:
+            del row["validator"]
+        return run(report.loads(report.dumps(data)), "o/r")
+
+    setup = feature_entry("add", "untested", detail="nvcc is not installed")
+    missing = scan(setup)
+    (finding,) = missing.findings
+    expected = f"validator/nvcc/{route}/function/add"
+    assert finding.key == key and items_of(finding.body) == {expected}
+    assert "time limit" not in finding.body
+    old = _open(finding)
+    # An existing issue used the route alone before missing checkers shared timeout evidence.
+    legacy = replace(old, body=old.body.replace("validator/nvcc/", ""))
+    assert engine.plan([missing], [old]) == ([], 0)
+    passed = feature_entry("add", "supported")
+    for partial in (
+        scan(),
+        scan(feature_entry("add", "refused")),
+        scan(feature_entry("add", "wrong", detail="TypeError: translation failed")),
+        scan(feature_entry("add", "untested")),
+        scan(feature_entry("add", "supported", "type")),
+        scan(passed, validator=None),
+        scan(dict(passed, validator="other")),
+        scan(dict(passed, rejected=True)),
+        scan(dict(passed, validation_timeout="nvcc")),
+        scan(passed, feature_entry("add", "refused")),
+    ):
+        for issue in (old, legacy):
+            assert engine.plan([partial], [issue]) == ([], 0)
+
+    for issue in (old, legacy):
+        (action,), deferred = engine.plan([scan(passed)], [issue])
+        assert not deferred and action.kind == "close" and action.key == key
+        done = engine.applied([issue], [(action, 1, 1)])
+        assert engine.plan([scan(passed)], done) == ([], 0)
+
+    # A timeout is a change to the same outage, never a second affected probe.
+    for issue in (old, legacy):
+        for current in (scan(_timeout("add")), missing):
+            (edit,), deferred = engine.plan([current], [issue])
+            assert not deferred and edit.kind == "edit" and edit.key == key
+            assert items_of(edit.body) == {expected}
+            [issue] = engine.applied([issue], [(edit, 1, 1)])
+            assert engine.plan([current], [issue]) == ([], 0)
+
+
+def test_mixed_setup_keeps_construction_and_compiler_failures_independent():
+    missing = feature_entry("add", "untested", detail="nvcc is not installed")
+    rejected = feature_entry(
+        "other", "untested", detail="the probe itself is rejected: invalid argument"
+    )
+    scan = probes.rows(_report(missing, rejected), "o/r")
+    (finding,) = scan.findings
+    issue = _open(finding)
+    checker = "validator/nvcc/cuda/output/function/add"
+    assert items_of(issue.body) == {checker, "cuda/output/function/other"}
+    assert engine.plan([scan], [issue]) == ([], 0)
+    legacy = replace(issue, body=issue.body.replace("validator/nvcc/", ""))
+    (upgrade,), _ = engine.plan([scan], [legacy])
+    assert upgrade.kind == "edit" and items_of(upgrade.body) == items_of(issue.body)
+    assert engine.plan([scan], engine.applied([legacy], [(upgrade, 1, 1)])) == ([], 0)
+    measured = feature_entry("other", "supported")
+    partial = probes.rows(_report(missing, measured), "o/r")
+    (edit,), deferred = engine.plan([partial], [issue])
+    assert not deferred and edit.kind == "edit" and items_of(edit.body) == {checker}
+    updated = engine.applied([issue], [(edit, 1, 1)])
+    assert engine.plan([partial], updated) == ([], 0)
+    assert engine.plan([probes.rows(_report(measured), "o/r")], updated) == ([], 0)
+    (closed,), _ = engine.plan(
+        [probes.rows(_report(feature_entry("add", "supported")), "o/r")], updated
+    )
+    assert closed.key == issue.key and closed.kind == "close"
+
+
+def test_two_targets_using_one_checker_need_separate_shader_verdicts():
+    feature = Feature("hlsl", "function", "sqrt", None)
+
+    def scan(*targets):
+        results = [
+            Result(
+                feature,
+                report.PAIR,
+                "untested" if detail else "supported",
+                detail,
+                into=target,
+            )
+            for target, detail in targets
+        ]
+        return probes.matrix(
+            {"pairs": report._pairs(results, [], execute=False)}, "o/r"
+        )
+
+    missing = "glslangValidator is not installed"
+    gaps = scan(("glsl", missing), ("gles", missing))
+    (finding,) = gaps.findings
+    assert finding.key == "pair-check/glslangValidator"
+    assert items_of(finding.body) == {
+        f"validator/glslangValidator/hlsl/{target}/function/sqrt"
+        for target in ("gles", "glsl")
+    }
+    old = [_open(finding)]
+    assert engine.plan([scan(("gles", missing), ("glsl", missing))], old) == ([], 0)
+    assert engine.plan([scan(("gles", ""))], old) == ([], 0)
+    (closed,), _ = engine.plan([scan(("glsl", ""), ("gles", ""))], old)
+    assert closed.key == finding.key and closed.kind == "close"
