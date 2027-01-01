@@ -520,7 +520,16 @@ def _execute_words(
     if observe_input:
         # Compare the full upload, including the guard, only after saving both readbacks.
         observed = bytes.fromhex(outputs["inputWords"]["observationBytes"])
-        assert observed == original, "The read-only input or its guard changed"
+        if observed != original:
+            # A full pytest diff of a zeroed readback can outlive the WARP run.
+            offset = next(
+                (i for i, (a, b) in enumerate(zip(original, observed)) if a != b),
+                min(len(original), len(observed)),
+            )
+            raise AssertionError(
+                f"The read-only input or its guard changed at byte {offset} "
+                f"(expected {len(original)} bytes, got {len(observed)})"
+            )
     actual = outputs["outputWords"]["values"]
     assert actual[len(expected) :] == guard
     assert len(actual) == len(expected) + len(guard)
@@ -618,7 +627,9 @@ def test_word_executor_retains_runtime_identity(
 
 
 @pytest.mark.parametrize(
-    "corrupt", [None, 0, -1], ids=["intact", "first-byte", "guard"]
+    "corrupt",
+    [None, 0, -1, "zeroed", "short", "long"],
+    ids=["intact", "first-byte", "guard", "zeroed", "short", "long"],
 )
 def test_multiwave_reduction_retains_read_only_bytes(tmp_path, monkeypatch, corrupt):
     from crosstl.project.native_runtime_drivers import _prepare_directx_buffers
@@ -633,8 +644,19 @@ def test_multiwave_reduction_retains_read_only_bytes(tmp_path, monkeypatch, corr
     monkeypatch.setattr(reduction, "REPEATS", 1)
     inputs = reduction._inputs("uint") + [0x6A15BEEF] * 32
     raw = bytearray(struct.pack(f"<{len(inputs)}I", *inputs))
-    if corrupt is not None:
+    size = len(raw)
+    if corrupt == "zeroed":
+        raw[:] = bytes(size)
+        offset = 0
+    elif corrupt == "short":
+        raw.pop()
+        offset = size - 1
+    elif corrupt == "long":
+        raw.append(0)
+        offset = size
+    elif corrupt is not None:
         raw[corrupt] ^= 1
+        offset = corrupt % size
 
     class Runtime:
         def is_available(self, adapter, request):
@@ -659,8 +681,12 @@ def test_multiwave_reduction_retains_read_only_bytes(tmp_path, monkeypatch, corr
     if corrupt is None:
         reduction._run_reduction(tmp_path, "uint", observe_width=False)
     else:
-        with pytest.raises(AssertionError, match="read-only input"):
+        with pytest.raises(AssertionError, match="read-only input") as error:
             reduction._run_reduction(tmp_path, "uint", observe_width=False)
+        assert str(error.value) == (
+            f"The read-only input or its guard changed at byte {offset} "
+            f"(expected {size} bytes, got {len(raw)})"
+        )
     work = tmp_path / "dispatch-0"
     assert json.loads((work / "inputs.json").read_text())["inputWords"] == inputs
     actual = json.loads((work / "readback.json").read_text())
