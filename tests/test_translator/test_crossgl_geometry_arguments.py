@@ -1,9 +1,12 @@
 """Vector widths in CrossGL geometric built-ins are independent of the target."""
 
+import struct
+
 import pytest
 
 import crosstl
 from crosstl.translator.diagnostics import TranslationDiagnostic
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 
 def shader(body, helpers=""):
@@ -29,6 +32,9 @@ def shader(body, helpers=""):
         ("dot(vec2(2.0), vec3(3.0))", 2, "2 components"),
         ("distance(u, v)", 2, "2 components"),
         ("cross(v, v.xy)", 2, "3 components"),
+        ("cross(u, v.xy)", 1, "3 or 4 components"),
+        ("cross(vec2(1.0), vec2(2.0))", 1, "3 or 4 components"),
+        ("cross(u + v.xy, u)", 1, "3 or 4 components"),
         ("reflect(v, vec4(v, 1.0))", 2, "3 components"),
         ("refract(u, v, 0.5)", 2, "2 components"),
         ("refract(v, v, vec2(0.5))", 3, "a scalar"),
@@ -76,6 +82,10 @@ def test_builtins_reject_lost_components_before_codegen(
         ),
         ("results[i] = dot(u,v);", "float dot(vec2 x, vec3 y) { return x.x * y.z; }"),
         (
+            "results[i] = cross(u,u);",
+            "float cross(vec2 x, vec2 y) { return x.x * y.y; }",
+        ),
+        (
             "results[i] = refract(v,u,v);",
             "float refract(vec3 x, vec2 y, vec3 z) { return x.x+y.x+z.x; }",
         ),
@@ -84,3 +94,53 @@ def test_builtins_reject_lost_components_before_codegen(
 )
 def test_matching_and_overloaded_geometric_calls(body, helpers):
     crosstl.check(shader(body, helpers))
+
+
+CROSS_FOUR = """shader Directions {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer vec4* inputs;
+        buffer vec4* results;
+        void main() {
+            uint i = 0u;
+            results[0] = cross(inputs[i++], inputs[1]);
+            results[1] = cross(cross(inputs[0], inputs[1]), inputs[0]);
+            results[2] = vec4(float(i));
+        }
+    }
+}"""
+
+
+@pytest.mark.parametrize(
+    "target,kind",
+    [(target, "f") for target in VALUE_TARGETS]
+    + [(target, "d") for target in VALUE_TARGETS if target != "wgsl"],
+)
+def test_four_lane_cross_uses_xyz_once_and_clears_w(tmp_path, target, kind):
+    source = CROSS_FOUR
+    if kind == "d":
+        source = source.replace("vec4", "dvec4").replace("float(i)", "double(i)")
+    assert crosstl.check(source) is None
+    inputs = [2, 3, 5, 17, -1, 7, 2, 91]
+    buffers = [(kind, inputs), (kind, [123] * 16)]
+    original, results = kernel_values(
+        tmp_path, source, target, buffers, 1, suffix=".cgl"
+    )
+    assert original == inputs
+    expected = [-29, -9, 17, 0, -96, 179, -69, 0] + [1] * 4 + [123] * 4
+    # The sign of zero is significant in the fourth component.
+    assert struct.pack("16" + kind, *results) == struct.pack("16" + kind, *expected)
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_user_cross_keeps_all_four_components(tmp_path, target):
+    source = CROSS_FOUR.replace(
+        "    compute {",
+        "    vec4 cross(vec4 a, vec4 b) { return a + b; }\n    compute {",
+    )
+    inputs = [2, 3, 5, 17, -1, 7, 2, 91]
+    original, results = kernel_values(
+        tmp_path, source, target, [("f", inputs), ("f", [123] * 16)], 1, suffix=".cgl"
+    )
+    assert original == inputs
+    assert results == [1, 10, 7, 108, 3, 13, 12, 125] + [1] * 4 + [123] * 4

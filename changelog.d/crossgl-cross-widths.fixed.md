@@ -1,0 +1,1 @@
+CrossGL now diagnoses two-component `cross` calls before code generation. A four-component `cross` of matching float or double vectors uses the first three components and returns zero in the fourth, matching OpenCL C (#2272).
