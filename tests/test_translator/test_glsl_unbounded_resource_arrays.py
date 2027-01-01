@@ -6,6 +6,9 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.fixed_sampler_contracts import (
+    parse_fixed_sampler_contract,
+)
 from crosstl.translator.codegen.glsl_vulkan_extensions import vulkan_only_extension
 from crosstl.translator.codegen.resource_array_bounds import (
     ResourceArrayIndexUnboundedError,
@@ -196,13 +199,24 @@ kernel void run(constant Mesh* meshes [[buffer(0)]], device float4* o [[buffer(2
 
     assert "#extension GL_EXT_buffer_reference : require" in code
     assert code.count("#extension GL_EXT_nonuniform_qualifier : require") == 1
-    for name in (
-        "ResourceDescriptorHeap_texture2D",
-        "ResourceDescriptorHeap_texture2D_pointFilter",
+    # clang-format can wrap both the binding macro and the second declaration.
+    declarations = " ".join(code.split())
+    heap = "ResourceDescriptorHeap_texture2D"
+    records = parse_fixed_sampler_contract(code)
+    assert len(records) == 2
+    filters = {record["name"]: record for record in records}
+    for sampler, mode, name, binding, unit in (
+        ("smoothFilter", "linear", heap, "CROSSGL_BINDING(0, 3, 0)", 0),
+        ("pointFilter", "nearest", f"{heap}_pointFilter", "binding = 1", 1),
     ):
-        assert code.count(f"uniform sampler2D {name}[];") == 1
+        declaration = f"uniform sampler2D {name}[];"
+        assert declarations.count(declaration) == 1
+        assert f"layout({binding}) {declaration}" in declarations
         assert f"{name}[nonuniformEXT(" in code
-    assert "layout(binding = 7) uniform sampler2D fallback;" in code
+        record = filters[sampler]
+        assert record["uniforms"] == [{"texture": heap, "uniform": name, "unit": unit}]
+        assert record["state"]["min_filter"] == record["state"]["mag_filter"] == mode
+    assert "layout(binding = 7) uniform sampler2D fallback;" in declarations
     assert "gl_Max" not in code
     _check(tmp_path, code, opengl=False, stage="comp")
 
