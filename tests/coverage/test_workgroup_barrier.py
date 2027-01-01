@@ -42,7 +42,14 @@ HLSL_GROUP, HLSL_DEVICE, HLSL_COMBINED = (
     replace(feature, language="hlsl", group="intrinsics")
     for feature in (SLANG, DEVICE, COMBINED)
 )
-PUBLISH_BUFFER = (STORAGE, DEVICE, COMBINED, HLSL_DEVICE, HLSL_COMBINED)
+FLAGGED = replace(
+    HLSL_COMBINED,
+    name="Barrier",
+    crossgl="Barrier",
+    signature=Signature(VOID, (Param(Type("uint"), "const"),) * 2),
+)
+BOTH = (COMBINED, HLSL_COMBINED, FLAGGED)
+PUBLISH_BUFFER = (STORAGE, DEVICE, HLSL_DEVICE, *BOTH)
 CONTROL = replace(
     BARRIER,
     language="spirv",
@@ -60,9 +67,10 @@ barriers = pytest.mark.parametrize(
         "hlsl",
         "wgsl-storage",
         "slang-storage",
-        "slang-combined",
         "hlsl-storage",
+        "slang-combined",
         "hlsl-combined",
+        "hlsl-flags",
     ],
 )
 
@@ -80,9 +88,10 @@ def test_workgroup_publish_and_baseline_have_the_same_bindings(barrier, native):
         assert execution.input_buffers(source) == ("uin",)
         assert f"if (i == {execution.THREADS // 2}u)" in source
         assert "uin[i + 0u] + i * 16u" in source
-    write, read = probe.source.split(f"{call}();")
-    assert f"{call}()" not in base.source
-    if barrier.name == COMBINED.name:
+    args = "3u, 3u" if barrier == FLAGGED else ""
+    write, read = probe.source.split(f"{call}({args});")
+    assert f"{call}(" not in base.source
+    if barrier in BOTH:
         assert "tile = value ^ 1u;" in write and "outp[64u] = value ^ 2u;" in write
         assert "tile ^ (outp[64u] << 16u) ^ value" in read
         assert "uin[0u] << 16u" in base.source
@@ -100,6 +109,11 @@ def test_other_fences_and_signatures_do_not_exchange_workgroup_words():
         replace(HLSL_DEVICE, name="DeviceMemoryBarrier"),
         replace(HLSL_COMBINED, name="AllMemoryBarrier"),
         replace(HLSL_GROUP, crossgl="memoryBarrierShared"),
+        replace(FLAGGED, language="slang"),
+        replace(FLAGGED, group="other"),
+        replace(FLAGGED, signature=Signature(VOID, ())),
+        replace(FLAGGED, signature=Signature(VOID, (Param(Type("uint")),) * 2)),
+        replace(FLAGGED, crossgl=COMBINED.name),
         replace(CONTROL, name="OpMemoryBarrier"),
         replace(CONTROL, group="other"),
         replace(CONTROL, spelling="memoryBarrier"),
@@ -215,8 +229,36 @@ def test_exchange_keeps_the_barrier_semantic_id(barrier):
         STORAGE.name: "2,1,72",
         DEVICE.name: "2,1,2120",
         COMBINED.name: "2,1,2376",
+        FLAGGED.name: "2,2,328",
     }.get(barrier.name, "2,2,264")
     assert semantic.lower(barrier) == (f"OpControlBarrier({operands})", "")
+
+
+def test_hlsl_flagged_exchange_checks_both_translations_and_both_payloads(monkeypatch):
+    from tests.conformance import runtimes
+    from tools.coverage import runner
+
+    _require_compiler(FLAGGED)
+    if not runtimes.provision(runtimes.RUNTIMES[HOST]).available:
+        pytest.skip("requires lavapipe")
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    rows = [build(FLAGGED, "hlsl") for build in (runner.run_input, runner.run_output)]
+    changed = []
+    for row, wait, tag in zip(
+        rows, ("AllMemoryBarrierWithGroupSync()", "Barrier(3u, 3u)"), (1, 2)
+    ):
+        assert row.sources, row
+        source, translated = row.sources
+        assert "Barrier(3u, 3u);" in source and wait in translated
+        corrupt = translated.replace(f"value ^ {tag}u", "value ^ 4u")
+        assert corrupt != translated
+        changed.append(replace(row, sources=(source, corrupt)))
+    results, _ = execution.run(rows + changed, HOST, workers=1)
+    for result in results[:2]:
+        assert result.outcome == "supported" and result.runtime == HOST, result
+    for wrong in results[2:]:
+        assert wrong.outcome == "wrong" and wrong.runtime == HOST
+        assert execution.failure(wrong.detail) == execution.DIVERGED
 
 
 @barriers
@@ -245,15 +287,15 @@ def test_every_lane_and_padding_word_are_checked(tmp_path, barrier):
     inputs = [int(data[0][i]) + 16 * i for i in range(n)]
     for i in range(n):
         actual[i] = inputs[i] ^ inputs[n // 2] ^ 1
-        if barrier.name == COMBINED.name:
+        if barrier in BOTH:
             actual[i] += (inputs[n // 2] ^ 2) * 65536
     if barrier in PUBLISH_BUFFER:
-        actual[n] = inputs[n // 2] ^ (2 if barrier.name == COMBINED.name else 1)
+        actual[n] = inputs[n // 2] ^ (2 if barrier in BOTH else 1)
         assert (
             workgroup_barrier.reference(barrier.name, ("uin",), data, n, 1, 0) is None
         )
     assert case.check(data, actual)[0]
-    if barrier.name == COMBINED.name:
+    if barrier in BOTH:
         changed = actual.copy()
         changed[n - 1] ^= 1 << 16
         assert not case.check(data, changed)[0]
@@ -545,7 +587,8 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
         pytest.skip("requires lavapipe")
     source = probes.build(barrier, barrier.language).source
     stale = source.replace("i == 32u", "i == 31u")
-    absent = source.replace(f"{barrier.name}();", "")
+    call = "Barrier(3u, 3u);" if barrier == FLAGGED else f"{barrier.name}();"
+    absent = source.replace(call, "")
     stock = runner.run_suite
 
     def guarded(cases, *args, **kwargs):
@@ -571,7 +614,7 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
     ]
     if barrier in PUBLISH_BUFFER:
         other = source.replace(
-            f"{barrier.name}();",
+            call,
             (
                 "GroupMemoryBarrierWithGroupSync();"
                 if barrier != STORAGE
@@ -582,10 +625,10 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
             replace(cases[0], sources=(source, other)),
             replace(cases[0], sources=(other, source)),
         ]
-    if barrier.name == COMBINED.name:
-        buffer_only = source.replace(barrier.name, DEVICE.name)
+    if barrier in BOTH:
+        buffer_only = source.replace(call, f"{DEVICE.name}();")
         both = source.replace(
-            f"{barrier.name}();",
+            call,
             "DeviceMemoryBarrier(); GroupMemoryBarrierWithGroupSync(); DeviceMemoryBarrier();",
         )
         cases += [
@@ -608,7 +651,7 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
         assert not translated.runtime and translated.outcome == "wrong"
         assert execution.failure(translated.detail) == execution.LOST_BARRIER
         assert not native.runtime and "native probe did not run" in native.unrun
-    if barrier.name == COMBINED.name:
+    if barrier in BOTH:
         buffer_only, both = wrong_memory[2:]
         assert (
             not buffer_only.runtime

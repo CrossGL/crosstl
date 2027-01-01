@@ -28,7 +28,7 @@ import re
 
 from . import rust_images, spellings, workgroup_barrier
 from .dialect import Dialect
-from .model import VOID, Feature, Signature, Type
+from .model import VOID, Feature, Param, Signature, Type
 
 # Every invocation whose index is a multiple of this one skips the call.
 SKIPPED = 3
@@ -92,6 +92,14 @@ _RUST_GROUP_BARRIERS = frozenset(
         "workgroup_memory_barrier_with_group_sync",
     }
 )
+_HLSL_BARRIER = Feature(
+    "hlsl",
+    "function",
+    workgroup_barrier.FLAGGED,
+    Signature(VOID, (Param(Type("uint"), "const"),) * 2),
+    group="intrinsics",
+    crossgl=workgroup_barrier.FLAGGED,
+)
 
 
 def rust_group_barrier(feature: Feature) -> bool:
@@ -127,6 +135,8 @@ def glsl_collective(feature: Feature) -> bool:
 
 def checked_group_barrier(feature: Feature) -> bool:
     """The workgroup barriers with a checked native word exchange."""
+    if feature.name == workgroup_barrier.FLAGGED:
+        return feature == _HLSL_BARRIER
     if feature.language in ("hlsl", "slang"):
         supported = (
             feature.name in workgroup_barrier.HLSL_BARRIERS
@@ -163,13 +173,16 @@ def collective_kernel(
     """Keep both bindings observable even when the collective has no arguments."""
     declarations = []
     name = feature.crossgl if dialect.language == "crossgl" else feature.name
-    call = dialect.call(name or feature.name, [])
+    # SM 6.8: UAV_MEMORY | GROUP_SHARED_MEMORY, GROUP_SCOPE | GROUP_SYNC.
+    # GROUP_SYNC alone leaves the memory scope local to the invocation.
+    flags = ["3u", "3u"] if feature.name == workgroup_barrier.FLAGGED else []
+    call = dialect.call(name or feature.name, flags)
     if feature.name == "barrier" or checked_group_barrier(feature):
         word, key = Type("uint"), "uin"
         # Publish in the memory class ordered by this operation. Keep the
         # storage word separate from every invocation's result slot.
         storage = feature.name in workgroup_barrier.STORAGE
-        both = feature.name == workgroup_barrier.COMBINED
+        both = feature.name in workgroup_barrier.BOTH
         cell = f"outp[{count}u]" if storage else "tile"
         if both or not storage:
             declarations.append(dialect.workgroup(word, "tile"))

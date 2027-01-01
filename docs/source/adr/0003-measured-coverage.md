@@ -609,6 +609,22 @@ one in workgroup memory and one in the output buffer. Each lane returns both in
 separate halves of its result. The checker verifies that both writes precede the
 wait and both reads follow it. A workgroup barrier between storage fences also
 satisfies this check. None of these exchanges tests image ordering.
+
+The HLSL Shader Model 6.8 [`Barrier` memory-type overload](https://microsoft.github.io/DirectX-Specs/d3d/WorkGraphs.html#barrier)
+uses the same two-word exchange. `Barrier(3u, 3u)` orders UAV and groupshared
+memory with group visibility and synchronizes the group. The input round trip
+can use the stronger `AllMemoryBarrierWithGroupSync()`. Direct output keeps
+the flag pair. The DXIL check requires both flags on the native call.
+This measures one workgroup and says nothing about device-wide visibility,
+resource-specific barriers or node records.
+
+The original one-lane `Barrier(1u, 1u)` requests synchronization without group
+memory visibility. It cannot safely publish another lane's value. A separate
+regression checks signed DXIL for that shader and both translations. DXC's
+Vulkan lowering uses invocation memory scope with acquire-release ordering,
+which fails validation (VUID-StandaloneSpirv-None-04641). That case earns no
+Vulkan execution credit.
+
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
 The direct desktop GLSL `barrier()` rows check the same published word on OpenGL llvmpipe.
