@@ -1,0 +1,1 @@
+- Vulkan coverage now checks every address and component of HLSL `Buffer.Load` and `RWBuffer.Load` on supported typed-buffer routes. A bad native read no longer implicates the translation or conceals matching errors in both shaders.

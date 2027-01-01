@@ -1,9 +1,11 @@
-"""Vulkan comparison of HLSL Buffer<float4>.Load and the WGSL storage array."""
+"""Vulkan comparisons of HLSL typed buffer reads and their translations."""
 
 from __future__ import annotations
 
-from . import lowering, workgroup_barrier
-from .model import PAIR, Feature, Param, Result, Signature, Type
+from dataclasses import replace
+
+from . import lowering, scalar_operators, workgroup_barrier
+from .model import DIRECTIONS, PAIR, Feature, Param, Result, Signature, Type
 
 LOAD = Feature(
     "hlsl",
@@ -14,6 +16,27 @@ LOAD = Feature(
     crossgl="Load",
     spelling="Load",
 )
+
+RW_LOAD = replace(LOAD, name="RWBuffer.Load", group="RWBuffer")
+TARGETS = {LOAD.name: {"rust"}, RW_LOAD.name: {"gles", "glsl", "rust"}}
+CHECK = "indexed RGBA32F texels and untouched padding"
+PARTIAL = "the translation did not run with all 64 texel indices"
+
+
+def typed_views(result: Result, runtime: str) -> bool:
+    """These routes bind a single 64-texel view in both compiled modules."""
+    if (
+        runtime != "vulkan-lavapipe"
+        or result.reference
+        or result.storage_offset
+        or result.storage_format
+        or result.partner_target
+        or result.feature not in (LOAD, RW_LOAD)
+    ):
+        return False
+    if result.direction == PAIR:
+        return result.into in TARGETS[result.feature.name]
+    return result.direction in DIRECTIONS and not result.into
 
 
 def accepts(result: Result) -> bool:
@@ -27,13 +50,14 @@ def accepts(result: Result) -> bool:
     )
 
 
-def _texels():
-    """Use precisely the bytes supplied to the uniform texel descriptor by Vulkan."""
+def _texels(storage=False):
+    """Use precisely the bytes supplied to the texel descriptor by Vulkan."""
     import numpy as np
 
     from tests.conformance import vulkan_resources
 
-    image = {"type": vulkan_resources.UNIFORM_TEXEL, "format": "rgba32f"}
+    kind = vulkan_resources.STORAGE_TEXEL if storage else vulkan_resources.UNIFORM_TEXEL
+    image = {"type": kind, "format": "rgba32f"}
     return np.frombuffer(vulkan_resources.element_bytes(image, 0), "<f4")
 
 
@@ -81,71 +105,127 @@ class BufferLoad:
 
     def layout_error(self, path, text, defined, translated: bool) -> str:
         """Check the compiled bindings independently of the storage order and debug names."""
-        from tests.conformance import vulkan_resources
-        from tests.conformance.interface import InterfaceChanged, interface
+        return layout_error(
+            path, text, defined, language="wgsl" if translated else "hlsl"
+        )
 
-        slots = self.slots(translated)
-        try:
-            layout = interface(
-                path, "spirv", 1, input_count=len(slots) - 1, slots=slots
+
+def layout_error(path, text, defined, *, language, storage=False, output=False) -> str:
+    """Require the actual bound view and a dense signed-index and float4 result array."""
+    from tests.conformance import vulkan_resources
+    from tests.conformance.interface import InterfaceChanged, interface
+
+    slots = BufferLoad().slots(language == "wgsl")
+    try:
+        layout = interface(path, "spirv", 1, input_count=len(slots) - 1, slots=slots)
+    except InterfaceChanged as error:
+        return str(error)
+    if layout["group"] != (1, 1, 1):
+        return "expected one Buffer.Load per workgroup"
+    resources = layout.get("resources", [])
+    if language == "wgsl":
+        if resources:
+            return "unexpected WGSL image or sampler"
+    else:
+        slot = 2 if output else (8 if storage else 4)
+        binding = slot + (lowering.IMAGE_SHIFT if language == "hlsl" else 0)
+        expected = dict(
+            type=(
+                vulkan_resources.STORAGE_TEXEL
+                if storage
+                else vulkan_resources.UNIFORM_TEXEL
+            ),
+            dimension="Buffer",
+            element="float",
+            format="rgba32f",
+            count=1,
+            set=0,
+            binding=binding,
+            ordinal=0,
+        )
+        if len(resources) != 1 or resources[0] != dict(
+            expected, name=resources[0]["name"]
+        ):
+            return (
+                "expected a single RGBA32F uniform texel buffer at t4"
+                if language == "hlsl" and not storage and not output
+                else f"expected a single RGBA32F texel buffer at binding {binding}"
             )
-        except InterfaceChanged as error:
-            return str(error)
-        if layout["group"] != (1, 1, 1):
-            return "expected one Buffer.Load per workgroup"
-        resources = layout.get("resources", [])
-        if translated:
-            if resources:
-                return "unexpected WGSL image or sampler"
-        else:
-            expected = dict(
-                type=vulkan_resources.UNIFORM_TEXEL,
-                dimension="Buffer",
-                element="float",
-                format="rgba32f",
-                count=1,
-                set=0,
-                binding=lowering.IMAGE_SHIFT + 4,
-                ordinal=0,
-            )
-            if len(resources) != 1 or resources[0] != dict(
-                expected, name=resources[0]["name"]
-            ):
-                return "expected a single RGBA32F uniform texel buffer at t4"
-            # Unknown falls back to the host's preferred format. This profile requires
-            # the explicit DXC float4 declaration, including a non-array, sampled view.
-            images = [args for op, args in defined.values() if op == "OpTypeImage"]
-            if len(images) != 1 or images[0][1:] != [
-                "Buffer",
-                "2",
-                "0",
-                "0",
-                "1",
-                "Rgba32f",
-            ]:
-                return "expected an explicit RGBA32F Buffer.Load input"
-            if _texels().size != self.out_count:
-                return "expected exactly 64 RGBA32F texels"
+        # DXC must explicitly declare the RGBA32F view. Rust and desktop GLSL
+        # use formatless reads with the same concrete RGBA32F host descriptor.
+        images = [args for op, args in defined.values() if op == "OpTypeImage"]
+        depth = "0" if language in ("gles", "glsl") else "2"
+        fmt = "Unknown" if language in ("glsl", "rust") else "Rgba32f"
+        if len(images) != 1 or images[0][1:] != [
+            "Buffer",
+            depth,
+            "0",
+            "0",
+            "2" if storage else "1",
+            fmt,
+        ]:
+            return "expected an explicit RGBA32F Buffer.Load input"
+        if _texels(storage).size != BufferLoad.out_count:
+            return "expected exactly 64 RGBA32F texels"
 
-        decorations = {
-            tuple(line.split())
-            for line in text.splitlines()
-            if line.lstrip().startswith(("OpDecorate ", "OpMemberDecorate "))
-        }
-        bindings = {
-            d[3]: d[1] for d in decorations if len(d) == 4 and d[2] == "Binding"
-        }
-        for slot in slots:
-            name = bindings.get(str(slot))
-            if not name or not _matches(defined, decorations, name, slot, translated):
-                return f"unexpected Buffer.Load storage layout at binding {slot}"
-        return ""
+    decorations = {
+        tuple(line.split())
+        for line in text.splitlines()
+        if line.lstrip().startswith(("OpDecorate ", "OpMemberDecorate "))
+    }
+    bindings = {d[3]: d[1] for d in decorations if len(d) == 4 and d[2] == "Binding"}
+    for slot in slots:
+        name = bindings.get(str(slot))
+        if not name or not _matches(
+            defined, decorations, name, slot, language != "hlsl"
+        ):
+            return f"unexpected Buffer.Load storage layout at binding {slot}"
+    return ""
 
 
-def _matches(defined, decorations, name, slot, translated):
-    """A single dense array per binding. DXC uses BufferBlock, Naga uses Block."""
+def readbacks(result, names, data, threads, words, unwritten, assembly):
+    """Preserve the original array and visit every index once with the same modules."""
+    import numpy as np
+
+    if (
+        threads != BufferLoad.threads
+        or words < 4
+        or names != ("iin",)
+        or len(data) != 1
+    ):
+        return None
+    (indices,) = data
+    if (
+        indices.ndim != 1
+        or indices.dtype != np.int32
+        or indices.size < threads
+        or np.any(indices[:threads] < 0)
+        or np.any(indices[:threads] >= threads)
+    ):
+        return None
+    texels = _texels(result.feature == RW_LOAD)
+    if texels.size != BufferLoad.out_count:
+        return None
+    alternate = indices.copy()
+    alternate[:threads] = BufferLoad().inputs()[0]
+
+    def reference(values):
+        expected = np.full(threads * words, unwritten, np.uint32)
+        expected[: BufferLoad.out_count] = (
+            texels.reshape(threads, 4)[values[:threads]].ravel().view(np.uint32)
+        )
+        rule = scalar_operators.identify(
+            CHECK, (result.sources[0], assembly), values, texels, expected
+        )
+        return expected, result.feature.name, expected.size, rule
+
+    return reference(indices), ((alternate,), reference(alternate))
+
+
+def _matches(defined, decorations, name, slot, block_storage):
+    """A single dense array per binding. DXC uses BufferBlock, the other compilers use Block."""
     storage, layout = (
-        ("StorageBuffer", "Block") if translated else ("Uniform", "BufferBlock")
+        ("StorageBuffer", "Block") if block_storage else ("Uniform", "BufferBlock")
     )
     opcode, args = defined.get(name, ("", []))
     if opcode != "OpVariable" or args[1:] != [storage]:
@@ -182,6 +262,13 @@ def _matches(defined, decorations, name, slot, translated):
 
 def verified(record, case, outputs):
     """A single successful compiler invocation does not establish a device result."""
+    return complete(record, case, outputs, BufferLoad.out_count) and (
+        not case.endswith("-native") or BufferLoad().check_native(outputs[case])[0]
+    )
+
+
+def complete(record, case, outputs, length):
+    """Require every dispatched word, including untouched padding."""
     import numpy as np
 
     words = outputs.get(case)
@@ -190,6 +277,5 @@ def verified(record, case, outputs):
         and bool(record["execution"].get("device"))
         and isinstance(words, np.ndarray)
         and words.dtype == np.uint32
-        and words.shape == (BufferLoad.out_count,)
-        and (not case.endswith("-native") or BufferLoad().check_native(words)[0])
+        and words.shape == (length,)
     )
