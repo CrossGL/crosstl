@@ -1,4 +1,4 @@
-"""Storage buffer descriptor arrays in the Vulkan dispatch host."""
+"""Storage and uniform buffer descriptor arrays in the Vulkan dispatch host."""
 
 import json
 import os
@@ -42,8 +42,12 @@ def runner():
         ("7 0.7[0]", "duplicate descriptor binding"),
         ("7[0] 7[1] 0.7", "duplicate descriptor binding"),
         ("1.7[0] 1.7[0]", "duplicate descriptor binding"),
-        ("7[0]:uniform", "only storage buffers"),
-        ("7[0] 7[1]:uniform", "only storage buffers"),
+        ("7[0]:uniform 7[1]", "mixes uniform and storage"),
+        ("7[0] 7[1]:uniform", "mixes uniform and storage"),
+        ("7[0]:uniform 7[2]:uniform", "consecutive elements"),
+        ("7[0]:uniform 0.7:uniform", "duplicate descriptor binding"),
+        ("7[0]:uniform 1:addresses", "address tables"),
+        ("7[0]:uniform:path:0", "bad array buffer size"),
         ("7[0]:addresses", "address tables"),
         ("1:uniform-addresses 7[0]", "address tables"),
         ("7[0] 7[1] 1:addresses", "address tables"),

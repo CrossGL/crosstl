@@ -120,7 +120,7 @@ CASES = [
     (
         "array-of-constant-buffers",
         "struct T { float s; vec4 v @offset(32); };\n ConstantBuffer<T> cbs[2] @binding(0);",
-        "T t = cbs[0]; outp[i] = t.s + t.v.y;",
+        "T t = cbs[0]; outp[i] = t.s + t.v.y; outp[i+1] = cbs[1].s + cbs[1].v.y;",
         {0: 1.0, 36: 2.0},
         3.0,
         [r"%T_placed_std140_block_\d+ 1 Offset 32"],
@@ -129,7 +129,7 @@ CASES = [
         "array-of-hlsl-cbuffers",
         "struct T { float s; vec2 v; };\n"
         " ConstantBuffer<T> cbs[2] @binding(0) @buffer_layout(hlsl_cbuffer);",
-        "outp[i] = cbs[0].s + cbs[0].v.y;",
+        "outp[i] = cbs[0].s + cbs[0].v.y; outp[i+1] = cbs[1].s + cbs[1].v.y;",
         {0: 1.0, 8: 2.0},
         3.0,
         [r"%T_placed_hlsl_cbuffer_block_\d+ 1 Offset 4"],
@@ -239,11 +239,20 @@ def test_spirv_reads_nested_placements_from_the_host_bytes(tmp_path, case):
     constants.write_bytes(_host_bytes(values))
     result_path = tmp_path / "result.bin"
     command = [env["CROSSTL_CONFORMANCE_VKRUN"], str(binary), entry, "1", "1", "1"]
-    command += [
-        f"{binding}:uniform:{constants}"
-        for name, binding in sorted(bindings.items())
-        if not name.startswith("outp")
-    ]
+    # A ConstantBuffer<T>[2] occupies two descriptors at the same binding.
+    # Give the second buffer distinct data so selecting the first twice fails.
+    array = "cbs[2]" in declarations
+    for name, binding in sorted(bindings.items()):
+        if name.startswith("outp"):
+            continue
+        if array:
+            second = tmp_path / "second.bin"
+            second.write_bytes(_host_bytes({k: 4 * v for k, v in values.items()}))
+            command.extend(
+                [f"{binding}[0]:uniform:{constants}", f"{binding}[1]:uniform:{second}"]
+            )
+        else:
+            command.append(f"{binding}:uniform:{constants}")
     command.append(f"{output}:out:{result_path}:16")
     if "@push_constant" in declarations:
         command.append(f"push:{constants}")
@@ -259,8 +268,10 @@ def test_spirv_reads_nested_placements_from_the_host_bytes(tmp_path, case):
     assert result.returncode == 0 and result.stdout.startswith("ok"), (
         result.stdout + result.stderr
     )
-    (value,) = struct.unpack("<f", result_path.read_bytes()[:4])
-    assert value == expected
+    data = result_path.read_bytes()
+    assert struct.unpack_from("<f", data)[0] == expected
+    if array:
+        assert struct.unpack_from("<f", data, 4)[0] == 4 * expected
 
 
 def test_spirv_refuses_an_array_of_std430_constant_buffers_without_placements(tmp_path):
