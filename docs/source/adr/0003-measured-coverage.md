@@ -722,6 +722,19 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+The HLSL and Slang `HitKind()` rows and their two translation pairs retain their storage
+probes. In a second closest-hit shader the three normal components and the unsigned
+query result return through the ray payload. Pack the seven procedural kind bits into
+the low bits of `0x3f800000` before reinterpreting the word as a float. This preserves
+every bit without a subnormal value or integer-to-float rounding. Check that the
+validated SPIR-V reads `HitKindKHR` and writes the packed value into the payload.
+
+The intersection shader reports kind 29 on one launch and 98 on the other. These
+are seven-bit complements, so each bit is set once and clear once.
+Each launch also sends a masked ray that must miss. Compare both replies, the hit and
+miss records and every guard word against the host prediction. The ordinary custom
+attribute check continues to report kind 29 on both launches.
+
 The Vulkan `discard` probe checks the 4×4 RGBA32F image and the D32 depth attachment.
 Fragments in the left half must leave both clears intact. The right half must store
 the expected color and the raster depth of 0.375. Writing the background color

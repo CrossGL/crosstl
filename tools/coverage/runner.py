@@ -35,6 +35,7 @@ from . import (
     tint,
     validators,
     vulkan_geometry,
+    vulkan_hits,
     vulkan_mesh,
     vulkan_projections,
     vulkan_sampling,
@@ -616,6 +617,14 @@ def _with_sources(
 
 def _graphics_sources(result: Result, native: str, translated: str) -> Result:
     """Keep both original programs and require the visible companion when applicable."""
+    if result.feature.name == vulkan_hits.KIND and execution.vulkan_draws.accepts(
+        result
+    ):
+        from .templates import rays
+
+        return _draw_sources(
+            result, "closest-hit", vulkan_hits.KIND, rays.hit_kind, "", ""
+        )
     mesh = result.feature.name in vulkan_mesh.WITH_CONTROL
     strip = result.feature.name in vulkan_geometry.STRIPS
     companion = execution.vulkan_draws.FRAGMENT_CONTROLS.get(result.feature.name)
