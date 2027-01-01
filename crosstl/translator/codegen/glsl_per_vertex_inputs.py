@@ -79,17 +79,23 @@ def _stage_declarations(program, stage, name):
 def sized_per_vertex_inputs(codegen, program) -> str:
     """The declarations of distances that the stages of ``program`` need, or an empty string."""
     only = normalize_stage_name(codegen.current_target_stage)
-    stages = getattr(program, "stages", None) or {}
+    # A StageMap can have several entries of one kind. Count the actual
+    # stages, and leave compute kernels out of these full-tree searches.
+    stages = [
+        (normalize_stage_name(kind), stage)
+        for kind, stage in (getattr(program, "stages", None) or {}).items()
+    ]
+    if only == "compute" or not any(name != "compute" for name, _ in stages):
+        return ""
     if len(stages) == 1:
         # A program of one stage may keep its functions outside the stage.
-        ((kind, stage),) = stages.items()
+        name, stage = stages[0]
         constant = _constant_arrays(program)
         if _sized_blocks(program, constant) - _sized_blocks(stage, constant):
-            return _stage_declarations(program, program, normalize_stage_name(kind))
+            return _stage_declarations(program, program, name)
     code = ""
-    for kind, stage in stages.items():
-        name = normalize_stage_name(kind)
-        if only is not None and name != only:
+    for name, stage in stages:
+        if name == "compute" or (only is not None and name != only):
             continue
         declared = _stage_declarations(program, stage, name)
         if declared:
