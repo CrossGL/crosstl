@@ -1896,6 +1896,7 @@ def _operator_failure(name="unsigned-comparison"):
     products = {
         "matrix-negation": ("c99498b0", "4a800000", "negated matrix components"),
         "vector-scalar-product": ("405242a7", "42000000", "vector-scalar products"),
+        "vector-array": ("45332b9c", "4b800000", "vector array components"),
         "vector-unary-operators": ("499118f8", "4b800000", "vector unary components"),
         "vector-scalar-arithmetic": (
             "4a7371ff",
@@ -1914,7 +1915,7 @@ def _operator_failure(name="unsigned-comparison"):
         expected, actual, rule = products[name]
         return _supported(
             name,
-            category="operator",
+            category="type" if name == "vector-array" else "operator",
             unrun=[
                 "on vulkan-lavapipe, its native probe diverged from the expected output\n"
                 f"the native {name} wrote 0x{actual} at word 63, "
@@ -2081,6 +2082,7 @@ def _operator_failure(name="unsigned-comparison"):
         "matrix-negation",
         "vector-scalar-product",
         "vector-scalar-arithmetic",
+        "vector-array",
         "vector-unary-operators",
     ],
 )
@@ -2282,6 +2284,7 @@ def test_identical_source_text_with_different_vulkan_layouts_needs_two_checks():
         ("matrix-negation", 64, "c99498b0", "4a800000"),
         ("vector-scalar-product", 64, "405242a7", "42000000"),
         ("vector-scalar-arithmetic", 64, "4a7371ff", "4b800000"),
+        ("vector-array", 64, "45332b9c", "4b800000"),
         ("vector-unary-operators", 64, "499118f8", "4b800000"),
         ("matrix-compound-assignment", 64, "4b2f54d3", "4b800000"),
         ("matrix-product", 64, "43300000", "45000000"),
