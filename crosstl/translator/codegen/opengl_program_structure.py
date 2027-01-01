@@ -1393,14 +1393,16 @@ class OpenGLProgramStructureMixin:
         )
         if immutable:
             code = with_immutable_storage_header(code, immutable)
-        code = with_glsl_fixed_samplers(
-            code,
-            fixed_sampler_records(ast),
-            getattr(self, "combined_sampler_pairs", ()),
-            ast,
-            self.stage_function_names(ast, target_stage),
-            self.glsl_module_identifier_name,
-        )
+        fixed_samplers = fixed_sampler_records(ast)
+        if fixed_samplers:
+            code = with_glsl_fixed_samplers(
+                code,
+                fixed_samplers,
+                getattr(self, "combined_sampler_pairs", ()),
+                ast,
+                self.stage_function_names(ast, target_stage),
+                self.glsl_module_identifier_name,
+            )
         return with_dispatch_region_header(code, region)
 
     def _generate_program(self, ast, target_stage=None):
