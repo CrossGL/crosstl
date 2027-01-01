@@ -18,6 +18,7 @@ from crosstl.translator.codegen.hlsl_glsl_tessellation import (
 from tests.test_translator.test_hlsl_glsl_tessellation import (
     DXC_CASES,
     QUAD_CONTROL,
+    QUAD_EVALUATION,
     REFUSED_CONTROL,
 )
 
@@ -39,6 +40,13 @@ def test_control_stage_becomes_a_hull_shader(tmp_path):
     assert "gl_TessLevel" not in code and "gl_InvocationID" not in code
 
 
+def test_domain_stage_reads_the_primitive_number(tmp_path):
+    code = _slang(tmp_path, QUAD_EVALUATION, ".tese")
+    primitive = re.search(r"uint (\w+)\s*:\s*SV_PrimitiveID", code)
+    assert primitive, code
+    assert f"output.primitive = int({primitive[1]});" in code
+
+
 @pytest.mark.skipif(shutil.which("slangc") is None, reason="slangc is not installed")
 @pytest.mark.parametrize("target", ["hlsl", "spirv"])
 @pytest.mark.parametrize(
@@ -48,9 +56,9 @@ def test_control_stage_becomes_a_hull_shader(tmp_path):
 )
 def test_slangc_compiles_every_stage(tmp_path, source, suffix, entries, target):
     code = _slang(tmp_path, source, suffix)
-    if target == "spirv" and "SV_PrimitiveID" in code:
+    if target == "spirv" and source == QUAD_CONTROL and "SV_PrimitiveID" in code:
         # slangc 2026.20 takes only the two patches as parameters of a patch-constant function for SPIR-V (E57002).
-        pytest.skip("slangc cannot compile the primitive number to SPIR-V")
+        pytest.skip("slangc rejects the primitive number on a patch-constant function")
     path = tmp_path / "out.slang"
     path.write_text(code, encoding="utf-8")
     for profile, _ in entries:
@@ -67,6 +75,15 @@ def test_slangc_compiles_every_stage(tmp_path, source, suffix, entries, target):
             text=True,
         )
         assert result.returncode == 0, f"{result.stderr}\n{code}"
+        if (
+            target == "spirv"
+            and source == QUAD_EVALUATION
+            and shutil.which("spirv-dis")
+        ):
+            assembly = subprocess.check_output(
+                ["spirv-dis", "--raw-id", str(tmp_path / "out.bin")], text=True
+            )
+            assert "BuiltIn PrimitiveId" in assembly
 
 
 @pytest.mark.parametrize("reason", sorted(REFUSED_CONTROL))
