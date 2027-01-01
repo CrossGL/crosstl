@@ -10,7 +10,19 @@ from __future__ import annotations
 
 from .wgsl_must_use import WGSL_MUST_USE_BUILTINS
 
-__all__ = ["WGSL_BUILTIN_FUNCTIONS"]
+__all__ = ["WGSL_BUILTIN_FUNCTIONS", "WGSL_MATH_ALIASES"]
+
+# These names map to a different built-in spelling after the call has
+# been resolved, so a user overload can keep the original identifier.
+WGSL_MATH_ALIASES = {
+    "faceforward": "faceForward",
+    "inversesqrt": "inverseSqrt",
+    "fabs": "abs",
+    "lerp": "mix",
+    "rsqrt": "inverseSqrt",
+    # WGSL round() rounds halfway cases to the nearest even integer.
+    "roundEven": "round",
+}
 
 # Built-in functions that are not ``@must_use``: atomics, barriers and textureStore (WGSL, "Built-in Functions").
 _EFFECT_BUILTINS = frozenset(

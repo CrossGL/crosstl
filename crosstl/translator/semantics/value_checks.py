@@ -328,11 +328,14 @@ def check_values(program, report, entry_point=None, *, lowering=False):
             # match by name. WGSL already maps aliases like lerp to a distinct
             # built-in (mix), and escapes a shadowing declaration with "_".
             if report.target == "wgsl":
-                from ..codegen.wgsl_codegen import WGSLCodeGen
+                from ..codegen.wgsl_builtin_functions import WGSL_MATH_ALIASES
 
-                aliases = WGSLCodeGen.FUNCTION_NAME_MAP
-                names = {name for name in names if aliases.get(name, name) == name}
-                rename_functions(program, names, by_arity=True, suffix="_")
+                rename_functions(
+                    program,
+                    names.difference(WGSL_MATH_ALIASES),
+                    by_arity=True,
+                    suffix="_",
+                )
             else:
                 rename_functions(program, names, by_arity=True)
 
