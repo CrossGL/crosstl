@@ -319,6 +319,15 @@ class _Probe:
         if self.shared_reference:
             return self.source
         if (
+            {self.source, self.language} == {"gles", "glsl"}
+            and (self.category, self.name) == ("function", gles_fences.COUNTER)
+            and self.runtime == execution.opengl_pairs.device(
+                self.source, self.language
+            )
+            and _reference_check(self.reason)
+        ):
+            return self.source
+        if (
             self.source == hlsl_texels.LOAD.language
             and self.language == "wgsl"
             and self.category == hlsl_texels.LOAD.category
@@ -1123,6 +1132,15 @@ def _companion_device(probe: _Probe, reason: str) -> str:
     if probe.category != "function":
         return ""
     devices = execution.opengl_pairs.DEVICES
+    if (
+        {source, target} == {"gles", "glsl"}
+        and probe.name == gles_fences.COUNTER
+        and header in {
+            "the fence exchange did not translate",
+            "the translated fence exchange failed validation",
+        }
+    ):
+        return execution.opengl_pairs.device(source, target)
     if (
         header == "the fence exchange did not translate"
         and not source

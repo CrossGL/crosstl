@@ -3296,6 +3296,16 @@ def run(
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
     for index, result in enumerate(results):
+        if (
+            result.outcome == "supported"
+            and opengl_pairs.counter_fence(result.feature)
+            and opengl_pairs.applies(result)
+        ):
+            # An older replay can have lost its companion. Never reuse its verdict.
+            result = replace(
+                result, runtime="", linked="", withheld="", runtime_failures={}
+            )
+            results[index] = result
         if hlsl_texels.accepts(result) and result.outcome == "supported":
             result = replace(
                 result, runtime="", withheld="", unrun="", runtime_failures={}

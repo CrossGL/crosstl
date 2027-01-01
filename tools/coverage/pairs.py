@@ -762,6 +762,50 @@ def _direct_compute(row, probe):
     )
 
 
+def _counter_fence_pair(row, probe, translated, verdict):
+    """Validate both original fences and translate a two-lane counter exchange separately."""
+    from . import gles_fences
+
+    f, target = row.feature, row.into
+    source = f.language
+    row = replace(row, sources=(probe.source, translated))
+    original = runner._validated(
+        source, probe.source, "compute", probe.entry, validators.GLSL_TREE
+    )
+    if not original.accepted:
+        return replace(row, unrun=f"the native fence failed validation\n{original.log}")
+    gap = runner._check_glsl_fence(
+        row, original.log, native=True
+    ) or runner._check_glsl_fence(row, verdict.log, native=False)
+    if gap:
+        return gap
+    exchange = gles_fences.source(f.name, probes.DIALECTS[source])
+    folder = f"to-{target}"
+    runner._keep(f, folder, source, "exchange.comp", exchange)
+    checked = runner._validated(source, exchange, "compute", probe.entry)
+    if not checked.accepted:
+        return replace(
+            row, unrun=f"the native fence exchange failed validation\n{checked.log}"
+        )
+    try:
+        other = runner.translate(
+            exchange,
+            probe.suffix,
+            runner.OUTPUT_BACKENDS[target],
+            runner.INPUT_BACKENDS[source],
+            **runner.probe_options(f),
+        )
+    except (runner.Broken, runner.Refused) as error:
+        return replace(row, unrun=f"the fence exchange did not translate\n{error}")
+    runner._keep(f, folder, source, "translated-exchange.comp", other)
+    checked = runner._validated(target, other, "compute")
+    if not checked.accepted:
+        return replace(
+            row, unrun=f"the translated fence exchange failed validation\n{checked.log}"
+        )
+    return replace(row, companion_sources=(exchange, other))
+
+
 def _sampler_pair(row: Result, probe: probes.Probe, translated: str) -> Result:
     """Keep the validated storage probe. A second translation tests nonzero offsets and implicit LOD."""
     from . import gles_fragment_textures
@@ -895,7 +939,15 @@ def run_pair(
     if not validators.available(target, partner.target):
         tool = validators.missing(target, partner.target) or validators.TOOLS[target]
         return result("untested", f"{tool} is not installed")
-    verdict = runner._validated(target, translated, stage, "", partner.target)
+    counter_fence = (
+        {source, target} == {"glsl", "gles"}
+        and feature.language == source
+        and not driver
+        and execution.opengl_pairs.counter_fence(feature)
+        and partner == replace(feature, language=target)
+    )
+    profile = validators.GLSL_TREE if counter_fence else partner.target
+    verdict = runner._validated(target, translated, stage, "", profile)
     if not verdict.accepted:
         fallback = _fallback_target(feature, target, partner)
         if fallback:
@@ -950,6 +1002,8 @@ def run_pair(
             and opengl_sampler_pairs.supports(partner)
         ):
             return _sampler_pair(result("supported"), probe, translated)
+    if counter_fence:
+        return _counter_fence_pair(result("supported"), probe, translated, verdict)
     if stage != "compute":
         checked = result("supported")
         if (
