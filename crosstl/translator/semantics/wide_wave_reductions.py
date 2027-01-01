@@ -9,7 +9,7 @@ a loop that reads the value of every lane. :mod:`.wide_lane_moves` writes those 
 from __future__ import annotations
 
 from .. import ast as A
-from .lane_reads import wave_operand_type
+from .lane_reads import wave_operand_type, wave_operation_names
 from .partitioned_waves import lower_partitioned_wave_operations
 from .scoped_walk import ScopedWalker
 from .wide_lane_moves import WIDE_KINDS, move_wide_lanes_as_words
@@ -53,7 +53,9 @@ def lower_wide_waves(program, target) -> None:
     kinds = WIDE_KINDS.get(str(target or "").lower())
     if kinds is None or not isinstance(program, A.ShaderNode):
         return
-    if not any(isinstance(node, A.WaveOpNode) for node in program.walk()):
+    operations = set(wave_operation_names(program))
+    if _PARTITIONED.keys().isdisjoint(operations):
+        move_wide_lanes_as_words(program, target, operations=operations)
         return
     waves = _WideWaves(program, kinds)
     waves.run_program()
@@ -65,4 +67,6 @@ def lower_wide_waves(program, target) -> None:
         node.arguments.append(active)
     if waves.found:
         lower_partitioned_wave_operations(program, target, wide=waves.found)
-    move_wide_lanes_as_words(program, target)
+        # The new partition helpers can contain additional lane reads.
+        operations = None
+    move_wide_lanes_as_words(program, target, operations=operations)
