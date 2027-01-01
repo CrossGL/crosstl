@@ -707,6 +707,37 @@ def _runtime_cell(target, *features, source="spirv"):
     }
 
 
+def test_only_confirmed_buffer_load_reference_failures_belong_to_hlsl():
+    host = "vulkan-lavapipe"
+    failed = f"on {host}, its native probe diverged from the expected output\nnative Buffer.Load lane 0, texel 11, component 0: expected 0x3ee00000, observed 0x40440000"
+    target = f"on {host}, the translation did not run (harness-error)\nTranslation not dispatched: unexpected Buffer.Load storage layout at binding 4"
+
+    def observed(reason="", *, other="wgsl", name="Buffer.Load", **fields):
+        feature = _supported(
+            name, category="method", unrun=[reason] if reason else [], **fields
+        )
+        return _matrix(_runtime_cell(other, feature, source="hlsl"))
+
+    (finding,) = observed(failed).findings
+    assert finding.key == f"pair-check/hlsl/runtime/{host}"
+    assert items_of(finding.body) == {f"runtime/{host}/hlsl/wgsl/method/Buffer.Load"}
+    issue = _issue(finding)
+    assert not _plan(observed(failed), issue)
+    assert not _plan(observed(), issue)
+    assert not _plan(observed(runtime="d3d12-warp"), issue)
+    assert not _plan(observed(runtime=host, other="rust"), issue)
+    assert _plan(observed(runtime=host), issue)[0].kind == "close"
+    assert observed(target).findings[0].key == f"pair-check/wgsl/runtime/{host}"
+    assert (
+        observed(failed, name="RWBuffer.Load").findings[0].key
+        == f"pair-check/wgsl/runtime/{host}"
+    )
+    assert (
+        observed(failed, other="rust").findings[0].key
+        == f"pair-check/rust/runtime/{host}"
+    )
+
+
 def test_desktop_sampler_reference_needs_both_draws_to_recover():
     from tools.coverage import execution, opengl_sampler_pairs
 

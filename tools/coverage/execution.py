@@ -119,6 +119,7 @@ from . import (
     glsl_opencl_desktop,
     half_words,
     hlsl_barrier,
+    hlsl_texels,
     lanes,
     lowering,
     memory_fences,
@@ -1765,6 +1766,10 @@ def _execute(
         dst_reference = None
         matrix_reference = None
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        texel = isinstance(receiver, hlsl_texels.BufferLoad)
+        if texel and runtime != "vulkan-lavapipe":
+            skipped[index] = "the typed Buffer.Load probe requires lavapipe"
+            continue
         heap = isinstance(receiver, SlangHeapProbe)
         if heap and runtime != "vulkan-lavapipe":
             skipped[index] = "the descriptor probe requires lavapipe with storage-buffer array indexing"
@@ -2140,8 +2145,15 @@ def _execute(
             paths.append(path)
         repeated = isinstance(receiver, RepeatedProbe)
         profiled = via_spirv and repeated
-        checked_layout = profiled or (via_spirv and rust_runtime_arrays.accepts(result))
-        if checked_layout:
+        checked_layout = (
+            profiled or texel or (via_spirv and rust_runtime_arrays.accepts(result))
+        )
+        if texel:
+            native_error, changed = (
+                receiver.layout_error(path, text, _spirv_buffers(text)[0], translated)
+                for path, text, translated in zip(paths, texts, (False, True))
+            )
+        elif checked_layout:
             native_error, changed = (
                 (
                     gles_vulkan.layout_error(
@@ -2158,6 +2170,7 @@ def _execute(
                 )
                 for path, text, translated in zip(paths, texts, (False, True))
             )
+        if checked_layout:
             if native_error:
                 skipped[index] = f"its native probe did not run (harness-error)\nUnexpected Vulkan interface: {native_error}"
                 continue
@@ -2390,10 +2403,12 @@ def _judge(
             and lanes.checked_group_barrier(result.feature)
         )
     )
+    texel = via_spirv and hlsl_texels.accepts(result)
     withheld = rebound and (
         lost_barrier
         or lost_fence
         or gles_vulkan.accepts(result)
+        or texel
         or (via_spirv and rust_runtime_arrays.accepts(result))
     )
     if not native or (not translated and not withheld):
@@ -2410,6 +2425,33 @@ def _judge(
         )
     if webgpu_words is None and native["outcome"] != "preserved":
         return replace(result, unrun=_unran("its native probe", native))
+    if texel:
+        for role, record in (("native", native), ("translated", translated)):
+            if (
+                record
+                and record["outcome"] == "preserved"
+                and not hlsl_texels.verified(record, f"{index:05d}-{role}", outputs)
+            ):
+                return replace(
+                    result, unrun=f"missing verified {role} Buffer.Load readback"
+                )
+        if (
+            translated
+            and translated["outcome"] == "preserved"
+            and (
+                rebound
+                or native["execution"]["device"] != translated["execution"]["device"]
+            )
+        ):
+            return replace(result, unrun="conflicting Buffer.Load dispatch evidence")
+        if translated and translated["outcome"] == "interface-changed":
+            rebound = translated.get("message") or "Unexpected Buffer.Load interface"
+        if rebound:
+            # The translation was not launched. A different storage representation
+            # may still be equivalent, so leave its checker verdict open.
+            return replace(
+                result, unrun=f"the translation did not run (harness-error)\n{rebound}"
+            )
     if glsl_exchange:
         host = "opengl-llvmpipe" if desktop else "vulkan-lavapipe"
         for role, record in (("native", native), ("translated", translated)):
@@ -3122,6 +3164,11 @@ def run(
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
     for index, result in enumerate(results):
+        if hlsl_texels.accepts(result) and result.outcome == "supported":
+            result = replace(
+                result, runtime="", withheld="", unrun="", runtime_failures={}
+            )
+            results[index] = result
         if not _attempted(result) or not executable(result):
             if result.outcome == "supported" and ray_addresses.synthetic_address(
                 result.feature

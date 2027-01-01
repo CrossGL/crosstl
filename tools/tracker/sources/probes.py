@@ -28,6 +28,7 @@ from tools.coverage import (
     gles_samplers,
     gles_shared,
     glsl_fences,
+    hlsl_texels,
     ir,
     linking,
     pairs,
@@ -266,6 +267,15 @@ class _Probe:
     @property
     def checker(self) -> str:
         if self.shared_reference:
+            return self.source
+        if (
+            self.source == hlsl_texels.LOAD.language
+            and self.language == "wgsl"
+            and self.category == hlsl_texels.LOAD.category
+            and self.name == hlsl_texels.LOAD.name
+            and self.runtime == "vulkan-lavapipe"
+            and _reference_check(self.reason)
+        ):
             return self.source
         # These Vulkan checks verify the native output independently of the
         # target. Each target still needs its own comparison to recover.

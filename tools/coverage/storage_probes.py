@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from . import gles_vulkan, rust_runtime_arrays, slang_heaps
+from . import gles_vulkan, hlsl_texels, rust_runtime_arrays, slang_heaps
 from .model import DIRECTIONS, PAIR, Result
 from .slang_aligned import aligned_word
 
@@ -519,6 +519,7 @@ BufferProbe = (
     | RepeatedProbe
     | SlangWordProbe
     | slang_heaps.SlangHeapProbe
+    | hlsl_texels.BufferLoad
 )
 
 
@@ -526,6 +527,8 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
     """Use only probes with known operations and layouts on both ends."""
     if via_spirv and gles_vulkan.accepts(result):
         return RepeatedProbe(result.feature.name)
+    if via_spirv and hlsl_texels.accepts(result):
+        return hlsl_texels.BufferLoad()
     if via_spirv and rust_runtime_arrays.accepts(result):
         return ReadProbe.indexed(8, result.direction, unsigned=True)
     feature = result.feature

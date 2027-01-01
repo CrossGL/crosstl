@@ -402,6 +402,13 @@ integer results and negating the finite float makes this store distinguishable f
 memory. The host checks both successful and unsuccessful comparisons, every prior value and
 the remaining padding against the initial buffer. These launches do not test contention.
 
+The HLSL to WGSL `Buffer.Load` pair compares two views of the same 64 RGBA32F texels
+on lavapipe. DXC binds a uniform texel buffer for `t4`. WGSL uses a read-only storage
+array of four-component vectors at binding 4. Both shaders read the same permutation of
+signed indices and write all 256 component words. The host checks the native result
+against the original texels before comparing the WGSL words bit for bit. An unverified
+layout or an incomplete readback leaves the pair unmeasured.
+
 For 64-bit and floating-point atomics on HLSL's `RWByteAddressBuffer`, the Windows WARP
 worker reads the receiver as well as the ordinary result. A method without a return
 value writes a constant zero to the result buffer. Each of two
