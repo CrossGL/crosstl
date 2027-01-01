@@ -5,6 +5,26 @@ The Vulkan SPIR-V backend covers CrossGL-to-SPIR-V text generation and Vulkan
 SPIR-V-style source import. It is selected through the canonical ``vulkan``
 target/source name or the ``spirv`` and ``spv`` aliases.
 
+Choosing the Vulkan environment
+-------------------------------
+
+When assembling for Vulkan 1.2 or 1.3, select the matching output profile.
+For example, these commands translate, assemble and validate a compute shader
+for Vulkan 1.2.
+
+.. code-block:: console
+
+   $ crosstl translate kernel.cgl --backend vulkan1.2 -o kernel.spvasm
+   $ spirv-as --target-env vulkan1.2 kernel.spvasm -o kernel.spv
+   $ spirv-val --target-env vulkan1.2 kernel.spv
+
+Use ``vulkan1.3`` in all three commands for Vulkan 1.3. The same names work
+as the ``backend`` argument to ``crosstl.translate``. The assembler selects
+SPIR-V 1.5 for Vulkan 1.2 and SPIR-V 1.6 for Vulkan 1.3. Both profiles use
+``StorageBuffer`` with ``Block`` for storage buffers and list the global variables
+used by each entry point in its interface. The existing ``vulkan``, ``spirv``
+and ``spv`` targets keep their default output.
+
 Pipeline
 --------
 
