@@ -274,7 +274,6 @@ from .structure_callees import functions_called_by_structures, structures_that_c
 from .swizzle_types import infer_swizzle_type
 from .template_argument_text import literal_template_arguments
 from .template_carried_reachability import template_carried_reachable_spans
-from .template_constants import unresolved_constant_references
 from .template_template_parameters import (
     flatten_template_template_parameters,
     template_argument_user_names,
@@ -3200,31 +3199,11 @@ class MetalPreprocessor(
         )
         resolved_calls: List[Tuple[str, List[str], Tuple[int, int]]] = []
         for function_name, template_arguments, span in calls:
-            visible_local_constants = self._local_integral_constant_bindings_at(
-                local_integral_constants,
-                span[0],
-            )
-            resolved_arguments = self._resolve_template_argument_types_at(
+            resolved_arguments = self._resolve_template_arguments_at(
                 template_arguments,
                 local_type_aliases,
                 span[0],
-                self._visible_local_declared_types(visible_local_constants),
-            )
-            local_constants = {
-                name: binding.value
-                for name, binding in visible_local_constants.items()
-                if binding.value is not None
-            }
-            if local_constants:
-                resolved_arguments = [
-                    self._substitute_template_argument_static_constants(
-                        argument,
-                        local_constants,
-                    )
-                    for argument in resolved_arguments
-                ]
-            resolved_arguments = self._select_conditional_template_arguments(
-                resolved_arguments
+                local_integral_constants,
             )
             unresolved_constexpr_calls: Set[str] = set()
             constexpr_resolved_arguments: List[str] = []
@@ -3247,13 +3226,8 @@ class MetalPreprocessor(
                 # source so the residual-template diagnostic remains fail-closed.
                 continue
             resolved_arguments = constexpr_resolved_arguments
-            unresolved_local_constants = unresolved_constant_references(
-                resolved_arguments,
-                (
-                    name
-                    for name, binding in visible_local_constants.items()
-                    if binding.unresolved
-                ),
+            unresolved_local_constants = self._unresolved_template_constants_at(
+                resolved_arguments, local_integral_constants, span[0]
             )
             if unresolved_local_constants:
                 requested_signature = self._template_specialization_signature(
@@ -3530,39 +3504,11 @@ class MetalPreprocessor(
             ):
                 resume = j + 1
                 continue
-            visible_local_constants = self._local_integral_constant_bindings_at(
-                local_integral_constants,
-                i,
+            template_arguments = self._resolve_template_arguments_at(
+                template_arguments, local_type_aliases, i, local_integral_constants
             )
-            template_arguments = self._resolve_template_argument_types_at(
-                template_arguments,
-                local_type_aliases,
-                i,
-                self._visible_local_declared_types(visible_local_constants),
-            )
-            local_constants = {
-                name: binding.value
-                for name, binding in visible_local_constants.items()
-                if binding.value is not None
-            }
-            if local_constants:
-                template_arguments = [
-                    self._substitute_template_argument_static_constants(
-                        argument,
-                        local_constants,
-                    )
-                    for argument in template_arguments
-                ]
-            template_arguments = self._select_conditional_template_arguments(
-                template_arguments
-            )
-            unresolved_local_constants = unresolved_constant_references(
-                template_arguments,
-                (
-                    name
-                    for name, binding in visible_local_constants.items()
-                    if binding.unresolved
-                ),
+            unresolved_local_constants = self._unresolved_template_constants_at(
+                template_arguments, local_integral_constants, i
             )
             if unresolved_local_constants:
                 requested_signature = self._template_specialization_signature(
