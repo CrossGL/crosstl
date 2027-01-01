@@ -468,7 +468,8 @@ void main() {{
     ],
 )
 @pytest.mark.parametrize(
-    "route", ["layer", "viewport-index", "view-index", "stencil-export"]
+    "route",
+    ["layer", "viewport-index", "view-index", "stencil-export", "helper-invocation"],
 )
 def test_unsupported_routing_combinations_never_reach_the_device(changes, route):
     with pytest.raises(ValueError, match="layer or viewport"):

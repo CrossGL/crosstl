@@ -447,7 +447,7 @@ def execute_vulkan_draw(job):
         route and (colors != 1 or point or depth or reader is not None)
     ):
         raise ValueError(
-            "A vertex, geometry, multiview, stencil, layer, viewport or helper draw requires one single-sample color attachment"
+            "A vertex, geometry, multiview, stencil, helper, layer or viewport draw requires one single-sample color attachment"
         )
     layers = 1
     mode = "--draw" if colors == 1 else "--draw-mrt"
