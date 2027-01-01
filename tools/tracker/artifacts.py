@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from tools.coverage.github import GitHubError
 
+from . import coverage_bundle
 from .client import GitHub
 
 
@@ -117,7 +118,11 @@ def newest(source: Source, github: GitHub, output: Path) -> None:
     )
 
 
-if __name__ == "__main__":
-    client = GitHub(os.environ["GITHUB_REPOSITORY"])
+def collect(output: Path, client: GitHub) -> None:
+    coverage_bundle.collect(output)
     for source in SOURCES:
-        newest(source, client, Path(sys.argv[1]))
+        newest(source, client, output)
+
+
+if __name__ == "__main__":
+    collect(Path(sys.argv[1]), GitHub(os.environ["GITHUB_REPOSITORY"]))

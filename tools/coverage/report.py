@@ -22,6 +22,7 @@ the reference but withheld the unsafe translation. Only actual comparisons contr
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import re
 import subprocess
@@ -866,6 +867,8 @@ def _linked(
     directory: Path,
     pattern: re.Pattern = FEATURE_FILE,
     owners: tuple[str, str] = ("language", "direction"),
+    *,
+    expected_sha256: str | None = None,
 ) -> dict:
     """``entry``, a backend or a matrix cell, with the rows of the feature file it names, read from ``directory``.
 
@@ -878,7 +881,13 @@ def _linked(
     path = (base / name).resolve()
     if not path.is_relative_to(base):
         raise ValueError(f"{name} leads outside {directory}")
-    stored = json.loads(path.read_text(encoding="utf-8"))
+    raw = path.read_bytes()
+    if (
+        expected_sha256 is not None
+        and hashlib.sha256(raw).hexdigest() != expected_sha256
+    ):
+        raise ValueError(f"{name} changed after collection")
+    stored = json.loads(raw.decode("utf-8"))
     owner = tuple(stored.get(field) for field in owners)
     if owner != tuple(entry.get(field) for field in owners):
         raise ValueError(f"{name} holds the features of {owner[0]} {owner[1]}")
