@@ -235,12 +235,16 @@ class RustProgramAnalysisMixin:
                 resources[name] = builtin
                 continue
             interface = self.rust_gpu_interface_info(node, type_name)
-            if interface is not None:
-                resources[name] = interface
-                continue
-            if not self.can_promote_rust_entry_resource(node, type_name):
-                continue
-            resources[name] = {"node": node, "type_name": type_name}
+            if interface is None:
+                if not self.can_promote_rust_entry_resource(node, type_name):
+                    continue
+                interface = {"node": node, "type_name": type_name}
+            resources[name] = interface
+            # Assign slots in declaration order, before each entry drops the
+            # parameters it does not use. Dropping one must not redirect a
+            # later buffer's writes to its slot.
+            if interface.get("kind") in (None, STORAGE_SLICE_KIND, UNIFORM_VALUE_KIND):
+                self.rust_resource_binding_info(node, interface["type_name"])
         for name, info in {
             **builtin_input_infos(ast),
             **workgroup_size_infos(ast),

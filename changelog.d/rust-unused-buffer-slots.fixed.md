@@ -1,0 +1,1 @@
+Rust output keeps the binding slots of unused buffers when assigning the next automatic binding. An entry point that skipped an input could previously overwrite it instead of writing to its output buffer.
