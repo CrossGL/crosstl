@@ -150,17 +150,26 @@ OpLabel OpFunctionEnd OpReturn OpCompositeConstruct OpCompositeExtract
 """.split())
 
 
-def expected(seed):
+def expected(seed, *, plain=False):
     """Eight returned words, guards, then both invocation records and their guards."""
     sign = -1 if seed & 0x80000000 else 1
     colors = [
         [seed, *map(_word, (sign * -12.5, sign * 6.75, sign * 2.5))],
         list(map(_word, (sign * -6.5, sign * 8.25, sign * -2.8125, sign * 13.5))),
     ]
+    initial = [tuple(map(_word, (-63.0, 32.0, 19.0, -21.0)))] * 2
+    if plain:
+        # A constant opaque black reply must replace the incoming payload
+        # completely in both slots, even when the seed changes sign.
+        colors = [(0, 0, 0, _word(1))] * 2
+        initial = [
+            (seed, _word(-7.5), _word(6.75), _word(-19.0)),
+            (_word(3.25), seed, _word(-12.5), _word(4.875)),
+        ]
     words = [*colors[0], *colors[1], *range(0x4E880008, 0x4E88000C), seed, 2]
     for slot, color in enumerate(colors):
         words.extend((slot, 0, 0, 2, 1, 1))
-        words.extend(map(_word, (-63.0, 32.0, 19.0, -21.0)))
+        words.extend(initial[slot])
         words.extend(color)
     return (*words, *range(0x3C88001E, 0x3C880022))
 

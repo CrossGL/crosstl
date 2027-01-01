@@ -262,7 +262,7 @@ def _compile(
     else:
         target = (
             "miss"
-            if stage == "miss"
+            if stage in ("miss", "plain-miss")
             else vulkan_hits.STAGES.get(stage, "ray-generation")
         )
         text, reason = lower(language, source, "", target)
@@ -294,6 +294,7 @@ def _rust_module(folder, source, profile, stage, scene_first):
         "payload": rustgpu.PAYLOAD_CORE,
         "report": rustgpu.REPORT_CORE,
         "attributes": rustgpu.ATTRIBUTES_CORE,
+        "plain-miss": rustgpu.MISS_CORE,
     }
     if (
         stage not in profiles
@@ -334,7 +335,7 @@ def _inspect(binary, *, rust, stage="callable", scene_first=False):
         return None, _failure(f"Cannot inspect the ray shader\n{report.log[:400]}")
     try:
         text = module.read_text()
-        if stage in vulkan_hits.STAGES:
+        if stage in vulkan_hits.STAGES or stage == "plain-miss":
             return (binary, vulkan_hits.entry(text, stage, rust=rust)), {}
         if stage == "payload":
             symbol, query = vulkan_payloads.entry(
@@ -384,10 +385,12 @@ def _readback(runtime, launches, records, *, stage="callable"):
     """A discrepancy is only a measurement after both replies from the same device."""
     import numpy as np
 
-    output_words = 12 if stage == "miss" or stage in vulkan_hits.STAGES else 8
+    audit_name = "miss" if stage == "plain-miss" else stage
+    output_words = 12 if audit_name == "miss" or stage in vulkan_hits.STAGES else 8
     oracle = {
         "callable": expected,
         "miss": vulkan_misses.expected,
+        "plain-miss": lambda seed: vulkan_misses.expected(seed, plain=True),
         "payload": vulkan_payloads.expected,
         "report": lambda seed: vulkan_hits.expected("report", seed),
         "attributes": lambda seed: vulkan_hits.expected("attributes", seed),
@@ -423,7 +426,7 @@ def _readback(runtime, launches, records, *, stage="callable"):
             )
         identity = device
         output = job.parent / "caller.bin"
-        audit = job.parent / f"{stage}.bin"
+        audit = job.parent / f"{audit_name}.bin"
         if not output.is_file() or not audit.is_file():
             return None, _failure(f"Missing caller result or {stage} trace")
         data = output.read_bytes()
@@ -460,6 +463,7 @@ def _fixtures(root, stage, fixture):
     sources = {
         "callable": [("rcall", vulkan_callable.SHADER)],
         "miss": [("rgen", vulkan_miss.CALLER)],
+        "plain-miss": [("rgen", vulkan_miss.PLAIN_CALLER)],
         "payload": [("rmiss", vulkan_miss.OBSERVER)],
         "report": [
             ("rgen", vulkan_hit.CALLER),
@@ -521,8 +525,10 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
             scene_first=scene_first,
             ray_query=query,
         )
-    if stage == "miss":
-        return vulkan_miss.stage(directory, runtime, observer, symbol, binary, seed)
+    if stage in ("miss", "plain-miss"):
+        return vulkan_miss.stage(
+            directory, runtime, observer, symbol, binary, seed, vulkan_memory_model=rust
+        )
     return vulkan_callable.stage(
         directory, runtime, binary, symbol, observer, seed, vulkan_memory_model=rust
     )
@@ -603,7 +609,7 @@ def run(items, runtime, device, root, lower, fixture, *, stage="callable"):
         ):
             target = _failure(
                 "The ray programs ran on different Vulkan devices"
-                if stage == "miss" or stage in vulkan_hits.STAGES
+                if stage in ("miss", "plain-miss") or stage in vulkan_hits.STAGES
                 else "The ray callers ran on different Vulkan devices"
             )
         found[index] = (
