@@ -1,0 +1,266 @@
+"""Reflect the two guarded storage buffers and the sampled fragment's actual instructions."""
+
+from collections import Counter
+
+from . import vulkan_vertices as vertices
+
+# Restrict the guard to rust-gpu's ordinary slice checks and its optional
+# identity helper. No indirect pointer, further sample or extra memory operation
+# can be inferred safe from a valid shader interface alone.
+_INSTRUCTIONS = frozenset("""
+    OpCapability OpExtension OpMemoryModel OpEntryPoint OpExecutionMode
+    OpDecorate OpMemberDecorate OpTypeFloat OpTypeVector OpTypePointer
+    OpTypeVoid OpTypeFunction OpTypeRuntimeArray OpTypeStruct OpVariable
+    OpTypeInt OpConstant OpConstantComposite OpTypeBool OpTypeSampler
+    OpTypeImage OpTypeSampledImage OpFunction OpLabel OpInBoundsAccessChain
+    OpArrayLength OpULessThan OpSelectionMerge OpBranchConditional OpBranch
+    OpReturn OpLoad OpFAdd OpCompositeConstruct OpSampledImage OpImageSampleImplicitLod
+    OpFunctionCall OpStore OpFunctionEnd OpFunctionParameter OpReturnValue
+    """.split())
+
+
+def _buffers(definitions, decorations):
+    from tests.conformance.interface import InterfaceChanged
+
+    buffers = {}
+    for slot in ("0", "1"):
+        bound = [key for op, key, *args in decorations if args == ["Binding", slot]]
+        if len(bound) != 1:
+            raise InterfaceChanged("Expected storage buffers at bindings 0 and 1")
+        key = bound[0]
+        op, args = definitions[key]
+        if op != "OpVariable" or args[1:] != ["StorageBuffer"]:
+            raise InterfaceChanged("Expected a storage buffer")
+        _, block = definitions[args[0]][1]
+        op, fields = definitions[block]
+        if op != "OpTypeStruct" or len(fields) != 1:
+            raise InterfaceChanged("Expected a single-member storage block")
+        array = fields[0]
+        op, elements = definitions[array]
+        if op != "OpTypeRuntimeArray" or len(elements) != 1:
+            raise InterfaceChanged("Expected a storage slice")
+        if slot == "0":
+            correct = definitions[elements[0]] == ("OpTypeFloat", ["32"])
+            stride = "4"
+        else:
+            correct = vertices._vec4(elements[0], definitions)
+            stride = "16"
+        if not correct:
+            raise InterfaceChanged("Expected binary32 coordinates and a vec4 result")
+        required = {
+            ("OpDecorate", key, "DescriptorSet", "0"),
+            ("OpDecorate", key, "Binding", slot),
+            ("OpDecorate", block, "Block"),
+            ("OpMemberDecorate", block, "0", "Offset", "0"),
+            ("OpDecorate", array, "ArrayStride", stride),
+        }
+        if not required <= decorations:
+            raise InterfaceChanged("Unexpected sampling buffer set, offset or stride")
+        decorations.difference_update(required)
+        buffers[key] = slot
+        if slot == "0":
+            decorations.discard(("OpDecorate", key, "NonWritable"))
+    return buffers
+
+
+def _accesses(lines, definitions, buffers, resources, color, uv):
+    from tests.conformance.interface import InterfaceChanged
+
+    image_loads = {r["name"] for r in resources}
+    reads = {("0", "0"), ("0", "1")}
+    if uv:
+        reads.update({("uv", "0"), ("uv", "1")})
+    arrays, elements, loads, stores = {}, {}, {}, {}
+    for key, (op, args) in definitions.items():
+        if op == "OpInBoundsAccessChain":
+            if len(args) != 3:
+                raise InterfaceChanged("Expected a single slice index")
+            _, pointer, index = args
+            kind, literal = definitions[index]
+            if kind != "OpConstant" or definitions[literal[0]] not in vertices._INT:
+                raise InterfaceChanged("Expected a constant sampling index")
+            value = literal[1]
+            if pointer in buffers and value == "0":
+                arrays[key] = buffers[pointer]
+            elif pointer == uv and value in ("0", "1"):
+                elements[key] = "uv", value
+            elif pointer in arrays and (arrays[pointer], value) in reads | {("1", "0")}:
+                elements[key] = arrays[pointer], value
+            else:
+                raise InterfaceChanged("Access outside the sampling input or output")
+        elif op == "OpLoad":
+            if len(args) != 2 or (
+                args[1] not in image_loads and args[1] not in elements
+            ):
+                raise InterfaceChanged("Unexpected sampling read")
+            loads[key] = elements.get(args[1], args[1])
+    for line in lines:
+        if line[0] == "OpStore":
+            if len(line) != 3 or line[1] in stores:
+                raise InterfaceChanged("Unexpected sampling store")
+            stores[line[1]] = line[2]
+    if (
+        sorted(arrays.values()) != ["0", "1"]
+        or Counter(elements.values()) != Counter([*reads, ("1", "0")])
+        or Counter(loads.values()) != Counter([*image_loads, *reads])
+        or len(stores) != 2
+        or color not in stores
+    ):
+        raise InterfaceChanged(
+            "Expected exactly two coordinate reads, one sample and one color"
+        )
+    stores.pop(color)
+    ((pointer, result),) = stores.items()
+    if elements.get(pointer) != ("1", "0"):
+        raise InterfaceChanged("Expected one write to output element zero")
+    return result, loads
+
+
+def _sample(lines, definitions, result, loads, records, varying):
+    from tests.conformance import vulkan_resources as vk
+    from tests.conformance.interface import InterfaceChanged
+
+    op, args = definitions[result]
+    if op == "OpFunctionCall" and len(args) == 3:
+        # spirv-std passes the texel through a one-argument identity helper.
+        parameter = [
+            key for key, (op, _) in definitions.items() if op == "OpFunctionParameter"
+        ]
+        returns = [line[1:] for line in lines if line[0] == "OpReturnValue"]
+        if len(parameter) != 1 or returns != [parameter]:
+            raise InterfaceChanged("Expected the sampled texel unchanged")
+        op, args = definitions[args[2]]
+    if (
+        op != "OpImageSampleImplicitLod"
+        or len(args) != 3
+        or sum(kind == op for kind, _ in definitions.values()) != 1
+    ):
+        raise InterfaceChanged(
+            "Expected one implicit-LOD texture sample without operands"
+        )
+    # Bind the operation itself to the reflected resources. A read of an
+    # otherwise unused descriptor is not evidence that the sample used it.
+    names = {item["type"]: item["name"] for item in records}
+    if vk.COMBINED in names:
+        if loads.get(args[1]) != names[vk.COMBINED]:
+            raise InterfaceChanged("Expected the combined sampled image")
+    else:
+        op, values = definitions[args[1]]
+        if op != "OpSampledImage" or [loads.get(v) for v in values[1:]] != [
+            names[vk.SAMPLED],
+            names[vk.SAMPLER],
+        ]:
+            raise InterfaceChanged("Expected the separate image and sampler")
+    op, coordinates = definitions[args[2]]
+    if op != "OpCompositeConstruct" or len(coordinates) != 3:
+        raise InterfaceChanged("Expected a two-component sample coordinate")
+    for key in coordinates[1:]:
+        inputs = [key]
+        if varying:
+            op, args = definitions[key]
+            if op != "OpFAdd":
+                raise InterfaceChanged("Expected a varying sample coordinate")
+            inputs = args[1:]
+        # Let a swapped axis reach the device and fail the independent texel check.
+        sources = {loads[k][0] for k in inputs if k in loads}
+        if sources != ({"0", "uv"} if varying else {"0"}):
+            raise InterfaceChanged("Unexpected sampling coordinate source")
+
+
+def _unique(lines, *kinds):
+    from tests.conformance.interface import InterfaceChanged
+
+    annotations = [tuple(line) for line in lines if line[0] in kinds]
+    distinct = set(annotations)
+    if len(annotations) != len(distinct):
+        raise InterfaceChanged("Duplicate sampling annotation")
+    return distinct
+
+
+def entry(text, symbol, image, sampler, *, varying):
+    """Validate the exact spirv-val-checked module before granting access to resources."""
+    from tests.conformance import vulkan_resources as resources
+    from tests.conformance.interface import InterfaceChanged
+
+    lines = [
+        line.split()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith(";")
+    ]
+    if any(
+        (line[2] if line[0].startswith("%") else line[0]) not in _INSTRUCTIONS
+        for line in lines
+    ):
+        raise InterfaceChanged("Unexpected sampling instruction")
+    entries = [line for line in lines if line[0] == "OpEntryPoint"]
+    if (
+        len(entries) != 1
+        or len(entries[0]) != 5 + varying
+        or entries[0][1] != "Fragment"
+    ):
+        raise InterfaceChanged("Expected one fragment stage with a single color")
+    _, _, function, name, *slots = entries[0]
+    header = _unique(
+        lines, "OpCapability", "OpExtension", "OpMemoryModel", "OpExecutionMode"
+    )
+    if name != f'"{symbol}"' or header != {
+        ("OpCapability", "Shader"),
+        ("OpCapability", "VulkanMemoryModel"),
+        ("OpExtension", '"SPV_KHR_vulkan_memory_model"'),
+        ("OpMemoryModel", "Logical", "Vulkan"),
+        ("OpExecutionMode", function, "OriginUpperLeft"),
+    }:
+        raise InterfaceChanged("Unexpected sampling entry point, mode or capability")
+    definitions = resources._definitions(text)
+    if any(op == "OpVariable" and len(args) != 2 for op, args in definitions.values()):
+        raise InterfaceChanged("Unexpected sampling initializer")
+    decorations = _unique(lines, "OpDecorate", "OpMemberDecorate")
+    buffers = _buffers(definitions, decorations)
+    records = resources.declarations(text)
+    expected = (
+        [(image, resources.COMBINED)]
+        if sampler is None
+        else sorted(((image, resources.SAMPLED), (sampler, resources.SAMPLER)))
+    )
+    if [(r["binding"], r["type"]) for r in records] != expected:
+        raise InterfaceChanged("Unexpected sampling descriptors")
+    for record in records:
+        key = record["name"]
+        if (
+            record["count"] != 1
+            or record["set"]
+            or record.get("compares")
+            or (
+                record["type"] != resources.SAMPLER
+                and (record["dimension"] != "2D" or record["format"] != "rgba32f")
+            )
+        ):
+            raise InterfaceChanged("Expected a single two-dimensional float texture")
+        decorations.discard(("OpDecorate", key, "DescriptorSet", "0"))
+        decorations.discard(("OpDecorate", key, "Binding", str(record["binding"])))
+    variables = {key for key, (op, _) in definitions.items() if op == "OpVariable"}
+    if variables != {
+        *slots,
+        *buffers,
+        *(r["name"] for r in records),
+    } or decorations != {("OpDecorate", slot, "Location", "0") for slot in slots}:
+        raise InterfaceChanged("Unexpected sampling variable or decoration")
+    color = uv = None
+    for slot in slots:
+        pointer, storage = definitions[slot][1]
+        kind = definitions[pointer][1][1]
+        if storage == "Output" and vertices._vec4(kind, definitions):
+            color = slot
+        if storage == "Input":
+            op, args = definitions[kind]
+            if (
+                op == "OpTypeVector"
+                and args[1:] == ["2"]
+                and definitions[args[0]] == ("OpTypeFloat", ["32"])
+            ):
+                uv = slot
+    if not color or bool(uv) != varying:
+        raise InterfaceChanged("Expected one vec4 color and the requested coordinates")
+    result, loads = _accesses(lines, definitions, buffers, records, color, uv)
+    _sample(lines, definitions, result, loads, records, varying)
+    return records

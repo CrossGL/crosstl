@@ -245,6 +245,8 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tests/conformance/vulkan_strips.py",
         "tools/coverage/vulkan_geometry_streams.py",
         "tools/coverage/vulkan_strip_feedback.py",
+        "tools/coverage/vulkan_sample_interface.py",
+        "tools/coverage/vulkan_sampling.py",
         "tools/coverage/gles_fences.py",
         "tools/coverage/gles_opencl_calls.py",
         "tools/coverage/gles_opencl_ids.py",

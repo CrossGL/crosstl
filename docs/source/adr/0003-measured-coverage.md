@@ -754,6 +754,17 @@ variants. For a matrix pair, translate the varying shader directly from the sour
 the target. Check the target spelling and compiler profile but keep the source overload's width
 for both pixel comparisons. A language without that derivative mode supplies no reference.
 
+The direct Rust `Image::sample` and `SampledImage::sample` probes run the original
+storage-buffer program and its translation on lavapipe. Both pass the ordinary Rust checks
+before a second build for Vulkan 1.1. Inspect the exact SPIR-V bindings, buffer accesses
+and implicit-LOD sample before drawing. A one-pixel scissor on a 4 by 4 attachment gives
+the fixed output slot one writer. The original coordinates select level zero. A separately
+translated companion adds one base texel in X and subtracts one in Y at the covered pixel.
+Its two-texel change per pixel selects level one. Check two coordinates and repeat the
+second with different texture data. Each draw must return the expected RGBA32F texel,
+preserve the input and both guards, and leave the other 15 pixels clear. An incomplete
+comparison or a failed native reference leaves the row without execution credit.
+
 GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
 samples separately. Check two explicit sample indices or two signed offsets per fragment,
 including the conversion from Slang's sixteenths of a pixel. Reject dynamic or out-of-range

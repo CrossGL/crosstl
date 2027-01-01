@@ -1,4 +1,4 @@
-"""Vulkan graphics comparisons with a fixed, descriptor-free graphics interface."""
+"""Vulkan graphics comparisons with checked stage and resource interfaces."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from . import (
     vulkan_misses,
     vulkan_payloads,
     vulkan_projections,
+    vulkan_sampling,
     vulkan_strip_feedback,
     vulkan_task,
     vulkan_tessellation,
@@ -197,6 +198,8 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
 def supports(
     feature: Feature, *, paired: bool = False, translated: bool = False
 ) -> bool:
+    if vulkan_sampling.supports(feature, draw=True):
+        return not paired
     # The original Rust input has a dynamically checked index. Its launch
     # remains conditional. Only prove explicit stores on the translated side.
     if (
@@ -1715,6 +1718,7 @@ def run(items, selection, root: Path):
         return unavailable("no Vulkan device for graphics comparisons")
     runtime, device = available[0]
     root.mkdir()
+    samples, other = [], []
     ray_stages = {
         vulkan_callables.NAME: "callable",
         vulkan_misses.NAME: "miss",
@@ -1725,7 +1729,11 @@ def run(items, selection, root: Path):
     for i, row in items:
         if row.feature.name in ray_stages:
             rays[ray_stages[row.feature.name]].append((i, row))
-    items = [(i, row) for i, row in items if row.feature.name not in ray_stages]
+        elif vulkan_sampling.supports(row.feature, draw=True):
+            samples.append((i, row))
+        else:
+            other.append((i, row))
+    items = other
     modules, jobs, records, outputs = {}, {}, {}, {}
     references = {}
     feedback_copy = cache(vulkan_strip_feedback.capture)
@@ -2141,4 +2149,8 @@ def run(items, selection, root: Path):
                     stage=stage,
                 )
             )
+    if samples:
+        found.update(
+            vulkan_sampling.run(samples, runtime, device, root / "sampling", _fixture)
+        )
     return found, runtime.id, {}
