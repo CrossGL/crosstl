@@ -139,6 +139,13 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         return False
     if name in vulkan_control.PROBES and language not in ("glsl", "spirv", "rust"):
         return vulkan_control.direct_hull(language, name) and not target
+    # Only these evaluation templates specify fractional spacing themselves.
+    if name in vulkan_tessellation.SPACING and language not in (
+        "glsl",
+        "rust",
+        "spirv",
+    ):
+        return False
     if name == vulkan_tessellation.PATCH_INPUT:
         return (language in ("glsl", "spirv", "hlsl") and not target) or (
             language == "slang" and target == "hlsl"
@@ -190,6 +197,9 @@ def supports(
     ):
         return False
     if feature.language == "gles" and _ES_PAIRS.get(feature.name) != feature.group:
+        return False
+    spacing = vulkan_tessellation.SPACING.get(feature.name)
+    if spacing and feature.group != f"ExecutionMode.{spacing}":
         return False
     return (
         _supported(feature.language, feature.target, feature.name, paired=paired)
@@ -403,6 +413,11 @@ def expected(
     if name in vulkan_tessellation.EVALUATIONS:
         from tests.conformance import vulkan_patches
 
+        if name in vulkan_tessellation.SPACING:
+            words = vulkan_patches.fractional_expected(
+                even=name == vulkan_tessellation.EVEN
+            )
+            return np.asarray(words, dtype="<f4").view("<u4")
         words = vulkan_patches.expected(
             domain=vulkan_tessellation.domain(name),
             levels=name == "tessellation-level-input",
@@ -1821,6 +1836,7 @@ def run(items, selection, root: Path):
                     options["evaluation"] = (module.binary, observer, reader)
             if module and evaluation:
                 domain = vulkan_tessellation.domain(name)
+                fractional = name in vulkan_tessellation.SPACING
                 hull = language in ("hlsl", "slang") or domain == "isolines"
                 vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
                 if not reason:
@@ -1828,6 +1844,8 @@ def run(items, selection, root: Path):
                     patch_input = name == vulkan_tessellation.PATCH_INPUT
                     if patch_input:
                         control_kind = "patch-input-hull" if hull else "patch-input"
+                    elif fractional:
+                        control_kind = "fractional"
                     elif visible:
                         control_kind = "single-line"
                     control, reason = patch_fixture(
@@ -1837,15 +1855,20 @@ def run(items, selection, root: Path):
                             domain=domain,
                             single_first=visible,
                             patch_input=patch_input,
+                            fractional=fractional,
                         ),
                     )
                 if not reason:
                     count = module.block_members
                     points = name == vulkan_tessellation.POINTS
                     primitive = "points" if points else domain
+                    if fractional:
+                        primitive = "fractional"
                     reader, reason = patch_fixture(
                         f"{primitive}-reader-{count}.geom",
-                        vulkan_patches.reader(count, domain=domain, points=points),
+                        vulkan_patches.reader(
+                            count, domain=domain, points=points, fractional=fractional
+                        ),
                     )
                     options["evaluation"] = (control, module.binary, reader)
             if reason:
