@@ -968,3 +968,75 @@ def test_glsl_es_vertex_feedback_and_compiled_invariance(monkeypatch):
             ), result
             if verdict == execution.DIVERGED:
                 assert component in result.detail
+
+
+def test_glsl_es_fragment_functions_and_their_original_colors(tmp_path):
+    from tools.coverage import webgl_es_functions as functions
+    from tools.coverage import webgl_from_gles as host
+
+    cases, faults = [], []
+    for name in sorted(functions.NAMES):
+        row = pairs.run_pair(
+            _catalog("gles")[name], "gles", "webgl", _catalog("webgl")[name]
+        )
+        assert execution.executable(row), row
+        cases.append(row)
+        for program, role in host._passes(row):
+            if role == "original":
+                before, after = "color = vec4(0.0);", "color = vec4(1.0);"
+            elif role == "gradient":
+                before, after = "gl_FragCoord.x", "gl_FragCoord.y"
+            elif role == "offset":
+                before, after = "ivec2(1,", "ivec2(0,"
+            elif name.startswith("texture"):
+                before, after = "outp[i] = r;", "outp[i] = r.yxzw;"
+            else:
+                before, after = "outp[0], a0.x", "outp[0], a0.y"
+            left, right = program.sources
+            assert left.count(before) == right.count(before) == 1
+            a, b = left.replace(before, after), right.replace(before, after)
+            for bad in ((left, b), (a, right), (a, b)):
+                # At the eligibility boundary, changed source text cannot
+                # earn credit. Exercise the drivers below that boundary too.
+                field = {"original": "sources", "projected": "projected_colors"}.get(
+                    role, "companion_sources"
+                )
+                assert not execution.executable(replace(row, **{field: bad}))
+                faults.append((len(faults), replace(program, sources=bad), role))
+    results, used = execution.run(cases)
+    assert set(used) == set(host.DEVICES)
+    for before, after in zip(cases, results, strict=True):
+        assert after.runtime == host.RUNTIME and after.outcome == "supported", after
+        assert before.sources == after.sources
+        assert before.projected_colors == after.projected_colors
+        assert before.companion_sources == after.companion_sources
+        for _, role in host._passes(before):
+            assert f"{before.feature.name} {role} draw." in after.detail
+    assert len(faults) == 57
+    sample = next(r for r in cases if r.feature.name == "texture")
+    left, right = sample.projected_colors
+    for sources in (
+        (left.replace("binding = 8", "binding = 7"), right),
+        (left.replace("binding = 0", "binding = 1"), right),
+        (left, right.replace("u0", "u1")),
+        (left, right.replace("uniform B0", "uniform other")),
+        (left, right.replace("location = 0", "location = 1")),
+    ):
+        assert not host.accepts(replace(sample, projected_colors=sources))
+        faults.append((len(faults), replace(sample, sources=sources), "projected"))
+    checked = dict(host._draws(faults, tmp_path / "damaged"))
+    assert len(checked) == len(faults) == 62
+    for i in range(0, 57, 3):
+        target, native, both = (checked[i + j] for j in range(3))
+        assert target.outcome == "wrong" and target.runtime == host.RUNTIME
+        assert execution.failure(target.detail) == execution.DIVERGED
+        assert (
+            native.unrun == both.unrun and "its native probe diverged" in native.unrun
+        )
+        assert not native.runtime and not both.runtime
+
+    for i in (57, 58):
+        assert not checked[i].runtime and "native probe did not run" in checked[i].unrun
+    for i in (59, 60, 61):
+        assert checked[i].runtime == host.RUNTIME and checked[i].outcome == "wrong"
+        assert execution.failure(checked[i].detail) == execution.REBOUND

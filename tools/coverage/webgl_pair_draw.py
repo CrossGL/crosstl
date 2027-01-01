@@ -58,10 +58,10 @@ def _block_size(params):
     return 16 * ((params["size"] + 3) // 4)
 
 
-def _layout(program, names, params):
-    if "Uniforms" not in program:
+def _layout(program, names, params, block_name="Uniforms"):
+    if block_name not in program:
         return None
-    block = program["Uniforms"]
+    block = program[block_name]
     if block.binding != 0 or block.size != 512 * len(names):
         return None
     expected = {
@@ -93,14 +93,14 @@ def _layout(program, names, params):
     return expected
 
 
-def _interface(driver, program, names, params, texture):
+def _interface(driver, program, names, params, texture, *, es_function=False):
     """Check every active member of both std140 blocks and the single output."""
     gl = driver._gl
     count = _I()
     driver.glGetProgramiv(program.glo, _ACTIVE_UNIFORM_BLOCKS, ct.byref(count))
     if count.value != 1 + bool(params):
         return False
-    expected = _layout(program, names, params)
+    expected = _layout(program, names, params, "B0" if es_function else "Uniforms")
     driver.glGetProgramiv(program.glo, _ACTIVE_UNIFORMS, ct.byref(count))
     if expected and texture:
         name, sampler = webgl_pair_textures.field(texture)
@@ -382,7 +382,18 @@ def _loose_input(driver, program, feature):
     )
 
 
-def _render(driver, context, source, names, samples, feature, *, loose=False):
+def _render(
+    driver,
+    context,
+    source,
+    names,
+    samples,
+    feature,
+    *,
+    loose=False,
+    es_function=False,
+    constant=False,
+):
     with ExitStack() as stack:
 
         def own(resource):
@@ -416,16 +427,22 @@ def _render(driver, context, source, names, samples, feature, *, loose=False):
             if feature in webgl_textures.NAMES
             else None
         )
+        if es_function and constant and texture and "u0" not in program:
+            # An unused sampler may disappear from the constant-color draw.
+            texture = None
         if loose:
             if names != ["fin"] or not _loose_input(driver, program, feature):
                 return {"unrun": "unexpected WebGL math uniform or output layout"}
-        elif not _interface(driver, program, names, params, texture):
+        elif not _interface(
+            driver, program, names, params, texture, es_function=es_function
+        ):
             return {
                 "rebound": (
                     "expected the declared std140 blocks and one vec4 at location 0"
                 )
             }
-        if texture and not webgl_pair_textures.bind(driver, program, stack, texture):
+        bind = webgl_pair_textures.bind_es if es_function else webgl_pair_textures.bind
+        if texture and not bind(driver, program, stack, texture):
             return {"rebound": "unexpected sampler units"}
         vao = own(context.vertex_array(program, []))
         color = own(context.renderbuffer((18, 3), components=4, dtype="f4"))
@@ -512,13 +529,20 @@ def draw(driver, api, identity, job):
     if not version or version.startswith("OpenGL ES") != es:
         return {"unrun": "unexpected GL context"}
     stage = "vertex" if job["feature"] in webgl_pairs.VERTICES else "fragment"
+    es_function = False
     if job.get("native_es"):
-        from . import webgl_from_gles
+        from . import webgl_es_functions, webgl_from_gles
+
+        es_function = job["feature"] in webgl_es_functions.NAMES
 
         if not (
             es
             and version.startswith("OpenGL ES 3.2 ")
-            and job["feature"] in webgl_from_gles.NAMES
+            and (
+                job["feature"] in webgl_from_gles.NAMES
+                or es_function
+                and job.get("names") == ["fin"]
+            )
             and source.startswith("#version 320 es\n")
         ):
             return {"unrun": "unexpected native OpenGL ES graphics profile"}
@@ -563,7 +587,14 @@ def draw(driver, api, identity, job):
             info["original"] = reference["values"]
             if checked["status"] != "linked":
                 return {"rejected": linking._said(checked), **info}
-        result = _render(driver, context, source, *args)
+        result = _render(
+            driver,
+            context,
+            source,
+            *args,
+            es_function=es_function,
+            constant=job.get("constant", False),
+        )
         if (error := context.error) != "GL_NO_ERROR":
             return {"unrun": error}
         return {**result, **info}

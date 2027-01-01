@@ -636,6 +636,35 @@ def _webgl_projection(row, visible, label):
     return replace(row, sources=(visible.source, other))
 
 
+def _es_function_pair(row, probe, translated):
+    from . import webgl_es_functions as functions
+
+    feature = row.feature
+    visible = replace(probe, source=functions.projected(feature.name, probe.source))
+    colors = _webgl_projection(row, visible, "projected")
+    if colors.unrun:
+        return colors
+    other = functions.companion(feature, visible.source)
+    if other:
+        kind = execution.webgl_pairs.companion_kind(feature)
+        companion = _webgl_projection(
+            row, replace(visible, source=other), f"projected-{kind}"
+        )
+        if companion.unrun:
+            return companion
+        row = replace(row, companion_sources=companion.sources)
+    result = replace(
+        row, sources=(probe.source, translated), projected_colors=colors.sources
+    )
+    if not functions.verified(result):
+        return replace(
+            row,
+            companion_sources=(),
+            unrun="unexpected ES function or projected WebGL body",
+        )
+    return result
+
+
 def _webgl_pair(row, probe, translated):
     """Preserve the original body and separately validate any companion."""
     feature = row.feature
@@ -648,6 +677,8 @@ def _webgl_pair(row, probe, translated):
         )
     if feature.name in execution.webgl_pairs.ORIGINALS:
         return replace(row, sources=(probe.source, translated))
+    if source == "gles":
+        return _es_function_pair(row, probe, translated)
     color = execution.webgl.projection(feature, pair=True)
     visible = probes.build(
         feature,

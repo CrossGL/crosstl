@@ -244,7 +244,7 @@ function draw({ requests, positions }) {
     return Array.from(data);
   }
 
-  function bindTextures(program, { sampler, kind, count, width, height, levels }, textures) {
+  function bindTextures(program, { sampler, kind, count, width, height, levels }, textures, fromGles) {
     const types = {
       '2D': [gl.TEXTURE_2D, gl.SAMPLER_2D, 1],
       '3D': [gl.TEXTURE_3D, gl.SAMPLER_3D, 3],
@@ -279,9 +279,11 @@ function draw({ requests, positions }) {
       if (!location) return false;
       // Move off default unit zero so the shader cannot accidentally sample
       // a framebuffer attachment. Check both locations of a sampler array.
-      gl.uniform1i(location, unit + 1);
-      if (gl.getUniform(program, location) !== unit + 1) return false;
-      gl.activeTexture(gl.TEXTURE1 + unit);
+      const binding = unit + (fromGles ? 8 : 1);
+      if (fromGles && gl.getUniform(program, location) !== 0) return false;
+      gl.uniform1i(location, binding);
+      if (gl.getUniform(program, location) !== binding) return false;
+      gl.activeTexture(gl.TEXTURE0 + binding);
       const texture = gl.createTexture();
       textures.push(texture);
       gl.bindTexture(target, texture);
@@ -333,7 +335,7 @@ function draw({ requests, positions }) {
     return block;
   }
 
-  function uniformRows(program, names, block, { samples, wordInputs, wordOutputs, params, texture }, translated) {
+  function uniformRows(program, names, block, { samples, wordInputs, wordOutputs, params, texture, fromGles }, translated) {
     // Native and direct shaders use loose arrays. The round trip groups them
     // into one std140 block in source order, with a 16-byte stride per element.
     const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
@@ -359,7 +361,7 @@ function draw({ requests, positions }) {
     if (block) {
       const offsets = gl.getActiveUniforms(program, indices, gl.UNIFORM_OFFSET);
       const strides = gl.getActiveUniforms(program, indices, gl.UNIFORM_ARRAY_STRIDE);
-      const input = gl.getUniformBlockIndex(program, 'Uniforms');
+      const input = gl.getUniformBlockIndex(program, fromGles ? 'B0' : 'Uniforms');
       if (input === gl.INVALID_INDEX || input === index ||
           gl.getActiveUniforms(program, indices, gl.UNIFORM_BLOCK_INDEX).some(slot => slot !== input) ||
           gl.getActiveUniformBlockParameter(program, input, gl.UNIFORM_BLOCK_BINDING) !== 0 ||
@@ -514,12 +516,22 @@ function draw({ requests, positions }) {
         return { rebound: 'expected position at location 0 and the original vertex feedback layout' };
       }
       gl.useProgram(program);
-      if (texture && !bindTextures(program, texture, textures)) {
+      // An unused sampler may disappear only on the untouched constant-color
+      // draw. Its separately validated result projection must actively read it.
+      const inactive = request.fromGles && request.constantColor && texture &&
+        gl.getUniformLocation(program, texture.sampler) === null;
+      if (texture && !inactive && !bindTextures(program, texture, textures, request.fromGles)) {
         return { rebound: 'unexpected WebGL sampler type, length or unit' };
       }
       if (invariant) return { values: feedback(false), module };
       if (multiview) return multiviewPixels(multiview, request.fromGles);
       if (name === 'centroid-interpolation') return centroidPixels(request.fromGles);
+      if (inputs.length && request.fromGles) {
+        if (gl.getFragDataLocation(program, 'fragColor') !== 0) {
+          return { rebound: 'expected WebGL color at location 0' };
+        }
+        return uniformRows(program, inputs, true, inactive ? { ...request, texture: null } : request, true);
+      }
       if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, request, index === 1);
       return { values: vertex ? feedback(size) : pixels(name) };
     } finally {

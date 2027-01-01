@@ -218,3 +218,82 @@ def test_missing_multiview_support_cannot_file_or_resolve_a_shader_failure():
             )
         actions = engine.plan([scan(matched)], [issue])[0]
         assert [item.kind for item in actions if item.number == 7] == ["close"]
+
+
+def _function(name, draw, *, source=False, target=False):
+    from tools.coverage import webgl_es_functions
+
+    feature = Feature("gles", "function", name, None, stage="fragment", crossgl=name)
+    row = Result(feature, "pair", "supported", into="webgl")
+    expected = webgl_es_functions.expected(name, draw)
+    a, b = list(expected), list(expected)
+    if source:
+        a[-1] = 8.5
+    if target:
+        b[-1] = 8.5
+    return webgl._judge(
+        row,
+        "OpenGL ES and Chromium",
+        [{"values": a}, {"values": b}],
+        device=host.RUNTIME,
+        projection=draw,
+    )
+
+
+def test_reverse_fragment_functions_require_the_right_draw_and_verified_component():
+    from tools.coverage import webgl_es_functions
+
+    for name in sorted(webgl_es_functions.NAMES):
+        roles = ["original", "projected"]
+        if name.endswith("Offset"):
+            roles.append("offset")
+        if not name.startswith("texture"):
+            roles.append("gradient")
+        for role in roles:
+            row = _function(name, role, source=True)
+            (issue,) = _source(row).findings
+            assert issue.key == f"pair-check/gles/runtime/{host.RUNTIME}"
+            assert f"{name} {role} draw." in issue.body
+            assert _source(
+                _function(name, role, source=True, target=True)
+            ).findings == [issue]
+            assert not _targets(row)
+            damage = _function(name, role, target=True)
+            assert not _source(damage).findings
+            assert len(_targets(damage)) == 1
+            detail = row.unrun
+            for bad in (
+                detail.replace(f"{name} {role} draw.", ""),
+                detail.replace(name + " ", "other "),
+                detail.replace(role + " draw.", "unrelated draw."),
+                detail.replace("Component 63", "Component 64"),
+                detail.replace(", expected ", ", expected 20"),
+                detail.replace("8.5,", "nan,"),
+                detail.replace(host.RUNTIME, webgl_pairs.device("gles")),
+            ):
+                assert bad != detail
+                assert not _source(replace(row, unrun=bad)).findings
+
+
+def test_mixed_fragment_and_function_recovery_needs_both_originals():
+    broken = _function("dFdx", "gradient", source=True)
+    value = _draw("fragment", source=True)
+    (issue,) = _source(broken, value).findings
+    assert len(items_of(issue.body)) == 2
+    history = [Issue(8, issue.key, "open", issue.title, issue.body, issue.labels)]
+    assert not engine.plan([_source(value, broken)], history)[0]
+    good = _draw("fragment")
+    (edit,) = engine.plan([_source(broken, good)], history)[0]
+    assert edit.kind == "edit" and edit.key == issue.key
+    assert items_of(edit.body) == {f"runtime/{host.RUNTIME}/gles/webgl/function/dFdx"}
+    partial = engine.applied(history, [(edit, 8, 0)])
+    for absent in (
+        "",
+        host.NOT_SELECTED,
+        f"on {host.RUNTIME}, incomplete WebGL 2 readback",
+    ):
+        assert not engine.plan([_source(good, replace(broken, unrun=absent))], partial)[
+            0
+        ]
+    (close,) = engine.plan([_source(good, _function("dFdx", "gradient"))], partial)[0]
+    assert close.kind == "close" and close.number == 8
