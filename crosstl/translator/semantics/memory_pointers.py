@@ -467,9 +467,8 @@ class PointerLowering:
                 if not place.path or place.path[-1][0] != INDEX:
                     raise _Unlowerable(name)
                 self.moved.add(place.path[-1][1][0][1])
-        for node in info.nodes:
-            if isinstance(node, A.FunctionCallNode):
-                self._bind_call(instance, node)
+        for call in info.calls:
+            self._bind_call(instance, call)
 
     def _parameter_place(self, instance, name, binding):
         value_type = instance.types[name]
@@ -533,10 +532,7 @@ class PointerLowering:
                 self._note_indices(instance.places[name], places[id(value)])
         for name in info.pointers:
             if name not in instance.places:
-                if any(
-                    isinstance(node, A.IdentifierNode) and node.name == name
-                    for node in info.nodes
-                ):
+                if name in info.identifiers:
                     raise _Unlowerable(name)
                 instance.dropped.add(name)
 
@@ -813,11 +809,7 @@ class PointerLowering:
             self._region[key] = (
                 name in info.stepped
                 or name in info.definitions
-                or any(
-                    self._changed_by(node, name)
-                    for node in info.nodes
-                    if isinstance(node, A.FunctionCallNode)
-                )
+                or any(self._changed_by(call, name) for call in info.calls)
             )
         return self._region[key]
 
@@ -993,9 +985,7 @@ class PointerLowering:
             return self._region[key]
         self._region[key] = False  # A recursive call adds no other use.
         self._region[key] = any(
-            self._moves_at(info, node)
-            for node in info.nodes
-            if isinstance(node, A.IdentifierNode) and node.name == name
+            self._moves_at(info, node) for node in info.identifiers.get(name, ())
         )
         return self._region[key]
 
@@ -1533,11 +1523,10 @@ def _given_members(lowering):
     """The ids of the parameters to which every call passes a member of a structure."""
     given = {}
     for info in lowering.functions:
-        for call in info.nodes:
-            if isinstance(call, A.FunctionCallNode):
-                for callee in lowering.by_name.get(call_name(call), []):
-                    for parameter, argument in zip(callee.parameters, call.arguments):
-                        given.setdefault(id(parameter), []).append(argument)
+        for call in info.calls:
+            for callee in lowering.by_name.get(call_name(call), []):
+                for parameter, argument in zip(callee.parameters, call.arguments):
+                    given.setdefault(id(parameter), []).append(argument)
     return {
         parameter
         for parameter, arguments in given.items()
@@ -1573,9 +1562,7 @@ def _lost_reference(program, target):
             ):
                 return parameter
     for info in lowering.functions:
-        for call in info.nodes:
-            if not isinstance(call, A.FunctionCallNode):
-                continue
+        for call in info.calls:
             for callee in lowering.by_name.get(call_name(call), []):
                 given = {}
                 for parameter, argument in zip(callee.parameters, call.arguments):

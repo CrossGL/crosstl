@@ -91,9 +91,7 @@ class InstanceWriter(AddressWriter, ViewWriter):
         # Keep the module's names separate. A shader can have one instance
         # per binding, all reserving the same set of module declarations.
         used = set(self.info.declared)
-        used.update(
-            node.name for node in self.info.nodes if isinstance(node, A.IdentifierNode)
-        )
+        used.update(self.info.identifiers)
         roots = instance.roots
         for name in sorted(roots & set(self.info.storage)):
             if name not in instance.places:
