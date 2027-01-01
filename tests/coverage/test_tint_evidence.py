@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import pytest
 
-from tools.coverage import pairs, report, runner, validators
-from tools.coverage.model import Feature, Param, Signature, Type
+from tools.coverage import pairs, report, runner, validators, wgsl_samples
+from tools.coverage.model import Feature, Param, Result, Signature, Type
 
 
 def _abs(language):
@@ -117,3 +117,52 @@ def test_only_the_interrupted_compiler_reports_a_timeout(
     assert not report.timed_out({"language": "wgsl", "validator": "other"}, item)
     assert not report.timed_out({"language": "hlsl", "validator": "dxc"}, item)
     assert not report.timed_out({"language": "wgsl"}, dict(item, validation_timeout=""))
+
+
+@pytest.mark.parametrize("direction", ["input", "output"])
+@pytest.mark.parametrize("name", sorted(wgsl_samples.PROBES))
+def test_sample_draw_requires_its_own_tint_checks(monkeypatch, direction, name):
+    row = Result(
+        wgsl_samples.PROBES[name],
+        direction,
+        "supported",
+        validator="naga",
+        tint_checked=True,
+    )
+    dual = validators.Verdict(True, via_tint=True)
+    naga = validators.Verdict(True)
+    monkeypatch.setattr(runner, "translate", lambda *args, **kwargs: "translated")
+
+    def draw(*steps):
+        calls = iter(steps)
+        monkeypatch.setattr(runner, "_validated", lambda *_: next(calls))
+        result = runner._varying_draw(row)
+        assert next(calls, None) is None
+        return result
+
+    for native, translated in ((naga, dual), (dual, naga), (dual, dual)):
+        checked = draw(native, translated)
+        assert checked.sources and checked.outcome == "supported"
+        assert report._verdict(checked).get("validation_target") == (
+            "tint" if native == translated == dual else None
+        )
+    for tool in ("naga", "tint"):
+        stopped = validators.Verdict(
+            False, "worker timed out", timed_out=True, via_tint=tool == "tint"
+        )
+        blocked = draw(stopped)
+        assert not blocked.sources and not blocked.runtime
+        assert report._score([blocked]) == report._score([row])
+        assert (
+            blocked.unrun
+            == "could not verify native texture sampling draw: worker timed out"
+        )
+        feature = report._verdict(blocked)
+        assert "validation_target" not in feature
+        assert (
+            report.timed_out({"language": "wgsl", "direction": direction}, feature)
+            == tool
+        )
+    invalid = draw(validators.Verdict(False, "rejected", via_tint=True))
+    assert invalid.outcome == "supported" and not invalid.validation_timeout
+    assert "validation_target" not in report._verdict(invalid)

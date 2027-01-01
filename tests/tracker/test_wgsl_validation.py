@@ -160,3 +160,51 @@ def test_compiler_outages_are_independent_and_retain_their_original_scores(route
         for action in engine.plan([done], original)[0]
         if action.kind == "close"
     } == {i.number for i in original}
+
+
+def test_interrupted_sample_draw_cannot_resolve_a_previous_translation_timeout():
+    name = "textureSample"
+    first = dict(
+        feature_entry(name, "wrong", detail="texture sampling draw: worker timed out"),
+        validation_timeout="tint",
+    )
+    scan, _ = _scan("input", first)
+    (original,), _ = engine.plan([scan], [])
+    (issue,) = engine.applied([], [(original, 1, 1)])
+    reason = "could not verify native texture sampling draw: worker timed out"
+    partial = dict(
+        feature_entry(name, "supported"), validation_timeout="naga", unrun=[reason]
+    )
+    scan, checks = _scan("input", partial)
+    assert not _published(scan, checks, issue)
+    (edit,), _ = engine.plan([scan], [issue])
+    assert edit.kind == "edit" and reason in edit.body
+    assert items_of(edit.body) == {
+        f"validator/{tool}/wgsl/input/function/{name}" for tool in ("naga", "tint")
+    }
+    (updated,) = engine.applied([issue], [(edit, 1, 1)])
+    assert engine.plan([scan], [updated]) == ([], 0)
+    done, confirmed = _scan(
+        "input", dict(feature_entry(name, "supported"), validation_target="tint")
+    )
+    assert _published(done, confirmed, updated) == 1
+    (closed,), _ = engine.plan([done], [updated])
+    assert closed.kind == "close"
+    for bad in (
+        dict(name="abs"),
+        dict(category="type"),
+        dict(validation_target="tint"),
+        dict(unrun=[]),
+        dict(unrun=[reason, reason]),
+        dict(unrun=["not selected"]),
+        dict(detail="unrelated failure"),
+        dict(withheld=["webgpu-vulkan"]),
+        dict(validation_timeout="dxc"),
+        dict(runtime="webgpu-vulkan"),
+        dict(validator="other"),
+        dict(validation_timeout=""),
+    ):
+        malformed, _ = _scan("input", dict(partial, **bad))
+        assert not malformed.findings
+    paired, _ = _scan("pair", partial)
+    assert not paired.findings

@@ -1719,6 +1719,11 @@ def rows(
                 gap = replace(
                     probe,
                     check="timeout",
+                    reason=(
+                        _stable(feature["unrun"][0])
+                        if feature["outcome"] == "supported"
+                        else detail
+                    ),
                     validation_tool=_preview_checker(language, feature) or tool,
                 )
             elif feature["outcome"] == "untested" and (

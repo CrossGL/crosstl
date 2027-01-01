@@ -39,6 +39,7 @@ from . import (
     spirv_fallback,
     upstream,
     validators,
+    wgsl_samples,
 )
 from .features import metal
 from .model import DIRECTIONS, OUTCOMES, PAIR, Result, Score
@@ -129,8 +130,31 @@ def _score(group: list[Result]) -> dict:
     }
 
 
+def _sample_draw_interrupted(entry: dict, feature: dict) -> bool:
+    """A WGSL sampling draw may stop after both original programs passed."""
+    reasons = feature.get("unrun")
+    return (
+        entry.get("language") == "wgsl"
+        and not entry.get("source")
+        and not entry.get("target")
+        and entry.get("direction") in DIRECTIONS
+        and feature.get("outcome") == "supported"
+        and feature.get("category") == "function"
+        and feature.get("name") in wgsl_samples.PROBES
+        and not feature.get("detail")
+        and not feature.get("validation_target")
+        and not feature.get("withheld")
+        and isinstance(reasons, list)
+        and len(reasons) == 1
+        and isinstance(reasons[0], str)
+        and reasons[0].startswith(
+            f"could not verify native {wgsl_samples.LABEL} draw: "
+        )
+    )
+
+
 def timed_out(entry: dict, feature: dict) -> str:
-    """The checker with no verdict, independent of the reported score and diagnostic text."""
+    """Return the interrupted checker only when its typed timeout fits the probe."""
     tool = feature.get("validation_timeout")
     # A WGSL result keeps Naga as the family checker even when Tint timed out.
     family = validators.TOOLS.get(entry.get("target") or entry.get("language"))
@@ -138,7 +162,10 @@ def timed_out(entry: dict, feature: dict) -> str:
         tool
         and (tool == family or (family == "naga" and tool == "tint"))
         and feature.get("validator", entry.get("validator", family)) == family
-        and feature.get("outcome") in ("untested", "wrong")
+        and (
+            feature.get("outcome") in ("untested", "wrong")
+            or _sample_draw_interrupted(entry, feature)
+        )
         and not any(
             feature.get(key)
             for key in ("runtime", "runtime_failures", "linked", "rejected")

@@ -759,6 +759,13 @@ def _draw_sources(result, stage, operation, build, target, profile):
             return replace(result, unrun=f"no native {operation} draw: {reason}")
     keep("native" + suffix, native)
     checked = _validated(language, native, stage, "main", target)
+    if wgsl_samples.accepts(result):
+        # Keep the original storage verdict, but the draw still needs both compilers.
+        result = replace(
+            result,
+            tint_checked=result.tint_checked and checked.accepted and checked.via_tint,
+            validation_timeout=_timeout_tool(language, checked),
+        )
     if not checked.accepted:
         reason = "could not verify" if checked.timed_out else "invalid"
         return replace(result, unrun=f"{reason} native {operation} draw: {checked.log}")
@@ -800,6 +807,7 @@ def _draw_sources(result, stage, operation, build, target, profile):
         result,
         feature=replace(feature, target=target),
         partner_target=profile if result.direction == PAIR else "",
+        tint_checked=result.tint_checked and checked.via_tint,
         sources=(native, translated),
     )
 
