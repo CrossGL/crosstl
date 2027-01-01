@@ -72,6 +72,33 @@ OpFunctionEnd
 """
 
 
+def test_bias_must_reach_the_sample_from_the_exact_input_slot():
+    biased = (
+        _MODULE.replace(
+            "%one = OpConstant %u 1", "%one = OpConstant %u 1\n%two = OpConstant %u 2"
+        )
+        .replace(
+            "%coord = OpCompositeConstruct",
+            "%k = OpInBoundsAccessChain %pf %a %two\n%bias = OpLoad %float %k\n%coord = OpCompositeConstruct",
+        )
+        .replace("%sampler %coord", "%sampler %coord Bias %bias")
+    )
+    assert sampling.entry(biased, "probe", 8, None, varying=False, biased=True)
+    with pytest.raises(InterfaceChanged):
+        sampling.entry(biased, "probe", 8, None, varying=False)
+    for module in (
+        _MODULE,
+        biased.replace("%a %two", "%a %one"),
+        biased.replace("Bias %bias", "Bias %s"),
+        biased.replace("%v2 %s %t", "%v2 %bias %t"),
+        biased.replace("Bias %bias", "Bias %z"),
+        biased.replace("Bias %bias", "Lod %bias"),
+        biased.replace("Bias %bias", "Bias|Offset %bias %coord"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            sampling.entry(module, "probe", 8, None, varying=False, biased=True)
+
+
 def test_requires_the_original_descriptor_layout_and_requested_fragment_inputs():
     [texture] = sampling.entry(_MODULE, "probe", 8, None, varying=False)
     assert texture["type"] == vulkan_resources.COMBINED and texture["dimension"] == "2D"
