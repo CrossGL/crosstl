@@ -27,6 +27,8 @@
 //   Draw four primitives. Each invocation emits one point. A fixed fragment stage reads its position and reciprocal W.
 //   --geometry-invocations blends the two overlapping points in geometry invocation order.
 //   --geometry-feedback captures up to 16 clip positions from a geometry shader decorated for transform feedback.
+//   --geometry-streams keeps the original rasterized point on stream zero.
+//   --geometry-streams-feedback records four vertices per stream with independent trailing guards.
 // usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
 //   Modes vertices and instances vary an index. Modes base-vertex, base-instance and draw-index require --draw-parameters.
 //   Fixed stages (entry main) forward each position to a pixel in row two. The point-size, clip-distance and
@@ -473,17 +475,20 @@ typedef struct {
   uint32_t vertices;
   int ordered_blend;
   int feedback;
+  int streams;
 } GeometryInput;
 
 static const GeometryInput *geometry_input(const char *option) {
   static const GeometryInput inputs[] = {
-      {"--geometry-points", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 0},
-      {"--geometry-invocations", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 1, 0},
-      {"--geometry-lines", VK_PRIMITIVE_TOPOLOGY_LINE_LIST, 2, 0, 0},
-      {"--geometry-triangles", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 3, 0, 0},
-      {"--geometry-lines-adjacency", VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, 4, 0, 0},
-      {"--geometry-triangles-adjacency", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY, 6, 0, 0},
-      {"--geometry-feedback", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 1},
+      {"--geometry-points", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 0, 0},
+      {"--geometry-invocations", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 1, 0, 0},
+      {"--geometry-lines", VK_PRIMITIVE_TOPOLOGY_LINE_LIST, 2, 0, 0, 0},
+      {"--geometry-triangles", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 3, 0, 0, 0},
+      {"--geometry-lines-adjacency", VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, 4, 0, 0, 0},
+      {"--geometry-triangles-adjacency", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY, 6, 0, 0, 0},
+      {"--geometry-feedback", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 1, 0},
+      {"--geometry-streams", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 0, 1},
+      {"--geometry-streams-feedback", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 1, 1},
   };
   for (size_t i = 0; i < sizeof(inputs) / sizeof(*inputs); ++i)
     if (!strcmp(option, inputs[i].option)) return &inputs[i];
@@ -733,7 +738,7 @@ typedef struct {
   PFN_vkCmdEndTransformFeedbackEXT end;
 } PositionFeedback;
 
-static PositionFeedback capture_emissions(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb) {
+static PositionFeedback capture_emissions(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, int streams) {
   PositionFeedback feedback;
   PFN_vkCmdBindTransformFeedbackBuffersEXT bind_xfb =
       (PFN_vkCmdBindTransformFeedbackBuffersEXT)vkGetDeviceProcAddr(dev, "vkCmdBindTransformFeedbackBuffersEXT");
@@ -751,7 +756,17 @@ static PositionFeedback capture_emissions(VkPhysicalDevice pd, VkDevice dev, VkC
   for (int j = 0; j < 64; ++j) guards[j] = -99.0f;
   feedback.positions = host_buffer(pd, dev, sizeof guards, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT,
                                    guards, &capture);
-  bind_xfb(cb, 0, 1, &capture, &offset, NULL);
+  if (streams) {
+    // Bind two disjoint halves. Each stream has four data slots and four
+    // trailing guards. A missing or duplicate vertex changes the readback.
+    const VkDeviceSize half = sizeof guards / 2;
+    const VkBuffer buffers[] = {capture, capture};
+    const VkDeviceSize offsets[] = {0, half};
+    const VkDeviceSize sizes[] = {half, half};
+    bind_xfb(cb, 0, 2, buffers, offsets, sizes);
+  } else {
+    bind_xfb(cb, 0, 1, &capture, &offset, NULL);
+  }
   return feedback;
 }
 
@@ -910,7 +925,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   CHECK(vkBeginCommandBuffer(cb, &begin));
   VkRenderPassBeginInfo start = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, render, frame, area, count, clear};
   PositionFeedback feedback = {0};
-  if (primitive && primitive->feedback) feedback = capture_emissions(pd, dev, cb);
+  if (primitive && primitive->feedback) feedback = capture_emissions(pd, dev, cb, primitive->streams);
   vkCmdBeginRenderPass(cb, &start, VK_SUBPASS_CONTENTS_INLINE);
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
   if (mesh_draw(route)) {
@@ -1687,7 +1702,7 @@ int main(int argc, char **argv) {
   }
 #endif
   VkPhysicalDeviceTransformFeedbackFeaturesEXT feedback = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
-  if (primitive && primitive->feedback) {
+  if (primitive && (primitive->feedback || primitive->streams)) {
     if (!transform_feedback || props.apiVersion < VK_API_VERSION_1_1) {
       printf("unavailable the device does not expose VK_EXT_transform_feedback\n");
       return VKRUN_UNAVAILABLE;
@@ -1721,6 +1736,18 @@ int main(int argc, char **argv) {
     }
   }
   if (props.apiVersion >= VK_API_VERSION_1_1) vkGetPhysicalDeviceFeatures2(pd, &features);
+  if (primitive && primitive->streams) {
+    VkPhysicalDeviceTransformFeedbackPropertiesEXT limits = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &limits};
+    vkGetPhysicalDeviceProperties2(pd, &properties);
+    if (!feedback.geometryStreams || limits.maxTransformFeedbackStreams < 2 ||
+        limits.maxTransformFeedbackBuffers < 2 || limits.maxTransformFeedbackBufferSize < 128 ||
+        limits.maxTransformFeedbackBufferDataStride < 16 || limits.maxTransformFeedbackBufferDataSize < 16 ||
+        limits.maxTransformFeedbackStreamDataSize < 16) {
+      printf("unavailable expected two Vulkan geometry streams and two feedback bindings\n");
+      return VKRUN_UNAVAILABLE;
+    }
+  }
   if (primitive && primitive->feedback && !feedback.transformFeedback) {
     printf("unavailable the device has no transform feedback feature\n");
     return VKRUN_UNAVAILABLE;
