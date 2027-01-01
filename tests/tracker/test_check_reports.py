@@ -24,6 +24,23 @@ def rows(folder, entries):
 def passed(route="translated", **fields):
     """The raw record emitted by the compiler checks and runner.evaluate."""
     runtime = "metal-apple"
+    if "validation" not in fields:
+        case = fields.get("case", "m_half_mul")
+        config = fields.get("config", "strict")
+        folder = f"/build area/{case}/metal/{route}"
+        command = [
+            "xcrun",
+            "-sdk",
+            "macosx",
+            "metal",
+            "-std=metal3.1",
+            "-c",
+            f"{folder}/shader.metal",
+            "-o",
+            f"{folder}/{config}/shader.air",
+            "-fno-fast-math" if config == "strict" else "-ffast-math",
+        ]
+        fields["validation"] = [dict(command=command, status="accepted", returncode=0)]
     return (
         dict(
             case="m_half_mul",
@@ -38,7 +55,6 @@ def passed(route="translated", **fields):
             inputSHA256="b" * 64,
             artifactSHA256=("a" if route == "reference" else "c") * 64,
             translation={"status": route},
-            validation=[{"status": "accepted", "returncode": 0}],
             execution={"status": "executed", "runtime": runtime, "device": "Apple GPU"},
             outputSHA256="d" * 64,
             outputGuardIntact=True,
@@ -52,9 +68,20 @@ def passed(route="translated", **fields):
 
 
 def checked(target, config="strict", *, case="g_add_wrap", route="translated"):
-    """Commands recorded by the HLSL and Vulkan conformance validators."""
+    """Commands recorded by the conformance validators."""
     folder = f"/build area/{case}/{target}/{route}"
-    if target == "hlsl":
+    if target == "metal":
+        return passed(
+            route,
+            case=case,
+            config=config,
+            language="metal" if route == "reference" else "glsl",
+        )
+    if target == "glsl":
+        first = ["glslangValidator", "-S", "comp", f"{folder}/shader.comp"]
+        second = None
+        runtime = "opengl-llvmpipe"
+    elif target == "hlsl":
         folder = folder.replace("/", "\\")
         dxc = r"C:\Program Files\DXC\dxc.EXE"
         output = rf"{folder}\{config}\shader.dxil"
@@ -104,6 +131,7 @@ def checked(target, config="strict", *, case="g_add_wrap", route="translated"):
         validation=[
             dict(command=cmd, status="accepted", returncode=0)
             for cmd in (first, second)
+            if cmd is not None
         ],
     )
 
@@ -335,7 +363,66 @@ def test_validation_must_cover_the_same_shader_and_profile(tmp_path, target, rou
         conformance.results(folder / "results.jsonl")
 
 
-@pytest.mark.parametrize("target", ["hlsl", "spirv"])
+@pytest.mark.parametrize("target", ["glsl", "metal"])
+@pytest.mark.parametrize("route", ["translated", "reference"])
+@pytest.mark.parametrize("config", ["strict", "relaxed"])
+def test_single_validation_must_check_the_right_shader(tmp_path, target, route, config):
+    result = checked(target, config, route=route)
+    folder = tmp_path / route
+    (step,) = result["validation"]
+    command = step["command"]
+    source = 3 if target == "glsl" else 6
+
+    def changed(index, value):
+        edited = command.copy()
+        edited[index] = value
+        return [dict(step, command=edited)]
+
+    if target == "metal":
+        valid = [
+            changed(0, "/usr/bin/xcrun"),
+            *(changed(4, f"-std=metal{v}") for v in ("3.2", "4.0", "4.1")),
+        ]
+        invalid = [
+            changed(0, "unrelated"),
+            changed(2, "iphoneos"),
+            changed(3, "metallib"),
+            changed(4, "-std=metal99.9"),
+            changed(4, "-std=c++17"),
+            changed(5, "-E"),
+            changed(7, "-c"),
+            changed(8, command[8].replace("/build area/", "/other/")),
+            changed(8, command[8].replace(f"/{config}/", "/debug/")),
+            changed(9, "-ffast-math" if config == "strict" else "-fno-fast-math"),
+        ]
+    else:
+        valid = [
+            changed(0, r"C:\Program Files\Vulkan SDK\glslangValidator.exe"),
+            changed(0, "/opt/bin/custom-glslang"),
+            changed(source, "C:" + command[source].replace("/", "\\")),
+        ]
+        invalid = [changed(1, "-E"), changed(2, "frag")]
+    for validation in ([step], *valid):
+        rows(folder, [dict(result, validation=validation)])
+        assert conformance.results(folder / "results.jsonl")
+    for validation in (
+        [dict(status="accepted", returncode=0)],
+        [step, step],
+        [dict(step, command=None)],
+        [dict(step, command=[])],
+        [dict(step, command=command[:-1])],
+        [dict(step, command=[*command, "extra"])],
+        changed(0, ""),
+        changed(0, None),
+        changed(source, command[source].replace("shader.", "other.")),
+        *invalid,
+    ):
+        rows(folder, [dict(result, validation=validation)])
+        with pytest.raises(ValueError, match="compiler"):
+            conformance.results(folder / "results.jsonl")
+
+
+@pytest.mark.parametrize("target", ["hlsl", "spirv", "glsl", "metal"])
 @pytest.mark.parametrize("config", ["strict", "relaxed"])
 def test_only_complete_validation_can_retire_a_rejection(
     tmp_path, target, config, monkeypatch
@@ -347,7 +434,7 @@ def test_only_complete_validation_can_retire_a_rejection(
     if target == "hlsl":
         good = dict(compiled(good), runtime="compile-only@linux")
     failed = dict(
-        compiled(good) if target == "spirv" else good,
+        good if target == "hlsl" else compiled(good),
         runtime=good["runtime"],
         outcome="invalid",
         validation=[dict(good["validation"][0], status="rejected", returncode=1)],
@@ -364,8 +451,16 @@ def test_only_complete_validation_can_retire_a_rejection(
         translation={"status": "translator-error"},
         validation=[],
     )
-    for step in good["validation"]:
-        rows(path, [dict(good, validation=[step]), other])
+    incomplete = [
+        checked(target, config, case="different")["validation"],
+        checked(target, config, route="reference")["validation"],
+    ]
+    if len(good["validation"]) == 2:
+        incomplete.extend([step] for step in good["validation"])
+    else:
+        incomplete.append([dict(good["validation"][0], command=[])])
+    for validation in incomplete:
+        rows(path, [dict(good, validation=validation), other])
         with pytest.raises(ValueError, match="compiler"):
             check_reports.conformance(tmp_path, {target}, [])
         actions, _ = engine.plan(cli._conformance(args), issues)
