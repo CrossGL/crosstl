@@ -2,10 +2,12 @@
 
 import os
 import shutil
+import subprocess
 
 import pytest
 
 import crosstl
+from tests.compute_workgroup_layout import implicit_tile_layout
 
 # Each target's language for the tools that compile it to SPIR-V, which SPIR-V output is already.
 VALUE_TARGETS = {
@@ -75,45 +77,25 @@ def run_code(tmp_path, language, code, buffers, groups, dx_layout=False):
         if not assembly:
             reason = "\n".join(diagnostics) or "no compiler diagnostics"
             pytest.fail(f"{language} produced no SPIR-V: {reason}")
+    if language == "wgsl" and "OpTypePointer Workgroup" in assembly:
+        assembly = link_workgroup_tile(tmp_path, assembly)
     return _run(tmp_path, env, assembly, buffers, groups)
 
 
-def implicit_tile_layout(assembly: str) -> str:
-    """Link Naga's fixed local float tiles for the Vulkan pointer test.
+def link_workgroup_tile(tmp_path, assembly):
+    """Check Naga's original SPIR-V first and the linked module under Vulkan rules."""
+    from tools.coverage import validators
 
-    Naga 30 gives even workgroup arrays a buffer stride (gfx-rs/wgpu#7696).
-    Vulkan requires implicit layout there. A function-local array can share
-    the tile type, but a buffer or aggregate must keep its original layout.
-    """
-    if "SPV_KHR_workgroup_memory_explicit_layout" in assembly:
-        return assembly
-    lines = assembly.splitlines(keepends=True)
-    floats, arrays, pointers, tiles = set(), {}, {}, set()
-    shared, entries = set(), []
-    for line in lines:
-        words = line.split()
-        if words[:1] == ["OpEntryPoint"]:
-            entries.append(words[1])
-        if len(words) < 4 or words[1] != "=":
-            continue
-        result, _, opcode, *args = words
-        if opcode == "OpTypeFloat" and args == ["32"]:
-            floats.add(result)
-        elif opcode == "OpTypePointer" and args[0] in {"Function", "Workgroup"}:
-            if args[0] == "Workgroup":
-                pointers[result] = args[1]
-        elif opcode == "OpVariable" and args[1] == "Workgroup":
-            tiles.add(args[0])
-        elif opcode.startswith("OpType"):
-            if opcode == "OpTypeArray":
-                arrays[result] = args[0]
-            shared.update(args)
-    if entries != ["GLCompute"]:
-        return assembly
-    local = {
-        array
-        for pointer, array in pointers.items()
-        if pointer in tiles and array not in shared and arrays.get(array) in floats
-    }
-    strides = {("OpDecorate", array, "ArrayStride", "4") for array in local}
-    return "".join(line for line in lines if tuple(line.split()) not in strides)
+    linked = implicit_tile_layout(assembly)
+    if validator := shutil.which("spirv-val"):
+        vulkan = validators.spirv_environment([linked])
+        for name, source, flags in (
+            ("naga", assembly, []),
+            ("linked", linked, ["--target-env", vulkan]),
+        ):
+            path = tmp_path / f"{name}.spv"
+            subprocess.run(
+                ["spirv-as", "-o", str(path), "-"], input=source, text=True, check=True
+            )
+            subprocess.run([validator, *flags, str(path)], check=True)
+    return linked

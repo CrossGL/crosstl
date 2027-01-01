@@ -12,6 +12,7 @@ from tests.conformance.runtimes import provision
 from tests.kernel_value_helpers import (
     VALUE_TARGETS,
     kernel_values,
+    link_workgroup_tile,
     run_code,
     vulkan_environment,
 )
@@ -422,6 +423,8 @@ def test_the_invocations_that_stay_compute_what_they_did(tmp_path, target):
     assembly = _translate(tmp_path, SMOOTH, target)
     if language:
         assembly = execution.as_spirv(language, assembly)
+    if language == "wgsl":
+        assembly = link_workgroup_tile(tmp_path, assembly)
     source, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
     source.write_text(assembly)
     # An assembled module takes the version it was disassembled from: 1.6 has rules that 1.3 does not.
