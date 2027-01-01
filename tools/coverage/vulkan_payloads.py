@@ -28,17 +28,17 @@ def scene_first(row, part):
     return bool(
         part
         and row.direction != "output"
-        and (row.into or row.feature.language) in ("slang", "spirv")
+        and (row.into or row.feature.language) in ("rust", "slang", "spirv")
         and separate_registers(row.feature.language, row.sources[0])
     )
 
 
-def entry(text, *, scene_first=False):
+def entry(text, *, scene_first=False, rust=False):
     """Return the checked entry and any additional device feature requirement."""
     from tests.conformance.interface import InterfaceChanged
     from tests.conformance.vulkan_resources import _definitions
 
-    from .vulkan_callables import _WORDS
+    from .vulkan_callables import _WORDS, _rust_body
 
     definitions = _definitions(text)
     lines = [
@@ -54,13 +54,15 @@ def entry(text, *, scene_first=False):
     extensions = {s[1].strip('"') for s in lines if s[0] == "OpExtension"}
     query = "RayQueryKHR" in caps
     required = {"RayTracingKHR"}
+    if rust:
+        required.add("VulkanMemoryModel")
     needed = {"SPV_KHR_ray_tracing"}
     if query:
         needed.add("SPV_KHR_ray_query")
     if (
         caps - {"Shader", "RayQueryKHR"} != required
         or extensions - {"SPV_KHR_storage_buffer_storage_class"} != needed
-        or ["OpMemoryModel", "Logical", "GLSL450"] not in lines
+        or ["OpMemoryModel", "Logical", "Vulkan" if rust else "GLSL450"] not in lines
     ):
         raise InterfaceChanged("Unexpected ray generation capabilities or memory model")
     resources = {}
@@ -122,6 +124,8 @@ def entry(text, *, scene_first=False):
         for item in extra
     ):
         raise InterfaceChanged("Unexpected scene, output or payload binding")
+    if rust:
+        lines = _rust_body(lines, definitions, result)
     _body(lines, definitions, function, scene, payload, result, array)
     return name.strip('"'), query
 

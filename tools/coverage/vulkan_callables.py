@@ -251,12 +251,12 @@ def _compile(
 ):
     from tests.conformance import validators as checks
 
+    if language == "rust":
+        return _rust_module(folder, source, profile, stage, scene_first)
     if stage in ("miss", "payload") and (language not in LANGUAGES or profile):
         return None, _failure(f"Unsupported {stage} shader profile")
     if language == "glsl" and source != lowering.vulkan_glsl(source):
         return None, _failure("The ray tracing shader needs a Vulkan source rewrite")
-    if language == "rust":
-        return _rust_module(folder, source, profile)
     if stage == "payload" and vulkan_payloads.separate_registers(language, source):
         text, reason = lower(language, source, "", "ray-generation", shift_scene=True)
     else:
@@ -285,8 +285,13 @@ def _compile(
     return _inspect(binary, rust=False, stage=stage, scene_first=scene_first)
 
 
-def _rust_module(folder, source, profile):
-    if profile != rustgpu.CALLABLE_CORE or source != validators.host_sized_rust(source):
+def _rust_module(folder, source, profile, stage, scene_first):
+    profiles = {"callable": rustgpu.CALLABLE_CORE, "payload": rustgpu.PAYLOAD_CORE}
+    if (
+        stage not in profiles
+        or profile != profiles[stage]
+        or source != validators.host_sized_rust(source)
+    ):
         return None, _failure("Expected an unchanged Vulkan 1.2 Rust ray caller")
     if not lowering.can_lower("rust"):
         return None, _failure("The Rust compiler or spirv-dis is unavailable")
@@ -302,7 +307,7 @@ def _rust_module(folder, source, profile):
         return None, _failure(
             f"Cannot compile or validate the Rust ray caller\n{result.log[:400]}"
         )
-    return _inspect(binary, rust=True)
+    return _inspect(binary, rust=True, stage=stage, scene_first=scene_first)
 
 
 def _inspect(binary, *, rust, stage="callable", scene_first=False):
@@ -319,7 +324,9 @@ def _inspect(binary, *, rust, stage="callable", scene_first=False):
     try:
         text = module.read_text()
         if stage == "payload":
-            symbol, query = vulkan_payloads.entry(text, scene_first=scene_first)
+            symbol, query = vulkan_payloads.entry(
+                text, scene_first=scene_first, rust=rust
+            )
             return (binary, symbol, query), {}
         symbol = (
             vulkan_misses.entry(text) if stage == "miss" else entry(text, rust=rust)
