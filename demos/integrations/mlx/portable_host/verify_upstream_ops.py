@@ -95,6 +95,7 @@ from demos.integrations.mlx.portable_host import (
     sort_dispatch,
     sort_evidence,
     sort_layout,
+    upstream_progress,
     upstream_subtest_details,
     upstream_subtest_shards,
     upstream_test_seeds,
@@ -1847,7 +1848,17 @@ def verify(args):
     }
     try:
         for mode in ("cpu", "native", *checks):
-            evidence["workers"][mode] = run_worker(args, output, mode)
+            print(
+                f"MLX {target} {args.group or 'all'} starting {mode} worker, replay with --seed {args.seed}",
+                file=sys.stderr,
+                flush=True,
+            )
+            progress = contextlib.nullcontext()
+            if mode in ("cpu", "native"):
+                trace = output / COMPACT_TRACE if mode == "native" else None
+                progress = upstream_progress.follow(output / mode, tests, trace)
+            with progress:
+                evidence["workers"][mode] = run_worker(args, output, mode)
             write_json(output / "evidence.json", evidence)
         if any(value["returncode"] for value in evidence["workers"].values()):
             report_failed_workers(
