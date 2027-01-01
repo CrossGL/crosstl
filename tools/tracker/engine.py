@@ -382,6 +382,13 @@ def _plan(
             )
         elif finding.file:
             deferred.append(finding)
+    # A repeated failure may already be moving to its grouped key. Its previous
+    # report is not a recovery, even if ownership prevented the move.
+    repeated: dict[str, set[str]] = {}
+    for finding in wanted.values():
+        for prior in finding.previous:
+            if prior.key in managed:
+                repeated.setdefault(prior.key, set()).update(items_of(prior.body))
     for issue in sorted(managed.values(), key=lambda i: i.number):
         if issue.state != "open" or issue.key in wanted:
             continue
@@ -391,6 +398,8 @@ def _plan(
             continue
         pending = _pending(owners, issue)
         if pending == frozenset():
+            if issue.key in repeated and repeated[issue.key] & items_of(issue.body):
+                continue
             actions.append(
                 Action(
                     "close",
