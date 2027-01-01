@@ -1,4 +1,4 @@
-"""Compare Rust image samples at both mip levels and check the effect of a bias."""
+"""Compare Rust color and shadow samples at both mip levels."""
 
 import struct
 from functools import cache
@@ -9,12 +9,17 @@ from .model import Param, Signature, Type
 
 _IMAGE = "Image!(2D, type=f32, sampled)"
 _UV = Param(Type("float", (2,)))
-_UVQ = Param(Type("float", (3,)))
+_XYZ = Param(Type("float", (3,)))
 _RGBA = Type("float", (4,))
 _SEPARATE = (Param(Type.other(_IMAGE)), Param(Type.other("Sampler")))
+_DEPTH = (
+    Param(Type.other("Image!(2D, type=f32, sampled, depth)")),
+    Param(Type.other("Sampler")),
+)
 _COMBINED = (Param(Type.other(f"SampledImage<{_IMAGE}>")),)
 _SAMPLER = Param(Type.other("sampler2D"))
-_BIAS = Param(Type("float"))
+_SHADOW = Param(Type.other("sampler2DShadow"))
+_FLOAT = Param(Type("float"))
 _PARAMS = Param(Type.other("SampleParams(bias)"))
 
 
@@ -23,9 +28,12 @@ class _Method(NamedTuple):
     bias: Optional[Param] = None
     projected: bool = False
     combined: bool = False
+    shadow: bool = False
 
     @property
     def resources(self):
+        if self.shadow:
+            return _DEPTH
         return _COMBINED if self.combined else _SEPARATE
 
     @property
@@ -33,24 +41,34 @@ class _Method(NamedTuple):
         return "textureProj" if self.projected else "texture"
 
     def matches(self, feature):
-        position = _UVQ if self.projected else _UV
-        inputs = (*self.resources, position)
-        counterpart = (_SAMPLER, position)
+        if self.shadow:
+            result = _FLOAT.type
+            inputs = (*self.resources, _UV, _FLOAT)
+            counterpart = (_SHADOW, _XYZ)
+        else:
+            result = _RGBA
+            position = _XYZ if self.projected else _UV
+            inputs = (*self.resources, position)
+            counterpart = (_SAMPLER, position)
         if self.bias:
             inputs += (self.bias,)
-            counterpart += (_BIAS,)
+            counterpart += (_FLOAT,)
         return (
             feature.spelling == self.spelling
-            and feature.signature == Signature(_RGBA, inputs)
+            and feature.signature == Signature(result, inputs)
             and feature.crossgl == self.texture
-            and feature.counterpart == Signature(_RGBA, counterpart)
+            and feature.counterpart == Signature(result, counterpart)
         )
 
 
 _METHODS = {
     "Image::sample": _Method(".sample"),
     "SampledImage::sample": _Method(".sample", combined=True),
-    "Image::sample_bias": _Method(".sample_bias", _BIAS),
+    "Image::sample_bias": _Method(".sample_bias", _FLOAT),
+    "Image::sample_depth_reference": _Method(".sample_depth_reference", shadow=True),
+    "Image::sample_depth_reference_with(bias)": _Method(
+        ".sample_depth_reference_with", _PARAMS, shadow=True
+    ),
     "Image::sample_with(bias)": _Method(".sample_with", _PARAMS),
     "Image::sample_with_project_coordinate": _Method(
         ".sample_with_project_coordinate", projected=True
@@ -76,38 +94,45 @@ def supports(feature, *, draw=False):
 
 
 def gradient(dialects, feature, *, crossgl=False):
-    """Vary only the two numerators. The divisor and bias stay uniform."""
+    """Vary only the two numerators. The divisor, depth reference and bias stay uniform."""
     if not supports(feature):
         raise ValueError("Expected a Rust 2D sample")
     method = _METHODS[feature.name]
-    width = 3 if method.projected else 2
+    # CrossGL packs the reference into the third component. Rust takes it separately.
+    width = 3 if method.projected or method.shadow else 2
     if crossgl:
         dialect = dialects["crossgl"]
-        divisor = ", fin[i + 2u]" if method.projected else ""
+        extra = ", fin[i + 2u]" if width == 3 else ""
         bias = f", fin[i + {width}u]" if method.bias else ""
+        result = "float" if method.shadow else "vec4"
+        sampler = "sampler2DShadow" if method.shadow else "sampler2D"
         return dialect.fragment(
-            [("float", "fin"), ("vec4", "outp")],
+            [("float", "fin"), (result, "outp")],
             [
-                f"vec{width} coord = vec{width}(fin[i] + input.uv.x, fin[i + 1u] + input.uv.y{divisor});",
-                f"vec4 r = {method.texture}(u0, coord{bias});",
+                f"vec{width} coord = vec{width}(fin[i] + input.uv.x, fin[i + 1u] + input.uv.y{extra});",
+                f"{result} r = {method.texture}(u0, coord{bias});",
                 "outp[i] = r;",
             ],
-            declarations=[dialect.uniform("sampler2D", "u0", 8, "")],
+            declarations=[dialect.uniform(sampler, "u0", 8, "")],
             inputs=[("vec2", "uv")],
         )
     dialect = dialects["rust"]
+    coord = "Vec3" if method.projected else "Vec2"
+    result = "f32" if method.shadow else "Vec4"
     divisor = ", fin[i + 2]" if method.projected else ""
     arguments = ["coord"] if method.combined else ["*u1", "coord"]
+    if method.shadow:
+        arguments.append("fin[i + 2]")
     if method.bias:
         value = f"fin[i + {width}]"
         if method.bias == _PARAMS:
             value = f"spirv_std::image::sample_with::bias({value})"
         arguments.append(value)
     return dialect.fragment(
-        [("f32", "fin"), ("Vec4", "outp")],
+        [("f32", "fin"), (result, "outp")],
         [
-            f"let coord: Vec{width} = Vec{width}::new(fin[i] + uv.x, fin[i + 1] + uv.y{divisor});",
-            f"let r: Vec4 = u0{method.spelling}({', '.join(arguments)});",
+            f"let coord: {coord} = {coord}::new(fin[i] + uv.x, fin[i + 1] + uv.y{divisor});",
+            f"let r: {result} = u0{method.spelling}({', '.join(arguments)});",
             "outp[i] = r;",
         ],
         declarations=[
@@ -122,6 +147,7 @@ class _Draw(NamedTuple):
     texels_per_pixel: int
     bias: Optional[int] = None
     divisor: Optional[int] = None
+    shadow: bool = False
 
     @property
     def level(self):
@@ -134,6 +160,8 @@ class _Draw(NamedTuple):
 
     @property
     def frames(self):
+        if self.shadow:
+            return _VARYING_DEPTH if self.texels_per_pixel else _FIXED_DEPTH
         return _FRAMES if self.divisor is None else _PROJECTED_FRAMES
 
 
@@ -160,7 +188,10 @@ _PROJECTED_BIAS = (
 def _schedule(method):
     if method.projected:
         return _PROJECTED_BIAS if method.bias else _PROJECTED_DRAWS
-    return _BIASED_DRAWS if method.bias else _DRAWS
+    schedule = _BIASED_DRAWS if method.bias else _DRAWS
+    if method.shadow:
+        return tuple(draw._replace(shadow=True) for draw in schedule)
+    return schedule
 
 
 def vertex(texels_per_pixel):
@@ -185,6 +216,27 @@ void main() {{
 _FRAMES = ((3, 0, 0), (-3, 7, 0), (-3, 7, 1))
 # Each projected coordinate distinguishes swapped axes before and after division.
 _PROJECTED_FRAMES = ((3, 1, 0), (-6, 4, 0), (-6, 4, 1))
+
+
+def _depth_frames(reference, wrapped):
+    # In [1/4, 1/2) adjacent binary32 values are exactly 2**-25 apart. Check
+    # the comparison on both sides of equality, then change only the image.
+    step = 2**-25
+    return (
+        (1, 3, 0, reference - step),
+        (1, 3, 0, reference),
+        (1, 3, 0, reference + step),
+        (-3, 6, 0, wrapped),
+        (-3, 6, 1, wrapped),
+    )
+
+
+# The original reads level zero at (1, 3). The varying adds (+1, -1) and
+# at level one reads (1, 1). Keep the latter reference fixed as the bias changes.
+# At the wrapped position, 16/64 also distinguishes transposing the entire
+# varying coordinate, including the case where the gradient stays unchanged.
+_FIXED_DEPTH = _depth_frames(30 / 64, 30 / 64)
+_VARYING_DEPTH = _depth_frames(26 / 64, 16 / 64)
 _GUARD = struct.pack("<32I", *(0x7F000000 + i for i in range(32)))
 _CLEAR = struct.pack("<4f", -11, -12, -13, -14)
 _PIXELS = bytes(16) + 15 * _CLEAR
@@ -201,8 +253,10 @@ def layout(name, side):
 
 
 def _coordinates(frame, draw):
-    x, y, _ = frame
-    if draw.divisor is None:
+    x, y = frame[:2]
+    if draw.shadow:
+        extra = (frame[3], 13 if draw.bias is None else draw.bias)
+    elif draw.divisor is None:
         extra = (-81 if draw.bias is None else draw.bias, 13)
     else:
         extra = (draw.divisor, 13 if draw.bias is None else draw.bias)
@@ -210,7 +264,7 @@ def _coordinates(frame, draw):
 
 
 def _texel(frame, draw):
-    x, y, _ = frame
+    x, y = frame[:2]
     if draw.texels_per_pixel:
         x, y = x + 1, y - 1
     if draw.divisor is not None:
@@ -225,9 +279,14 @@ def _value(frame, draw):
 
     x, y = _texel(frame, draw)
     level = draw.level
+    index = y * (4 >> level) + x
+    if draw.shadow:
+        # Compute the depth independently of the uploaded bytes. The sampler
+        # passes when the reference is less than or equal to that texel.
+        depth = (7 * index + 29 * frame[2] + 5 * level) % 61 / 64
+        return struct.pack("<f", float(frame[3] <= depth)) + b"\xa5" * 12
     image = {"dimension": "2D", "format": "rgba32f"}
     texels = glsl_resources.texels(image, frame[2], level)
-    index = y * (4 >> level) + x
     return texels[16 * index : 16 * (index + 1)]
 
 
@@ -245,7 +304,7 @@ def _failure(message):
     return {"outcome": "unavailable", "message": message}
 
 
-def _compile(folder, source, bindings, varying, biased, projected):
+def _compile(folder, source, bindings, varying, biased, projected, shadow):
     from tests.conformance.interface import InterfaceChanged
 
     from . import vulkan_sample_interface
@@ -275,6 +334,7 @@ def _compile(folder, source, bindings, varying, biased, projected):
             varying=varying,
             biased=biased,
             projected=projected,
+            shadow=shadow,
         )
     except InterfaceChanged as error:
         return None, _failure(str(error))
@@ -283,13 +343,15 @@ def _compile(folder, source, bindings, varying, biased, projected):
 
 def _difference(draw, frame, name, expected, actual):
     # Prioritize a guard violation even when the texel itself also diverged.
-    guard = name == "output.bin" and actual[16:] != _GUARD
-    start = 16 if guard else 0
+    size = 4 if draw.shadow else 16
+    guard = name == "output.bin" and actual[size:] != expected[size:]
+    start = size if guard else 0
     offset = next(i for i in range(start, len(actual)) if actual[i] != expected[i]) // 4
     word = slice(4 * offset, 4 * offset + 4)
+    reference = f"reference {frame[3]}, " if draw.shadow else ""
     reason = (
         f"Mip {draw.level}, texel {_texel(frame, draw)}, seed {frame[2]}, "
-        f"slope {draw.texels_per_pixel}, bias {draw.bias}, divisor {draw.divisor}, "
+        f"slope {draw.texels_per_pixel}, bias {draw.bias}, divisor {draw.divisor}, {reference}"
         f"{name} word {offset} expected {int.from_bytes(expected[word], 'little'):#010x}, "
         f"observed {int.from_bytes(actual[word], 'little'):#010x}"
     )
@@ -390,7 +452,14 @@ def run(items, runtime, device, root, fixture):
         for draw in schedule:
             varying = bool(draw.texels_per_pixel)
             source = row.companion_sources if varying else row.sources
-            key = (source[side], bindings, varying, bool(method.bias), method.projected)
+            key = (
+                source[side],
+                bindings,
+                varying,
+                bool(method.bias),
+                method.projected,
+                method.shadow,
+            )
             if key not in modules:
                 modules[key] = _compile(root / f"module-{len(modules)}", *key)
             assembled, problem = modules[key]
@@ -409,7 +478,7 @@ def run(items, runtime, device, root, fixture):
                     binary,
                     symbol,
                     1,
-                    route="texture",
+                    route="shadow" if method.shadow else "texture",
                     vulkan_memory_model=True,
                 )
                 _prepare(directory, resources, frame, draw)

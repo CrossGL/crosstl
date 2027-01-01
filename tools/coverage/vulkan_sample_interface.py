@@ -4,7 +4,11 @@ from collections import Counter
 
 from . import vulkan_vertices as vertices
 
-_SAMPLES = {"OpImageSampleImplicitLod", "OpImageSampleProjImplicitLod"}
+_SAMPLES = {
+    "OpImageSampleImplicitLod",
+    "OpImageSampleProjImplicitLod",
+    "OpImageSampleDrefImplicitLod",
+}
 
 # Restrict the guard to rust-gpu's ordinary slice checks and its optional
 # identity helper. No indirect pointer, further sample or extra memory operation
@@ -21,10 +25,12 @@ _INSTRUCTIONS = frozenset("""
     """.split()) | _SAMPLES
 
 
-def _buffers(definitions, decorations):
+def _buffers(definitions, decorations, shadow):
     from tests.conformance.interface import InterfaceChanged
 
-    buffers = {}
+    # The comparison shaders can share one scalar slice type across both
+    # bindings. Consume its layout decorations only after validating both.
+    buffers, layouts = {}, set()
     for slot in ("0", "1"):
         bound = [key for op, key, *args in decorations if args == ["Binding", slot]]
         if len(bound) != 1:
@@ -41,14 +47,14 @@ def _buffers(definitions, decorations):
         op, elements = definitions[array]
         if op != "OpTypeRuntimeArray" or len(elements) != 1:
             raise InterfaceChanged("Expected a storage slice")
-        if slot == "0":
+        if slot == "0" or shadow:
             correct = definitions[elements[0]] == ("OpTypeFloat", ["32"])
             stride = "4"
         else:
             correct = vertices._vec4(elements[0], definitions)
             stride = "16"
         if not correct:
-            raise InterfaceChanged("Expected binary32 coordinates and a vec4 result")
+            raise InterfaceChanged("Unexpected sampling storage element type")
         required = {
             ("OpDecorate", key, "DescriptorSet", "0"),
             ("OpDecorate", key, "Binding", slot),
@@ -58,18 +64,19 @@ def _buffers(definitions, decorations):
         }
         if not required <= decorations:
             raise InterfaceChanged("Unexpected sampling buffer set, offset or stride")
-        decorations.difference_update(required)
+        layouts.update(required)
         buffers[key] = slot
         if slot == "0":
             decorations.discard(("OpDecorate", key, "NonWritable"))
+    decorations.difference_update(layouts)
     return buffers
 
 
-def _accesses(lines, definitions, buffers, resources, color, uv, biased, projected):
+def _accesses(lines, definitions, buffers, resources, color, uv, input_words):
     from tests.conformance.interface import InterfaceChanged
 
     image_loads = {r["name"] for r in resources}
-    reads = {("0", str(i)) for i in range(2 + projected + biased)}
+    reads = {("0", str(i)) for i in range(input_words)}
     if uv:
         reads.update({("uv", "0"), ("uv", "1")})
     arrays, elements, loads, stores = {}, {}, {}, {}
@@ -118,7 +125,9 @@ def _accesses(lines, definitions, buffers, resources, color, uv, biased, project
     return result, loads
 
 
-def _sample(lines, definitions, result, loads, records, varying, biased, projected):
+def _sample(
+    lines, definitions, result, loads, records, varying, biased, projected, shadow
+):
     from tests.conformance import vulkan_resources as vk
     from tests.conformance.interface import InterfaceChanged
 
@@ -132,22 +141,25 @@ def _sample(lines, definitions, result, loads, records, varying, biased, project
         if len(parameter) != 1 or returns != [parameter]:
             raise InterfaceChanged("Expected the sampled texel unchanged")
         op, args = definitions[args[2]]
-    expected = (
-        "OpImageSampleProjImplicitLod" if projected else "OpImageSampleImplicitLod"
-    )
+    if shadow:
+        expected = "OpImageSampleDrefImplicitLod"
+    elif projected:
+        expected = "OpImageSampleProjImplicitLod"
+    else:
+        expected = "OpImageSampleImplicitLod"
     if (
         op != expected
-        or len(args) != (5 if biased else 3)
+        or len(args) != 3 + shadow + 2 * biased
         or sum(kind in _SAMPLES for kind, _ in definitions.values()) != 1
     ):
         raise InterfaceChanged(
             "Expected one implicit-LOD texture sample with the requested operands"
         )
-    bias_slot = "3" if projected else "2"
-    if biased and (args[3] != "Bias" or loads.get(args[4]) != ("0", bias_slot)):
-        raise InterfaceChanged(
-            "Expected the bias read from the word after the coordinates"
-        )
+    if shadow and loads.get(args[3]) != ("0", "2"):
+        raise InterfaceChanged("Expected the reference read from the third input word")
+    bias_slot = "3" if projected or shadow else "2"
+    if biased and (args[-2] != "Bias" or loads.get(args[-1]) != ("0", bias_slot)):
+        raise InterfaceChanged("Expected the bias read from the final sampling input")
     # Bind the operation itself to the reflected resources. A read of an
     # otherwise unused descriptor is not evidence that the sample used it.
     names = {item["type"]: item["name"] for item in records}
@@ -166,21 +178,25 @@ def _sample(lines, definitions, result, loads, records, varying, biased, project
         raise InterfaceChanged("Unexpected sample coordinate width")
     if projected and loads.get(coordinates[3]) != ("0", "2"):
         raise InterfaceChanged("Expected the divisor read from the third input word")
+    used = set()
     for key in coordinates[1:3]:
         inputs = [key]
         if varying:
             op, args = definitions[key]
-            if op != "OpFAdd":
+            if op != "OpFAdd" or len(args) != 3:
                 raise InterfaceChanged("Expected a varying sample coordinate")
             inputs = args[1:]
         # Let a swapped axis reach the device and fail the independent texel check.
         if any(loads.get(k) in (("0", "2"), ("0", "3")) for k in inputs):
             raise InterfaceChanged(
-                "Unexpected divisor or bias in the sample numerators"
+                "Unexpected divisor, depth reference or bias in the sample numerators"
             )
         sources = {loads[k][0] for k in inputs if k in loads}
         if sources != ({"0", "uv"} if varying else {"0"}):
             raise InterfaceChanged("Unexpected sampling coordinate source")
+        used.update(inputs)
+    if len(used) != (4 if varying else 2):
+        raise InterfaceChanged("Expected each coordinate input exactly once")
 
 
 def _unique(lines, *kinds):
@@ -193,7 +209,17 @@ def _unique(lines, *kinds):
     return distinct
 
 
-def entry(text, symbol, image, sampler, *, varying, biased=False, projected=False):
+def entry(
+    text,
+    symbol,
+    image,
+    sampler,
+    *,
+    varying,
+    biased=False,
+    projected=False,
+    shadow=False,
+):
     """Validate the exact spirv-val-checked module before granting access to resources."""
     from tests.conformance import vulkan_resources as resources
     from tests.conformance.interface import InterfaceChanged
@@ -231,7 +257,17 @@ def entry(text, symbol, image, sampler, *, varying, biased=False, projected=Fals
     if any(op == "OpVariable" and len(args) != 2 for op, args in definitions.values()):
         raise InterfaceChanged("Unexpected sampling initializer")
     decorations = _unique(lines, "OpDecorate", "OpMemberDecorate")
-    buffers = _buffers(definitions, decorations)
+    if shadow:
+        if projected or (image, sampler) not in ((8, 9), (2, 3)):
+            raise InterfaceChanged("Unexpected shadow sampler layout")
+        images = [args for op, args in definitions.values() if op == "OpTypeImage"]
+        if (
+            len(images) != 1
+            or images[0][1:] != ["2D", "1", "0", "0", "1", "Unknown"]
+            or definitions[images[0][0]] != ("OpTypeFloat", ["32"])
+        ):
+            raise InterfaceChanged("Expected one sampled 2D depth image")
+    buffers = _buffers(definitions, decorations, shadow)
     records = resources.declarations(text)
     expected = (
         [(image, resources.COMBINED)]
@@ -240,18 +276,21 @@ def entry(text, symbol, image, sampler, *, varying, biased=False, projected=Fals
     )
     if [(r["binding"], r["type"]) for r in records] != expected:
         raise InterfaceChanged("Unexpected sampling descriptors")
+    texel_format = "depth32f" if shadow else "rgba32f"
     for record in records:
         key = record["name"]
         if (
             record["count"] != 1
             or record["set"]
-            or record.get("compares")
+            or bool(record.get("compares")) != shadow
             or (
                 record["type"] != resources.SAMPLER
-                and (record["dimension"] != "2D" or record["format"] != "rgba32f")
+                and (record["dimension"] != "2D" or record["format"] != texel_format)
             )
         ):
-            raise InterfaceChanged("Expected a single two-dimensional float texture")
+            raise InterfaceChanged(
+                "Unexpected sampling image format or comparison mode"
+            )
         decorations.discard(("OpDecorate", key, "DescriptorSet", "0"))
         decorations.discard(("OpDecorate", key, "Binding", str(record["binding"])))
     variables = {key for key, (op, _) in definitions.items() if op == "OpVariable"}
@@ -278,7 +317,9 @@ def entry(text, symbol, image, sampler, *, varying, biased=False, projected=Fals
     if not color or bool(uv) != varying:
         raise InterfaceChanged("Expected one vec4 color and the requested coordinates")
     result, loads = _accesses(
-        lines, definitions, buffers, records, color, uv, biased, projected
+        lines, definitions, buffers, records, color, uv, 2 + projected + shadow + biased
     )
-    _sample(lines, definitions, result, loads, records, varying, biased, projected)
+    _sample(
+        lines, definitions, result, loads, records, varying, biased, projected, shadow
+    )
     return records

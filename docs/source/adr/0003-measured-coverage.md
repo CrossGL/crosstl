@@ -785,6 +785,15 @@ one to two. Divide before applying repeat addressing. In the varying companion t
 change halves the gradient from two texels per pixel to one. Check the corresponding
 mip transition, then use opposite biases at the two divisors to reverse it.
 
+The Rust shadow probes run `sample_depth_reference` and `sample_depth_reference_with`
+with a separate D32_SFLOAT image and comparison sampler. Require one
+`OpImageSampleDrefImplicitLod` using the reference from `fin[2]` and the optional bias
+from `fin[3]`. Vulkan compares the reference to the nearest texel using less than or
+equal. Draw with the reference equal to that depth and with the adjacent binary32
+values on either side. Repeat a wrapped coordinate with two sets of depth data. Hold
+all references fixed across the varying bias trials. Only the first scalar in the
+output buffer may change.
+
 GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
 samples separately. Check two explicit sample indices or two signed offsets per fragment,
 including the conversion from Slang's sixteenths of a pixel. Reject dynamic or out-of-range

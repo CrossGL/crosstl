@@ -446,6 +446,7 @@ def execute_vulkan_draw(job):
     fragment_routes = {
         "helper-invocation": ("--draw-helper", 1),
         "texture": ("--draw-texture", 1),
+        "shadow": ("--draw-shadow", 1),
         "layer": ("--draw-layers", 2),
         "viewport-index": ("--draw-viewports", 1),
         "view-index": ("--draw-views", 3),
@@ -542,7 +543,7 @@ def execute_vulkan_draw(job):
             route, "--evaluate-" + route
         )
     elif route:
-        if route == "texture" and (
+        if route in ("texture", "shadow") and (
             job.get("geometry_shader") or job.get("vulkan_memory_model") is not True
         ):
             raise ValueError(
@@ -569,7 +570,7 @@ def execute_vulkan_draw(job):
         job["entry"],
         output,
     ]
-    if route == "texture":
+    if route in ("texture", "shadow"):
         directory = output.parent
         args.extend(
             f"{i}:inout:{directory / name}" for i, name in enumerate(buffer_files(1))
