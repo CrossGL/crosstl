@@ -63,11 +63,13 @@ def _buffers(definitions, decorations):
     return buffers
 
 
-def _accesses(lines, definitions, buffers, resources, color, uv):
+def _accesses(lines, definitions, buffers, resources, color, uv, biased):
     from tests.conformance.interface import InterfaceChanged
 
     image_loads = {r["name"] for r in resources}
     reads = {("0", "0"), ("0", "1")}
+    if biased:
+        reads.add(("0", "2"))
     if uv:
         reads.update({("uv", "0"), ("uv", "1")})
     arrays, elements, loads, stores = {}, {}, {}, {}
@@ -107,7 +109,7 @@ def _accesses(lines, definitions, buffers, resources, color, uv):
         or color not in stores
     ):
         raise InterfaceChanged(
-            "Expected exactly two coordinate reads, one sample and one color"
+            "Expected only the declared sampling inputs, one sample and one color"
         )
     stores.pop(color)
     ((pointer, result),) = stores.items()
@@ -116,7 +118,7 @@ def _accesses(lines, definitions, buffers, resources, color, uv):
     return result, loads
 
 
-def _sample(lines, definitions, result, loads, records, varying):
+def _sample(lines, definitions, result, loads, records, varying, biased):
     from tests.conformance import vulkan_resources as vk
     from tests.conformance.interface import InterfaceChanged
 
@@ -132,12 +134,14 @@ def _sample(lines, definitions, result, loads, records, varying):
         op, args = definitions[args[2]]
     if (
         op != "OpImageSampleImplicitLod"
-        or len(args) != 3
+        or len(args) != (5 if biased else 3)
         or sum(kind == op for kind, _ in definitions.values()) != 1
     ):
         raise InterfaceChanged(
-            "Expected one implicit-LOD texture sample without operands"
+            "Expected one implicit-LOD texture sample with the requested operands"
         )
+    if biased and (args[3] != "Bias" or loads.get(args[4]) != ("0", "2")):
+        raise InterfaceChanged("Expected the bias read from the third input word")
     # Bind the operation itself to the reflected resources. A read of an
     # otherwise unused descriptor is not evidence that the sample used it.
     names = {item["type"]: item["name"] for item in records}
@@ -162,6 +166,8 @@ def _sample(lines, definitions, result, loads, records, varying):
                 raise InterfaceChanged("Expected a varying sample coordinate")
             inputs = args[1:]
         # Let a swapped axis reach the device and fail the independent texel check.
+        if any(loads.get(k) == ("0", "2") for k in inputs):
+            raise InterfaceChanged("Unexpected bias in the sample coordinates")
         sources = {loads[k][0] for k in inputs if k in loads}
         if sources != ({"0", "uv"} if varying else {"0"}):
             raise InterfaceChanged("Unexpected sampling coordinate source")
@@ -177,7 +183,7 @@ def _unique(lines, *kinds):
     return distinct
 
 
-def entry(text, symbol, image, sampler, *, varying):
+def entry(text, symbol, image, sampler, *, varying, biased=False):
     """Validate the exact spirv-val-checked module before granting access to resources."""
     from tests.conformance import vulkan_resources as resources
     from tests.conformance.interface import InterfaceChanged
@@ -261,6 +267,6 @@ def entry(text, symbol, image, sampler, *, varying):
                 uv = slot
     if not color or bool(uv) != varying:
         raise InterfaceChanged("Expected one vec4 color and the requested coordinates")
-    result, loads = _accesses(lines, definitions, buffers, records, color, uv)
-    _sample(lines, definitions, result, loads, records, varying)
+    result, loads = _accesses(lines, definitions, buffers, records, color, uv, biased)
+    _sample(lines, definitions, result, loads, records, varying, biased)
     return records

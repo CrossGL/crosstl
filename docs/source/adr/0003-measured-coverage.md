@@ -765,6 +765,13 @@ second with different texture data. Each draw must return the expected RGBA32F t
 preserve the input and both guards, and leave the other 15 pixels clear. An incomplete
 comparison or a failed native reference leaves the row without execution credit.
 
+The Rust `Image::sample_bias` and `Image::sample_with(bias)` probes retain their original
+method calls. The submitted sample must consume `fin[2]` as its SPIR-V `Bias` operand.
+Both varying gradients preserve the same covered coordinate. At one texel per pixel,
+changing only the bias from zero to one must select level one. At two texels per pixel,
+changing only the bias from zero to minus one must select level zero. Check both directions
+at each coordinate and texture upload, in addition to the original uniform-coordinate draw.
+
 GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
 samples separately. Check two explicit sample indices or two signed offsets per fragment,
 including the conversion from Slang's sixteenths of a pixel. Reject dynamic or out-of-range

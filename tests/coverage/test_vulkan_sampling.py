@@ -165,11 +165,12 @@ def test_single_writer_draw_uses_both_storage_files_and_the_texture_manifest(
 
 def _results(directory):
     jobs, results = [], {}
-    for level in (0, 1):
+    assert sampling._DRAWS == ((0, None), (2, None))
+    for level, draw in enumerate(sampling._DRAWS):
         for frame in sampling._FRAMES:
             path = directory / str(len(jobs)) / "execute.json"
             path.parent.mkdir()
-            jobs.append((bool(level), frame, path))
+            jobs.append((draw, frame, path))
             results[path] = dict(
                 status="executed",
                 runtime=_RUNTIME.id,
@@ -184,7 +185,7 @@ def _results(directory):
                 ((28 * index + 7 * i + 29 * seed + 5 * level) % 61) / 8 + 0.0625
                 for i in range(4)
             ]
-            (path.parent / "input.bin").write_bytes(sampling._coordinates(frame))
+            (path.parent / "input.bin").write_bytes(sampling._coordinates(frame, draw))
             (path.parent / "pixels.bin").write_bytes(
                 bytes(16) + struct.pack("<4f", -11, -12, -13, -14) * 15
             )
