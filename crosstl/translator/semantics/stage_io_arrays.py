@@ -39,6 +39,7 @@ __all__ = [
     "PerVertexInputUnsupportedError",
     "declaration_names",
     "refuse_per_vertex_inputs",
+    "size_distance_members",
     "size_stage_io_arrays",
 ]
 
@@ -228,17 +229,16 @@ class _Sizer:
                 and declaration_names(member) & PER_VERTEX_QUALIFIERS
             ):
                 _set_size(member, 3)
-        declarations = [
-            member
-            for member in members
-            if _unsized(member.member_type) and self.distance_name(member)
-        ] + [
+        declarations = _unsized_distances(members) + [
             variable
             for variable in getattr(self.program, "global_variables", None) or []
             if isinstance(variable, A.VariableNode)
             and _unsized(declaration_type(variable))
             and variable.name in _DISTANCE_ARRAYS
         ]
+        self.size_from_indices(declarations)
+
+    def size_from_indices(self, declarations):
         if not declarations:
             return
         largest = self.distance_indices()
@@ -288,6 +288,23 @@ class _Sizer:
                 else:
                     largest[name] = max(largest.get(name, 0), index + 1)
         return largest
+
+
+def _unsized_distances(members):
+    return [
+        member
+        for member in members
+        if isinstance(member, A.StructMemberNode)
+        and _unsized(member.member_type)
+        and _Sizer.distance_name(member)
+    ]
+
+
+def size_distance_members(program, members):
+    """Resolve implicit clip and cull array sizes before laying out a stage structure."""
+    declarations = _unsized_distances(members)
+    if declarations:
+        _Sizer(program).size_from_indices(declarations)
 
 
 def size_stage_io_arrays(program) -> set:

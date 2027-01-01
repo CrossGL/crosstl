@@ -136,3 +136,44 @@ def test_hlsl_has_no_point_size(tmp_path):
     source = GLSL.replace("DISTANCE", "gl_PointSize").replace("ELEMENT", "gl_PointSize")
     with pytest.raises(TranslationDiagnostic, match="gl_PointSize"):
         _translate(tmp_path, source, ".mesh", "directx")
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "#version 460",
+        "#version 320 es\n#extension GL_EXT_clip_cull_distance : require\nprecision highp float;",
+    ],
+    ids=["glsl", "gles"],
+)
+@pytest.mark.parametrize("kind", ["Clip", "Cull"])
+def test_slang_sizes_an_implicit_vertex_distance_array(tmp_path, version, kind):
+    source = f"""{version}
+layout(location = 0) in vec4 position;
+void main() {{
+    gl_Position = position;
+    gl_{kind}Distance[0] = position.x;
+    gl_{kind}Distance[2] = position.y;
+    gl_{kind}Distance[1] = position.z;
+}}
+"""
+    code = _translate(tmp_path, source, ".vert", "slang")
+    assert re.search(rf"float \w+\[3\]\s*:\s*SV_{kind}Distance\b", code)
+    for i, component in enumerate("xzy"):
+        assert f"gl_{kind}Distance[{i}] = input.position.{component};" in code
+    _accepted(code, "slang", "vertex")
+
+
+def test_slang_refuses_an_unsized_distance_with_a_dynamic_index(tmp_path):
+    source = """#version 460
+layout(location = 0) in vec4 position;
+void main() {
+    gl_Position = position;
+    gl_ClipDistance[0] = position.x;
+    gl_ClipDistance[gl_VertexID] = position.y;
+}
+"""
+    with pytest.raises(
+        TranslationDiagnostic, match="gl_ClipDistance.*constant indices"
+    ):
+        _translate(tmp_path, source, ".vert", "slang")
