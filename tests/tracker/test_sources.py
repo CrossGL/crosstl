@@ -223,6 +223,103 @@ def test_ir_limitations_reuse_the_output_issue_without_relabelling_input_failure
     )
 
 
+def test_matrix_groups_an_unexpected_translation_error_before_compilation(
+    matrix_report, monkeypatch
+):
+    import crosstl
+
+    def broken(*args, **kwargs):
+        raise TypeError("_refuse() takes 1 positional argument but 2 were given")
+
+    monkeypatch.setattr(crosstl, "translate", broken)
+    with pytest.raises(runner.Broken) as error:
+        runner.translate("void main() {}", ".vert", "slang", "opengl")
+    detail = str(error.value)
+    names = ("clip-distance", "cull-distance")
+    matrix_report["pairs"] = [
+        matrix_cell(
+            source,
+            "slang",
+            *(gap(name, detail, "wrong", category="graphics") for name in names),
+        )
+        for source in ("glsl", "gles")
+    ]
+    [finding] = [
+        f for f in coverage.matrix(matrix_report, "o/r").findings if not f.structural
+    ]
+    assert finding.key == "matrix/slang/0f08e8e3bcef"
+    assert items_of(finding.body) == {
+        f"{source}/slang/{name}" for source in ("glsl", "gles") for name in names
+    }
+    assert finding.weight == 4 and "priority:medium" in finding.labels
+    assert "the check recorded `TypeError`" in finding.body and detail in finding.body
+    assert "CrossTL writes Slang" not in finding.body
+    assert "typed diagnostic" in finding.body
+    assert "--backend glsl --direction input --feature clip-distance" in finding.body
+
+
+@pytest.mark.parametrize(
+    "detail,outcome,exception",
+    [
+        ("AssertionError", "wrong", True),
+        ("IndexError: missing input", "wrong", True),
+        ("project.translate.bad: ValueError: missing input", "refused", False),
+        ("TypeError: missing input", "refused", False),
+        ("probe.slang:3: error: TypeError: missing input", "wrong", False),
+        ("ShaderError: missing input", "wrong", False),
+        ("TypeError: missing input\nprobe.slang:3: error", "wrong", False),
+    ],
+)
+def test_matrix_exception_does_not_replace_other_verdicts(
+    matrix_report, detail, outcome, exception
+):
+    feature = gap("clip-distance", detail, outcome, category="graphics")
+    matrix_report["pairs"] = [matrix_cell("glsl", "slang", feature)]
+    [finding] = [
+        f for f in coverage.matrix(matrix_report, "o/r").findings if not f.structural
+    ]
+    assert ("the check recorded" in finding.body) == exception
+    if outcome == "refused":
+        assert "CrossTL refuses to write Slang" in finding.body
+    elif not exception:
+        assert "CrossTL writes Slang" in finding.body
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        {"runtime": "vulkan-lavapipe"},
+        {"linked": "opengles-llvmpipe"},
+        {"unrun": ["on d3d12-warp, no readback"]},
+        {"runtime_failures": {"d3d12-warp": "shader rejected"}},
+        {"rejected": {"source": "original shader"}},
+        {"validation_timeout": "translation"},
+    ],
+)
+def test_matrix_exception_requires_an_unambiguous_diagnostic(evidence):
+    feature = gap("clip-distance", "TypeError: bad shader", "wrong")
+    assert not coverage._reported_exception(feature | evidence)
+
+
+def test_matrix_exception_does_not_hide_compiler_evidence_in_the_same_group(
+    matrix_report,
+):
+    failures = [
+        gap("clip-distance", "TypeError: failure", "wrong", category="graphics"),
+        gap(
+            "cull-distance",
+            "TypeError: failure\nprobe.slang:3: error",
+            "wrong",
+            category="graphics",
+        ),
+    ]
+    matrix_report["pairs"] = [matrix_cell("glsl", "slang", *failures)]
+    [finding] = [
+        f for f in coverage.matrix(matrix_report, "o/r").findings if not f.structural
+    ]
+    assert finding.weight == 2 and "the check recorded" not in finding.body
+
+
 def test_output_the_reference_tool_accepts_but_that_computes_something_else_is_urgent():
     detail = (
         "on vulkan-lavapipe as SPIR-V from glslangValidator and rust-gpu, the translation computes different"

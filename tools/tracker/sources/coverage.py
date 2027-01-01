@@ -14,6 +14,7 @@ So each construct of a source language is one issue, whatever the targets.
 
 from __future__ import annotations
 
+import builtins
 import re
 import shlex
 from collections import defaultdict
@@ -587,6 +588,28 @@ def _cell_name(source: str, target: str) -> str:
     return f"{text.name(source)} to {text.name(target)}"
 
 
+def _reported_exception(feature: dict) -> str:
+    """Recognise the single line runner.translate records for an unexpected exception."""
+    if any(
+        feature.get(key)
+        for key in (
+            "rejected",
+            "linked",
+            "runtime",
+            "runtime_failures",
+            "unrun",
+            "validation_timeout",
+        )
+    ):
+        return ""
+    detail = feature.get("detail") or ""
+    if len(detail.splitlines()) != 1:
+        return ""
+    name = detail.partition(": ")[0]
+    kind = getattr(builtins, name, None)
+    return name if isinstance(kind, type) and issubclass(kind, Exception) else ""
+
+
 def _matrix_cause(
     target: str,
     outcome: str,
@@ -614,12 +637,26 @@ def _matrix_cause(
         )
         for name in sources
     ]
-    verdict = (
-        f"CrossTL writes {text.name(target)} that the reference tool rejects or that does not do what the source does,"
-        " without raising a diagnostic"
-        if wrong
-        else f"CrossTL refuses to write {text.name(target)}, with this diagnostic"
+    completion = (
+        f"Each listed probe translates to {text.name(target)} that the reference tool accepts and that"
+        " computes the same result, with a test for the construct."
     )
+    exception = _reported_exception(first) if wrong else ""
+    if exception and all(
+        _reported_exception(feature) == exception for _, feature in gaps
+    ):
+        verdict = f"the check recorded {text.code(exception)} and could not verify {text.name(target)} output"
+        completion = (
+            "Each listed probe translates correctly or receives a typed diagnostic for an unsupported construct."
+            " A regression test covers the case."
+        )
+    elif wrong:
+        verdict = (
+            f"CrossTL writes {text.name(target)} that the reference tool rejects or that does not do what the source does,"
+            " without raising a diagnostic"
+        )
+    else:
+        verdict = f"CrossTL refuses to write {text.name(target)}, with this diagnostic"
     items = {_matrix_item(c, f) for c, f in gaps}
     marker, batched = probes.inventory_marker(items, observed)
     if batched:
@@ -672,8 +709,7 @@ def _matrix_cause(
                 [
                     "### Done when",
                     "",
-                    f"Each listed probe translates to {text.name(target)} that the reference tool accepts and that"
-                    " computes the same result, with a test for the construct.",
+                    completion,
                 ],
             ],
             repository,
