@@ -22,6 +22,7 @@ from ..semantics.argument_buffer_data import _type_names
 from ..semantics.hub_types import iter_structs
 from ..semantics.mesh_primitive_inputs import reads_primitive_inputs
 from ..stage_utils import normalize_stage_name
+from .glsl_vulkan_extensions import vulkan_only_extension
 
 __all__ = [
     "OPENGL_ES_310_MAX_COMBINED_TEXTURE_IMAGE_UNITS",
@@ -35,13 +36,6 @@ __all__ = [
 OPENGL_MAX_COMBINED_TEXTURE_IMAGE_UNITS = 80
 OPENGL_ES_310_MAX_COMBINED_TEXTURE_IMAGE_UNITS = 48
 
-_GLSL_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
-_VULKAN_ONLY_EXTENSION = re.compile(
-    r"^[ \t]*#[ \t]*extension[ \t]+"
-    r"GL_EXT_(?:ray_query|ray_tracing|mesh_shader|buffer_reference2?)"
-    r"[ \t]*:[ \t]*(?:require|enable)\b",
-    re.MULTILINE,
-)
 _PER_PRIMITIVE_QUALIFIERS = frozenset({"perprimitive", "perprimitiveext"})
 
 _SIGNED_INT32_TYPES = frozenset(
@@ -235,15 +229,6 @@ _HEX_OR_DEC_UNSIGNED = re.compile(r"\b(0[xX][0-9a-fA-F]+|\d+)[uU]\b")
 _FLOAT_SUFFIX = re.compile(
     r"(?<![\w.])((?:\d+\.\d*|\.\d+|\d+[eE][+-]?\d+)(?:[eE][+-]?\d+)?)(?:[lL][fF]|[fF])\b"
 )
-
-
-def _strip_glsl_comments(code: str) -> str:
-    def _blank(match: re.Match[str]) -> str:
-        text = match.group(0)
-        newlines = text.count("\n")
-        return "\n" * newlines if newlines else " "
-
-    return _GLSL_COMMENT.sub(_blank, code)
 
 
 def _normalize_qualifier(raw: Any) -> str:
@@ -1395,7 +1380,7 @@ def opengl_combined_texture_image_units_limit(codegen) -> int:
 
 
 def _is_vulkan_only_glsl(codegen, ast, target_stage, code: str) -> bool:
-    if _VULKAN_ONLY_EXTENSION.search(_strip_glsl_comments(code)):
+    if vulkan_only_extension(code):
         return True
     stage_names = codegen.glsl_stage_names(ast, target_stage)
     vulkan_only_stages = codegen.RAY_STAGE_NAMES | codegen.MESH_STAGE_NAMES
