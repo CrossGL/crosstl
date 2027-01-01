@@ -40,9 +40,11 @@ __all__ = [
     "resolve_static_member_template_arguments",
 ]
 
+_CONSTANT_TAG = re.compile(
+    r"(?P<name>Int|integral_constant)\s*<(?P<arguments>[^<>;{}]*)>"
+)
 _TEMPLATE_ID = re.compile(
-    r"(?P<owner>(?:[A-Za-z_]\w*\s*::\s*)*)(?P<name>Int|integral_constant)\s*<"
-    r"(?P<arguments>[^<>;{}]*)>"
+    r"(?P<owner>(?:[A-Za-z_]\w*\s*::\s*)*)" + _CONSTANT_TAG.pattern
 )
 _TEMPLATE_ID_TEXT = r"(?:[A-Za-z_]\w*\s*::\s*)*(?:Int|integral_constant)\s*<[^<>;{}]*>"
 _LOCAL_DECLARATION = re.compile(
@@ -66,6 +68,17 @@ _QUALIFIED_MEMBER = re.compile(
 )
 _MAX_ALIAS_STEPS = 8
 _PLAIN_TYPE_NAME = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*")
+
+
+def _has_constant_tag(code: str, start: int, end: int) -> bool:
+    """Check a function body without trying to parse every identifier as a qualified owner."""
+    if (
+        code.find("Int", start, end) < 0
+        and code.find("integral_constant", start, end) < 0
+    ):
+        return False
+    # The owner is optional. Only the substitution pass needs its spelling.
+    return _CONSTANT_TAG.search(code, start, end) is not None
 
 
 def fold_concrete_function_integral_constant_arithmetic(
@@ -102,7 +115,7 @@ def fold_concrete_function_integral_constant_arithmetic(
     replacements: list[tuple[int, int, str]] = []
     for function in functions:
         body_start, body_end = function.body_span
-        if _TEMPLATE_ID.search(code, body_start, body_end) is None and (
+        if not _has_constant_tag(code, body_start, body_end) and (
             materialized is None
             or materialized.search(code, body_start, body_end) is None
         ):
