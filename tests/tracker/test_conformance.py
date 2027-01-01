@@ -309,6 +309,69 @@ def test_new_and_previous_inputs_share_an_issue_but_recover_independently():
     assert [a.kind for a in resolved] == ["close", "close"]
 
 
+@pytest.mark.parametrize("prior", ["preserved", "diverged", "refused"])
+@pytest.mark.parametrize("matched", [False, True])
+def test_removing_a_required_comparison_cannot_resolve_a_wrong_result(prior, matched):
+    failed = result("diverged", numericalMatch=False, readings={"spec": True})
+    board = baseline(dict(failed, outcome=prior))
+    issues = created(scan(failed, board=board))
+    observation = dict(
+        failed, outcome="observed", readings={"spec": False}, numericalMatch=matched
+    )
+    reduced = scan(observation, board=board)
+    assert not reduced.findings
+    assert not reduced.observed
+    assert engine.plan([reduced], issues) == ([], 0)
+    recovered = scan(
+        dict(failed, outcome="preserved", numericalMatch=True), board=board
+    )
+    actions, _ = engine.plan([recovered], issues)
+    assert [a.kind for a in actions] == ["close", "close"]
+
+
+def test_unchecked_inputs_hold_only_their_own_recovery_open():
+    good = result("preserved")
+    board = baseline(good)
+    rejected = dict(good, outcome="refused")
+    issues = created(scan(rejected, board=board))
+    assert all(
+        any(item.startswith("support/") for item in items_of(issue.body))
+        for issue in issues
+    )
+    lost = dict(good, outcome="observed", readings={"spec": False})
+    unrelated = result("translator-error", case="other")
+    update = scan(lost, unrelated, board=board)
+    actions, _ = engine.plan([update], issues)
+    assert not any(a.kind == "close" for a in actions)
+    assert any(a.kind == "create" and a.key == "conformance/other" for a in actions)
+    assert not update.observed.intersection(items_of(issues[0].body))
+    assert update == scan(unrelated, lost, board=board)
+
+
+@pytest.mark.parametrize(
+    "prior", ["observed", "invalid", "timeout", "memory-corruption"]
+)
+def test_an_observed_negative_control_can_still_verify_a_repaired_guard(prior):
+    failed = result("memory-corruption")
+    observation = result("observed", readings={"spec": False}, numericalMatch=False)
+    current = scan(observation, board=baseline(result(prior)))
+    assert not current.findings
+    actions, _ = engine.plan([current], created(scan(failed)))
+    assert [a.kind for a in actions] == ["close", "close"]
+
+
+def test_an_observation_for_another_input_keeps_its_own_evidence():
+    board = baseline(result("preserved"))
+    changed = result("memory-corruption", inputSHA256="d" * 64)
+    current = scan(dict(changed, outcome="observed"), board=board)
+    actions, _ = engine.plan([current], created(scan(changed, board=board)))
+    assert [a.kind for a in actions] == ["close", "close"]
+    assert engine.plan([current], created(scan(result("diverged"), board=board))) == (
+        [],
+        0,
+    )
+
+
 def test_updating_a_scoreboard_cannot_restore_a_refused_translation():
     accepted, refused = result("preserved"), result("refused")
     issues = created(scan(refused, board=baseline(accepted)))
