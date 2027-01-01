@@ -23,7 +23,8 @@ Control stage:
   section 10.3);
 * when the stage ends by assigning every active tessellation level a literal, either unconditionally or in lane
   zero, and the control point calculation is independent of them, the patch-constant function returns the literals
-  directly. The hull entry computes its own control point once.
+  directly. This includes calls that only build a returned struct from float literals. The hull entry computes
+  its own control point once.
 * otherwise the body of ``main`` moves into a helper that takes the input patch, the invocation index, the control point it
   writes and a ``HullPatchState`` structure that holds every per-patch value with GLSL's sizes (``float[4]`` and
   ``float[2]`` levels). The entry point keeps its name, takes ``InputPatch<HullInput, M>`` and
@@ -853,9 +854,16 @@ class _HullRaising(_Raising):
         structs = self.structures()
         helper = self.invocation_function()
         split = None
-        if not (self.helpers or self.state or self.primitive):
+        if not (self.state or self.primitive):
             split = split_literal_levels(
-                helper.body, self.names, self.levels, self.own_indices
+                helper.body,
+                self.names,
+                self.levels,
+                # Helpers have their own local copies of the invocation ID.
+                # With helpers, require the entry's built-in ID itself.
+                self.own_indices if not self.helpers else frozenset(),
+                helpers=self.helpers,
+                structs=self.program.structs,
             )
         if split is None:
             point = None

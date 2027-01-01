@@ -53,7 +53,7 @@ def test_three_point_profiles_are_directional(language, name):
         target = construct_feature(other, name).target
         pair = replace(row, direction=PAIR, into=other, partner_target=target)
         assert vulkan_control.input_points(pair) == 3
-        valid = language != other and (language != "spirv" or other == "rust")
+        valid = language != other
         assert vulkan_draws.accepts(pair) is valid
         assert not vulkan_draws.accepts(replace(pair, partner_target="hlsl"))
         assert not vulkan_draws.accepts(replace(pair, reference="glsl"))

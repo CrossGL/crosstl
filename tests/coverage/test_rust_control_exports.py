@@ -31,7 +31,7 @@ def test_export_requires_a_complete_one_element_inner_array(tmp_path, target):
 
     def compile_export(source, label):
         shader = runner.translate(source, ".rs", runner.OUTPUT_BACKENDS[target], "rust")
-        assert vulkan_control.semantics(shader, name, rust_export=True)
+        assert vulkan_control.semantics(shader, name, indexed_export=True)
         assert not vulkan_control.semantics(shader, name)
         return vulkan_draws._module(
             tmp_path / label, target, shader, name, 0, "", origin="rust"

@@ -295,14 +295,6 @@ def accepts(result: Result) -> bool:
         or result.reference
     ):
         return False
-    if result.feature.name in vulkan_control.MODES:
-        # SPIR-V exports retain the general patch replay and extra helper calls.
-        if (
-            result.direction == PAIR
-            and result.feature.language == "spirv"
-            and result.into in ("hlsl", "slang")
-        ):
-            return False
     if result.direction == PAIR:
         # HLSL and Slang agree on the typed three-point POSITION input
         # and winding. The Slang patch constant also requires the HLSL target.
@@ -1272,7 +1264,8 @@ def _module(
             code,
             signature,
             domain=dxc_patch and origin == "crossgl",
-            rust_export=origin == "rust" and name in vulkan_control.MODES,
+            indexed_export=origin in ("rust", "spirv-import")
+            and name in vulkan_control.MODES,
         ):
             return None, {
                 "outcome": "interface-changed",

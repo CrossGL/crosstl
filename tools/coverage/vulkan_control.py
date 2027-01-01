@@ -32,11 +32,11 @@ def direct_hull(language, name):
     ) or (language == "hlsl" and name == EXTRA)
 
 
-def semantics(code, name, *, domain=False, rust_export=False):
+def semantics(code, name, *, domain=False, indexed_export=False):
     """DXC can renumber a changed semantic to the same location."""
     code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", code, flags=re.S)
     user = re.findall(r"\bFLOAT4\s+\w+\s*:\s*(\w+)", code.upper())
-    if rust_export:
+    if indexed_export:
         # The imported Location 0 point arrays become separate control-point structures.
         return name in MODES and user == ["TEXCOORD0", "TEXCOORD0"]
     expected = ["POSITION", "EXTRA"] if name == EXTRA else ["POSITION"]
@@ -353,17 +353,21 @@ def entry(text, name, language, *, supplied=3, hull=False, origin=""):
         hull = True
     proof = language
     wrapped = name in MODES and origin == "spirv-import"
-    rust_export = name in MODES and origin == "rust" and language in ("hlsl", "slang")
+    indexed_export = (
+        name in MODES
+        and origin in ("rust", "spirv-import")
+        and language in ("hlsl", "slang")
+    )
     if name in MODES:
         _require(supplied == 3 and language in ("hlsl", "slang", "rust", "spirv"))
         _require(origin in ("hlsl", "slang", "rust", "spirv", "crossgl") or wrapped)
-        if (origin == "rust" and not rust_export) or wrapped:
+        if (origin == "rust" or wrapped) and not indexed_export:
             _require(language in ("rust", "spirv"))
         expected.extend(entry_id + " " + mode for mode in MODES[name])
         # The original Rust entry and its SPIR-V translation rely on the
         # evaluation stage for Triangles. They write directly, with no
         # patch-constant helper or barrier.
-        hull = origin != "rust" or rust_export
+        hull = origin != "rust" or indexed_export
         if hull:
             expected.append(entry_id + " Triangles")
         if origin == "spirv":
@@ -407,7 +411,7 @@ def entry(text, name, language, *, supplied=3, hull=False, origin=""):
             definitions,
             language=proof,
             wrapped=wrapped,
-            indexed_inner=rust_export,
+            indexed_inner=indexed_export,
         )
         return symbol
     _require(text.count("= OpFunction ") == 1)
