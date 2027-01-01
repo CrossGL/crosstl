@@ -28,6 +28,7 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal, TranslatorArgumentError
 from ..semantics.argument_conditions import argument_condition_names
+from ..semantics.declaration_scopes import FreeReads
 from ..semantics.mesh_primitive_inputs import reads_primitive_inputs
 from .apple_sdk_includes import is_apple_sdk_include
 from .array_utils import evaluate_literal_int_expression
@@ -262,6 +263,30 @@ class OpenGLProgramOptionMixin:
             for function in functions
             if getattr(function, "name", None)
         }
+        declaration_groups = [
+            (ast, "global_variables", False),
+            (ast, "constants", False),
+            (ast, "cbuffers", True),
+        ]
+        for _stage_type, stage in getattr(ast, "stages", {}).items():
+            declaration_groups.extend(
+                (
+                    (stage, "local_variables", False),
+                    (stage, "local_cbuffers", True),
+                )
+            )
+
+        declarations = []
+        declared_names = set()
+        for owner, attribute, include_members in declaration_groups:
+            for declaration in getattr(owner, attribute, []) or []:
+                names = self.entry_declaration_names(
+                    declaration,
+                    include_members=include_members,
+                )
+                declarations.append((declaration, names))
+                declared_names.update(names)
+
         referenced_names = set()
         referenced_types = set()
         for function in functions:
@@ -277,42 +302,20 @@ class OpenGLProgramOptionMixin:
                 )
                 if getattr(parameter, "name", None)
             }
-            local_names.update(
-                getattr(node, "name", None)
-                for node in self.entry_ast_nodes(getattr(function, "body", None))
-                if isinstance(node, VariableNode) and getattr(node, "name", None)
+            identifiers = self.entry_identifier_references(
+                function, types=referenced_types, local_names=local_names
             )
-            referenced_names.update(
-                self.entry_identifier_references(function, types=referenced_types)
-                - local_names
-            )
+            referenced_names.update(identifiers - local_names)
+            # A local hides an outer declaration only after its initializer and
+            # only in its own scope. Check the bindings of ambiguous names.
+            shadowed = local_names & identifiers & declared_names
+            if shadowed:
+                referenced_names.update(FreeReads(function, shadowed).reads)
         referenced_names.difference_update(function_names)
         referenced_names.update(referenced_types)
         referenced_names |= entry_argument_names(ast, entry_function.name)
         # The host specializes the constants in the conditions of the kernel's arguments by their numbers.
         referenced_names |= argument_condition_names(entry_function)
-
-        declaration_groups = [
-            (ast, "global_variables", False),
-            (ast, "constants", False),
-            (ast, "cbuffers", True),
-        ]
-        for _stage_type, stage in getattr(ast, "stages", {}).items():
-            declaration_groups.extend(
-                (
-                    (stage, "local_variables", False),
-                    (stage, "local_cbuffers", True),
-                )
-            )
-
-        declarations = []
-        for owner, attribute, include_members in declaration_groups:
-            for declaration in getattr(owner, attribute, []) or []:
-                names = self.entry_declaration_names(
-                    declaration,
-                    include_members=include_members,
-                )
-                declarations.append((declaration, names))
 
         # A structure stays when something that stays names it, and the types of its members then stay as well.
         structures = MentionedStructures(getattr(ast, "structs", []) or [])
@@ -369,14 +372,20 @@ class OpenGLProgramOptionMixin:
         walk = getattr(root, "walk", None)
         return walk() if callable(walk) else self.walk_ast(root)
 
-    def entry_identifier_references(self, root, *, types=None):
+    def entry_identifier_references(self, root, *, types=None, local_names=None):
         """Collect value and type names together. Only values can be shadowed by locals."""
         names = set()
         for node in self.entry_ast_nodes(root):
             if isinstance(node, IdentifierNode) and getattr(node, "name", None):
                 names.add(str(node.name))
-            if types is not None and isinstance(node, NamedType) and node.name:
+            elif types is not None and isinstance(node, NamedType) and node.name:
                 types.add(str(node.name))
+            elif (
+                local_names is not None and isinstance(node, VariableNode) and node.name
+            ):
+                local_names.add(node.name)
+            elif local_names is not None and isinstance(node, ForInNode):
+                local_names.add(node.pattern)
         return names
 
     def entry_declaration_names(self, declaration, *, include_members):
