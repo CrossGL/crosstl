@@ -48,6 +48,7 @@ from .literal_locals import RustLiteralLocalMixin
 from .literal_widths import RustLiteralWidthMixin
 from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
+from .mesh_line_stores import import_line_stores
 from .non_uniform_images import prepare_image_resources
 from .operator_impls import RustOperatorImplMixin
 from .operator_spelling import RustOperatorSpellingMixin
@@ -620,6 +621,8 @@ class RustToCrossGLConverter(
             elif shader_type:
                 code += f"    // {shader_type.title()} Shader\n"
                 func = import_patch_levels(ast, func, shader_type)
+                if shader_type == "mesh":
+                    func = import_line_stores(ast, func)
                 code += self.generate_shader_stage_function(func, shader_type)
             else:
                 code += self.generate_function(func, indent=1)
