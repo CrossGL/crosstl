@@ -21,6 +21,7 @@ from tools.coverage import (
     gles_counters,
     gles_feedback,
     gles_fences,
+    gles_fragment_textures,
     gles_fragments,
     gles_image_functions,
     gles_images,
@@ -137,6 +138,7 @@ class _Probe:
     check: str = ""
     group: str = ""
     shared_reference: bool = False
+    companion: bool = False
     pocl_zero_sign: bool = False
     mesh_profile: bool = False
     reference_compiler: str = ""
@@ -402,6 +404,9 @@ class _Probe:
     @property
     def diagnostic(self) -> tuple[str, ...]:
         """A target probe and a matrix translation can fail with the same checker diagnostic."""
+        if self.companion:
+            # Equal exception text does not identify the same generated shader on different routes.
+            return (self.item,)
         header, _, detail = self.reason.partition("\n")
         # Native results in a direct matrix comparison come from the source.
         # A stand-in uses the target's own reference instead.
@@ -499,8 +504,8 @@ def _finding(
 
 
 def _direction_commands(probes: list[_Probe]) -> list[str]:
-    """Replay a shared pipeline diagnostic without requesting unaffected checks in either row."""
-    if not 10 < len(probes) <= 20 or any(
+    """Replay a shared diagnostic without requesting unaffected checks in either row."""
+    if len(probes) > 20 or any(
         p.source
         or p.category != "function"
         or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", p.name)
@@ -533,7 +538,9 @@ def _report(
     matrix = bool(first.source)
     timeouts = any(p.check == "timeout" for p in probes)
     pipelines = [p for p in probes if p.reason == _METAL_PIPELINE]
-    replay = _direction_commands(probes) if len(pipelines) == len(probes) else []
+    replay = []
+    if 10 < len(pipelines) == len(probes) or all(p.companion for p in probes):
+        replay = _direction_commands(probes)
     pocl = next((p for p in probes if p.pocl_zero_sign), None)
     if pocl:
         other_failure = next((p for p in probes if not p.pocl_zero_sign), None)
@@ -568,7 +575,11 @@ def _report(
     groups: dict[str, list[str]] = defaultdict(list)
     for probe in probes:
         lines = probe.reason.splitlines()
-        detail = (matrix and first.runtime) or _reference_check(probe.reason)
+        detail = (
+            probe.companion
+            or (matrix and first.runtime)
+            or _reference_check(probe.reason)
+        )
         cause = " ".join(lines[:2]) if detail else lines[0]
         if probe.runtime and probe.validation_target:
             compiler = validators.SLANG_SOURCE_TARGETS[probe.validation_target]
@@ -585,6 +596,12 @@ def _report(
         f"The coverage workflow could not verify {text.count(len(probes), 'probe')}. "
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
     ]
+    if any(probe.companion for probe in probes):
+        intro.append(
+            "The original probe passed validation. A required companion shader could not be prepared, "
+            "so its comparison has no result. Check the companion translation and glslangValidator log "
+            "before investigating the driver."
+        )
     construction = sum(bool(_PARAMETER.fullmatch(probe.reason)) for probe in probes)
     if timeouts:
         intro.append(
@@ -664,7 +681,11 @@ def _report(
             "WebGPU runs a WGSL reference in place of the source shader. Check that it writes each "
             "expected output and leaves the final guard word intact before comparing the translation."
         )
-    elif matrix and first.runtime and not (host_checks or browser_checks):
+    elif (
+        matrix
+        and first.runtime
+        and not (host_checks or browser_checks or first.companion)
+    ):
         intro.append(
             "The reference compiled, but the checker could not compare the translated shader. "
             "Validate the emitted program with the same compiler and target environment."
@@ -1011,7 +1032,61 @@ def _readback_failure(
     return message == partial
 
 
+def _companion_device(probe: _Probe, reason: str) -> str:
+    """A failed companion never reaches the runner that normally supplies the device label."""
+    header = reason.partition("\n")[0]
+    if not probe.source and probe.direction not in {"input", "output"}:
+        return ""
+    source, target = probe.source, probe.language
+    browser = execution.webgl_pairs
+    if (
+        header in {
+            "projected fragment did not translate",
+            "translated projection failed validation",
+        }
+        and browser.supports(source, target)
+        and probe.name not in browser.ORIGINALS
+        and browser.measured_name(probe.category, probe.name)
+    ):
+        return browser.device(target)
+    if probe.category != "function":
+        return ""
+    devices = execution.opengl_pairs.DEVICES
+    if (
+        header == "the fence exchange did not translate"
+        and not source
+        and target == "gles"
+        and probe.group == glsl_fences.GROUP
+        and probe.name in gles_fences.PROBES
+    ):
+        return devices[target]
+    if (
+        header in {
+            "the gradient probe did not translate",
+            "the translated gradient failed validation",
+        }
+        and probe.name in gles_fragment_textures.SIGNATURES
+    ):
+        if not source and target == "glsl" and probe.group == "texture-functions":
+            return devices[target]
+        if {source, target} == {"glsl", "gles"}:
+            return f"{devices[source]}-to-{devices[target]}"
+    return ""
+
+
+def _failed_companion(probe: _Probe) -> bool:
+    """Only unexpected exceptions and explicit compiler failures merit a report."""
+    header, _, detail = probe.reason.partition("\n")
+    if header.endswith(" failed validation"):
+        return bool(detail.strip())
+    # Typed diagnostic refusals use the same header as unexpected exceptions.
+    if probe.direction == "output":
+        detail = detail.removeprefix("CrossGL probe check failed: ")
+    return bool(text.exception_name(detail))
+
+
 def _missing_checks(
+    entry: dict,
     feature: dict,
     probe: _Probe,
     *,
@@ -1038,6 +1113,26 @@ def _missing_checks(
     for reason in sorted({_stable(reason) for reason in reasons}):
         match = _RUNTIME.match(reason)
         if not match:
+            if observed is None or not (device := _companion_device(probe, reason)):
+                continue
+            failure = replace(
+                probe, reason=reason, runtime=device, check="runtime", companion=True
+            )
+            # A contradictory runtime cannot prove recovery. The original may still link.
+            observed.discard(failure.item)
+            if (
+                feature["outcome"] == "supported"
+                and feature.get("validator", entry.get("validator"))
+                == "glslangValidator"
+                and not feature.get("validation_timeout")
+                and not feature.get("rejected")
+                and not feature.get("withheld")
+                and not devices["runtime"]
+                and not blocked
+                and len(set(reasons)) == 1
+                and _failed_companion(failure)
+            ):
+                yield failure
             continue
         device, message = match.groups()
         detail = reason.partition("\n")[2].strip()
@@ -1274,6 +1369,7 @@ def rows(
                     or (feature["category"], name) in other_device
                 ) and feature.get("unrun"):
                     for missing in _missing_checks(
+                        row,
                         feature,
                         probe,
                         observed=observed if executing else None,
@@ -1503,7 +1599,9 @@ def matrix(
                         or (feature["category"], feature["name"]) in other_device
                     )
                 ):
-                    for failure in _missing_checks(feature, probe, observed=observed):
+                    for failure in _missing_checks(
+                        cell, feature, probe, observed=observed
+                    ):
                         if diagnosed and failure.diagnostic in diagnosed:
                             # Do not open another report or infer a matrix recovery from a row.
                             continue
