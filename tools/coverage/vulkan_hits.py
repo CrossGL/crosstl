@@ -12,7 +12,7 @@ GROUPS = {
 }
 
 
-def entry(text, stage):
+def entry(text, stage, *, rust=False):
     """Require the descriptor-free stage that fits the other three fixed modules."""
     from tests.conformance.interface import InterfaceChanged
     from tests.conformance.vulkan_resources import _definitions
@@ -29,10 +29,13 @@ def entry(text, stage):
     _, _, function, name, *slots = entries[0]
     caps = {s[1] for s in lines if s[0] == "OpCapability"}
     extensions = {s[1].strip('"') for s in lines if s[0] == "OpExtension"}
+    required_caps = {"RayTracingKHR"}
+    if rust:
+        required_caps.add("VulkanMemoryModel")
     if (
-        caps - {"Shader"} != {"RayTracingKHR"}
+        caps - {"Shader"} != required_caps
         or extensions != {"SPV_KHR_ray_tracing"}
-        or ["OpMemoryModel", "Logical", "GLSL450"] not in lines
+        or ["OpMemoryModel", "Logical", "Vulkan" if rust else "GLSL450"] not in lines
     ):
         raise InterfaceChanged("Unexpected hit shader capabilities or memory model")
 

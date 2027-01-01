@@ -289,26 +289,34 @@ def _compile(
 
 
 def _rust_module(folder, source, profile, stage, scene_first):
-    profiles = {"callable": rustgpu.CALLABLE_CORE, "payload": rustgpu.PAYLOAD_CORE}
+    profiles = {
+        "callable": rustgpu.CALLABLE_CORE,
+        "payload": rustgpu.PAYLOAD_CORE,
+        "report": rustgpu.REPORT_CORE,
+        "attributes": rustgpu.ATTRIBUTES_CORE,
+    }
     if (
         stage not in profiles
         or profile != profiles[stage]
         or source != validators.host_sized_rust(source)
     ):
-        return None, _failure("Expected an unchanged Vulkan 1.2 Rust ray caller")
+        return None, _failure("Expected an unchanged Vulkan 1.2 Rust ray shader")
     if not lowering.can_lower("rust"):
         return None, _failure("The Rust compiler or spirv-dis is unavailable")
     folder.mkdir()
     (folder / "probe.rs").write_text(source)
     # compile_rust validates the compiler output directly for Vulkan 1.2.
-    # Retain that binary, including the slice check and Vulkan memory model.
+    # Retain that binary with its complete entry interface and Vulkan memory model.
     binary = folder / "probe.spv"
     result = validators.compile_rust(
-        "ray-generation", profile, ["probe.rs", "--out-dir", "."], str(folder)
+        rustgpu.RAY_STAGES[profile],
+        profile,
+        ["probe.rs", "--out-dir", "."],
+        str(folder),
     )
     if not result.accepted or not binary.is_file():
         return None, _failure(
-            f"Cannot compile or validate the Rust ray caller\n{result.log[:400]}"
+            f"Cannot compile or validate the Rust ray shader\n{result.log[:400]}"
         )
     return _inspect(binary, rust=True, stage=stage, scene_first=scene_first)
 
@@ -327,7 +335,7 @@ def _inspect(binary, *, rust, stage="callable", scene_first=False):
     try:
         text = module.read_text()
         if stage in vulkan_hits.STAGES:
-            return (binary, vulkan_hits.entry(text, stage)), {}
+            return (binary, vulkan_hits.entry(text, stage, rust=rust)), {}
         if stage == "payload":
             symbol, query = vulkan_payloads.entry(
                 text, scene_first=scene_first, rust=rust

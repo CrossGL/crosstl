@@ -162,9 +162,19 @@ TASK_PROFILES = dict.fromkeys(
 )
 CALLABLE_CORE = "vulkan1.2-ray-callable-data"
 PAYLOAD_CORE = "vulkan1.2-ray-payload"
+REPORT_CORE = "vulkan1.2-ray-reported-attributes"
+ATTRIBUTES_CORE = "vulkan1.2-ray-custom-attributes"
+RAY_STAGES = {
+    CALLABLE_CORE: "ray-generation",
+    PAYLOAD_CORE: "ray-generation",
+    REPORT_CORE: "intersection",
+    ATTRIBUTES_CORE: "closest-hit",
+}
 RAY_PROFILES = {
     "ray-callable-data": CALLABLE_CORE,
     "ray-payload": PAYLOAD_CORE,
+    "ray-reported-attributes": REPORT_CORE,
+    "ray-custom-attributes": ATTRIBUTES_CORE,
 }
 DRAW_PROFILES = {
     **RAY_PROFILES,
@@ -342,9 +352,14 @@ def _library(build: Path, crate: str) -> Path | None:
     return found[0] if len(found) == 1 else None
 
 
+def ray_profile(stage: str, profile: str) -> bool:
+    """A ray stage can use only its own Vulkan 1.2 profile."""
+    return profile in RAY_STAGES and RAY_STAGES[profile] == stage
+
+
 def target(stage: str, profile: str = "") -> str:
     """The SPIR-V target a probe of ``stage`` compiles for."""
-    if stage == "ray-generation" and profile in RAY_PROFILES.values():
+    if ray_profile(stage, profile):
         # Use the existing Vulkan 1.2 libraries. Other ray profiles keep
         # their current target and capability set.
         return MESH_TARGET

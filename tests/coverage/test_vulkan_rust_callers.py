@@ -1,4 +1,4 @@
-"""Rust ray callers require the dedicated Vulkan 1.2 profile and checked slice access."""
+"""Rust ray stages require their own Vulkan 1.2 profiles and exact entry interfaces."""
 
 import os
 from dataclasses import replace
@@ -29,9 +29,11 @@ NAME = "ray-callable-data"
     [
         (NAME, rustgpu.CALLABLE_CORE, rustgpu.PAYLOAD_CORE),
         ("ray-payload", rustgpu.PAYLOAD_CORE, rustgpu.CALLABLE_CORE),
+        ("ray-custom-attributes", rustgpu.ATTRIBUTES_CORE, rustgpu.REPORT_CORE),
+        ("ray-reported-attributes", rustgpu.REPORT_CORE, rustgpu.ATTRIBUTES_CORE),
     ],
 )
-def test_only_callers_receive_their_own_rust_ray_profile(name, profile, other_profile):
+def test_each_stage_requires_its_own_rust_ray_profile(name, profile, other_profile):
     feature = construct_feature("rust", name)
     assert feature.target == profile
     assert construct_feature("rust", "ray-shader-record").target == ""
@@ -65,7 +67,30 @@ def test_missing_profile_and_host_size_rewrites_cannot_reach_the_compiler(
         c(tmp_path, "rust", "source", lower, rustgpu.CALLABLE_CORE, stage="payload")[0]
         is None
     )
+    assert (
+        c(tmp_path, "rust", "source", lower, rustgpu.REPORT_CORE, stage="attributes")[0]
+        is None
+    )
+    assert (
+        c(tmp_path, "rust", "source", lower, rustgpu.ATTRIBUTES_CORE, stage="report")[0]
+        is None
+    )
     monkeypatch.setattr(validators, "host_sized_rust", lambda _: "edited")
+    assert (
+        c(tmp_path, "rust", "source", lower, rustgpu.REPORT_CORE, stage="report")[0]
+        is None
+    )
+    assert (
+        c(
+            tmp_path,
+            "rust",
+            "source",
+            lower,
+            rustgpu.ATTRIBUTES_CORE,
+            stage="attributes",
+        )[0]
+        is None
+    )
     assert c(tmp_path, "rust", "source", lower, rustgpu.CALLABLE_CORE)[0] is None
     assert (
         c(tmp_path, "rust", "source", lower, rustgpu.PAYLOAD_CORE, stage="payload")[0]
@@ -158,11 +183,16 @@ def test_real_rust_payload_return_and_counter_are_independent():
     "validated,produced", [(False, True), (True, False), (True, True)]
 )
 @pytest.mark.parametrize(
-    "stage,profile",
-    [("callable", rustgpu.CALLABLE_CORE), ("payload", rustgpu.PAYLOAD_CORE)],
+    "stage,profile,shader_stage",
+    [
+        ("callable", rustgpu.CALLABLE_CORE, "ray-generation"),
+        ("payload", rustgpu.PAYLOAD_CORE, "ray-generation"),
+        ("report", rustgpu.REPORT_CORE, "intersection"),
+        ("attributes", rustgpu.ATTRIBUTES_CORE, "closest-hit"),
+    ],
 )
 def test_submit_the_exact_validated_rust_module(
-    tmp_path, monkeypatch, validated, produced, stage, profile
+    tmp_path, monkeypatch, validated, produced, stage, profile, shader_stage
 ):
     calls = []
 
@@ -175,6 +205,7 @@ def test_submit_the_exact_validated_rust_module(
             (root / "probe.spv").write_bytes(b"original")
         return validators.Verdict(validated, "validator diagnostic")
 
+    requested = stage
     swap = stage == "payload"
     expected = (tmp_path / "dir" / "probe.spv", "main")
     if swap:
@@ -182,7 +213,7 @@ def test_submit_the_exact_validated_rust_module(
 
     def inspect(binary, *, rust, stage, scene_first):
         assert rust and scene_first == swap
-        assert stage == ("payload" if profile == rustgpu.PAYLOAD_CORE else "callable")
+        assert stage == requested
         assert binary.read_bytes() == b"original"
         calls.append(("inspect", binary.name))
         return (binary, "main", False) if swap else (binary, "main"), {}
@@ -199,7 +230,7 @@ def test_submit_the_exact_validated_rust_module(
         stage=stage,
         scene_first=swap,
     )
-    assert calls[0] == ("compile", "ray-generation", profile)
+    assert calls[0] == ("compile", shader_stage, profile)
     if validated and produced:
         assert module == expected
         assert not error and calls[1:] == [("inspect", "probe.spv")]

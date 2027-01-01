@@ -270,3 +270,67 @@ def test_original_and_translated_hit_stages_are_checked_independently(name):
         assert execution.failure(result.detail) == execution.DIVERGED
         assert reason in result.detail
     assert not reference.runtime and "native probe diverged" in reference.unrun
+
+
+@pytest.mark.parametrize(
+    "stage,fixture", [("report", _REPORT), ("attributes", _ATTRIBUTES)]
+)
+def test_rust_hit_interfaces_require_both_memory_model_declarations(stage, fixture):
+    text = fixture.replace(
+        "OpCapability RayTracingKHR",
+        "OpCapability RayTracingKHR\nOpCapability VulkanMemoryModel",
+    )
+    both = text.replace("Logical GLSL450", "Logical Vulkan")
+    assert vulkan_hits.entry(both, stage, rust=True) == "main"
+    for incomplete in (
+        text,
+        fixture,
+        fixture.replace("Logical GLSL450", "Logical Vulkan"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_hits.entry(incomplete, stage, rust=True)
+    with pytest.raises(InterfaceChanged):
+        vulkan_hits.entry(both, stage)
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="set CROSSTL_CONFORMANCE_NATIVE=1 for Rust hit groups",
+)
+@pytest.mark.parametrize("name", NAMES)
+def test_checked_rust_hit_binaries_observe_the_selected_stage(name):
+    runtime = runtimes.RUNTIMES[RUNTIME.id]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not (
+        lowering.can_lower("rust")
+        and lowering.can_lower("glsl")
+        and validators.available("spirv")
+    ):
+        pytest.skip("requires rust-gpu, glslang and SPIR-V tools")
+    row = runner.run_output(construct_feature("rust", name), "rust")
+    assert row.outcome == "supported" and row.sources
+    native, translated = row.sources
+    if name == vulkan_hits.REPORT:
+        # The normal stays correct. Only the independent observer sees the kind.
+        old, new = "report_intersection(1.0, 0)", "report_intersection(1.0, 71)"
+        reason = "report trace word 15"
+    else:
+        # Native writes normal.extend(1.0), translated writes four components.
+        old, new = "1.0);", "0.0);"
+        reason = "caller word 3"
+    assert all(source.count(old) == 1 for source in row.sources)
+    damaged = translated.replace(old, new)
+    jobs = [
+        row,
+        replace(row, sources=(native, damaged)),
+        replace(row, sources=(native.replace(old, new), damaged)),
+    ]
+    (good, wrong, reference), used = execution.run(jobs, runtime.id, workers=1)
+    assert used == [runtime.id]
+    assert good.runtime == runtime.id and good.outcome == "supported"
+    assert wrong.runtime == runtime.id and wrong.outcome == "wrong"
+    assert execution.failure(wrong.detail) == execution.DIVERGED
+    assert reason in wrong.detail
+    assert not reference.runtime and "native probe diverged" in reference.unrun

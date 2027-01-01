@@ -182,12 +182,8 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         name in ("conservative-depth", "stencil-export") or name in _ROUTES
     ):
         return False
-    if (
-        name in vulkan_hits.ROUTES
-        or name == vulkan_misses.NAME
-        or (
-            name in (vulkan_callables.NAME, vulkan_payloads.NAME) and language != "rust"
-        )
+    if name == vulkan_misses.NAME or (
+        name in rustgpu.RAY_PROFILES and language != "rust"
     ):
         return language in vulkan_callables.LANGUAGES and not target
     if language == "rust":

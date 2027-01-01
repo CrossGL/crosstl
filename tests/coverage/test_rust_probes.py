@@ -302,6 +302,16 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
     [
         ("geometry", rustgpu.GEOMETRY_CORE, ["-Ctarget-feature=+Geometry"]),
         (
+            "intersection",
+            rustgpu.REPORT_CORE,
+            ["-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing"],
+        ),
+        (
+            "closest-hit",
+            rustgpu.ATTRIBUTES_CORE,
+            ["-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing"],
+        ),
+        (
             "ray-generation",
             rustgpu.CALLABLE_CORE,
             ["-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing"],
@@ -372,17 +382,21 @@ def test_graphics_profiles_check_the_exact_compiler_output(
         "task",
         "mesh",
         "ray-generation",
+        "intersection",
+        "closest-hit",
     ):
         if other != stage:
             assert not validators.compile_rust(other, profile, [], ".").accepted
     result = validators.compile_rust(stage, profile, ["input.rs"], ".")
     target = (
         rustgpu.MESH_TARGET
-        if stage in ("mesh", "task", "ray-generation")
+        if stage in ("mesh", "task", "ray-generation", "intersection", "closest-hit")
         else rustgpu.TARGET
     )
     environment = (
-        "vulkan1.2" if stage in ("mesh", "task", "ray-generation") else "vulkan1.1"
+        "vulkan1.2"
+        if stage in ("mesh", "task", "ray-generation", "intersection", "closest-hit")
+        else "vulkan1.1"
     )
     assert calls == [
         [target, *flags, "input.rs"],

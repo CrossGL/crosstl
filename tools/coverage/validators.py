@@ -927,7 +927,7 @@ def compile_rust(
         or (stage == "tessellation-control" and profile == rustgpu.CONTROL_CORE)
         or (stage == "tessellation-evaluation" and profile == rustgpu.EVALUATION_CORE)
         or (stage == "task" and profile == rustgpu.TASK_CORE)
-        or (stage == "ray-generation" and profile in rustgpu.RAY_PROFILES.values())
+        or rustgpu.ray_profile(stage, profile)
     ):
         # Avoid declaring unused extensions. Validate
         # the unmodified compiler output just like the optimized profiles.
