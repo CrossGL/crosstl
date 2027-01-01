@@ -16,6 +16,7 @@ from tools.coverage import (
     validators,
     vulkan_callables,
     vulkan_draws,
+    vulkan_hits,
     vulkan_misses,
 )
 from tools.coverage.model import PAIR, Result
@@ -157,7 +158,46 @@ def _reply(seed):
     ]
 
 
-def test_all_returned_components_launch_words_and_guards_are_observed(tmp_path):
+def _plain_reply(seed):
+    black = [0, 0, 0, 0x3F800000]
+    return [
+        *black,
+        *black,
+        *range(0x4E880008, 0x4E88000C),
+        seed,
+        2,
+        0,
+        0,
+        0,
+        2,
+        1,
+        1,
+        seed,
+        0xC0F00000,
+        0x40D80000,
+        0xC1980000,
+        *black,
+        1,
+        0,
+        0,
+        2,
+        1,
+        1,
+        0x40500000,
+        seed,
+        0xC1480000,
+        0x409C0000,
+        *black,
+        *range(0x3C88001E, 0x3C880022),
+    ]
+
+
+@pytest.mark.parametrize(
+    "stage,expected_reply", [("miss", _reply), ("plain-miss", _plain_reply)]
+)
+def test_all_returned_components_launch_words_and_guards_are_observed(
+    tmp_path, stage, expected_reply
+):
     launches = []
     responses = {}
     for seed in (0x41140000, 0xC0A00000):
@@ -168,16 +208,16 @@ def test_all_returned_components_launch_words_and_guards_are_observed(tmp_path):
         responses[job] = dict(
             status="executed", runtime=RUNTIME.id, device="llvmpipe", api="vulkan"
         )
-        words = _reply(seed)
+        words = expected_reply(seed)
         (directory / "caller.bin").write_bytes(struct.pack("<12I", *words[:12]))
         (directory / "miss.bin").write_bytes(struct.pack("<34I", *words[12:]))
 
     def read():
-        return vulkan_callables._readback(RUNTIME, launches, responses, stage="miss")
+        return vulkan_callables._readback(RUNTIME, launches, responses, stage=stage)
 
     data, record = read()
     assert record["outcome"] == "preserved"
-    assert list(data) == [*_reply(0x41140000), *_reply(0xC0A00000)]
+    assert list(data) == [*expected_reply(0x41140000), *expected_reply(0xC0A00000)]
     for _, job in launches:
         for filename in ("caller.bin", "miss.bin"):
             path = job.parent / filename
@@ -243,3 +283,75 @@ def test_real_miss_program_and_reference_are_checked_separately():
         assert f"caller word {word}" in bad.detail
     assert not reference.runtime and "native probe diverged" in reference.unrun
     assert not unsafe.runtime and "offset zero" in unsafe.unrun
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_plain_miss_requires_its_own_stage_and_no_record(language):
+    feature = construct_feature(language, "miss")
+    row = Result(feature, "input", "supported", sources=("native", "translated"))
+    assert vulkan_draws.accepts(row) and execution.executable(row)
+    for change in (
+        dict(category="graphics"),
+        dict(group=vulkan_misses.GROUP),
+        dict(name=NAME),
+        dict(stage="closest-hit"),
+        dict(language="wgsl"),
+        dict(target="other"),
+    ):
+        assert not vulkan_draws.accepts(
+            replace(row, feature=replace(feature, **change))
+        )
+    with pytest.raises(InterfaceChanged):
+        vulkan_hits.entry(_MISS, "plain-miss")
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="set CROSSTL_CONFORMANCE_NATIVE=1 for Vulkan miss probes",
+)
+def test_plain_miss_replaces_each_incoming_payload():
+    runtime = runtimes.RUNTIMES[RUNTIME.id]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("requires the GLSL compiler and SPIR-V tools")
+    row = runner.run_output(construct_feature("glsl", "miss"), "glsl")
+    assert row.outcome == "supported" and row.sources
+    native, translated = row.sources
+    literal = "vec4(0.0, 0.0, 0.0, 1.0)"
+    assert all(text.count(literal) == 1 for text in row.sources)
+    # Keep one incoming component, then independently corrupt only alpha.
+    partial = translated.replace(literal, "vec4(0.0, payload.color.y, 0.0, 1.0)")
+    damaged = translated.replace(literal, "vec4(0.0)")
+    jobs = [
+        row,
+        replace(row, sources=(native, partial)),
+        replace(row, sources=(native, damaged)),
+        replace(row, sources=(native.replace(literal, "vec4(0.0)"), damaged)),
+    ]
+    (good, leak, alpha, reference), used = execution.run(jobs, runtime.id, workers=1)
+    assert used == [runtime.id]
+    assert good.runtime == runtime.id and good.outcome == "supported"
+    for bad, word in ((leak, 1), (alpha, 3)):
+        assert bad.runtime == runtime.id and bad.outcome == "wrong"
+        assert execution.failure(bad.detail) == execution.DIVERGED
+        assert f"caller word {word}" in bad.detail
+    assert not reference.runtime and "native probe diverged" in reference.unrun
+
+
+@pytest.mark.parametrize("name", [NAME, "miss"])
+def test_a_miss_stage_without_its_sources_or_profile_requires_a_new_draw(name):
+    row = Result(
+        construct_feature("glsl", name),
+        PAIR,
+        "supported",
+        sources=("original", "translated"),
+        into="slang",
+        runtime=RUNTIME.id,
+    )
+    assert execution.executable(row)
+    missing = [replace(row, sources=()), replace(row, partner_target="other")]
+    replayed, used = execution.run(missing, RUNTIME.id, workers=1)
+    assert not used
+    assert all(not item.runtime and item.unrun for item in replayed)

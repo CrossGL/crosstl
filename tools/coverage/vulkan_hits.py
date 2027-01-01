@@ -1,4 +1,4 @@
-"""Check the SPIR-V interface and guarded results of a paired procedural hit group."""
+"""Check descriptor-free SPIR-V ray stages and predict procedural hit results."""
 
 import struct
 
@@ -13,7 +13,7 @@ GROUPS = {
 
 
 def entry(text, stage, *, rust=False):
-    """Require the descriptor-free stage that fits the other three fixed modules."""
+    """Check the selected entry against the fixed stages and the incoming data."""
     from tests.conformance.interface import InterfaceChanged
     from tests.conformance.vulkan_resources import _definitions
 
@@ -23,7 +23,11 @@ def entry(text, stage, *, rust=False):
         if line.strip() and not line.lstrip().startswith(";")
     ]
     entries = [s for s in lines if s[0] == "OpEntryPoint"]
-    model = {"report": "IntersectionKHR", "attributes": "ClosestHitKHR"}[stage]
+    model = {
+        "report": "IntersectionKHR",
+        "attributes": "ClosestHitKHR",
+        "plain-miss": "MissKHR",
+    }[stage]
     if len(entries) != 1 or entries[0][1] != model:
         raise InterfaceChanged(f"Expected a single {model} entry point")
     _, _, function, name, *slots = entries[0]
@@ -40,8 +44,10 @@ def entry(text, stage, *, rust=False):
         raise InterfaceChanged("Unexpected hit shader capabilities or memory model")
 
     definitions = _definitions(text)
-    required = {"HitAttributeKHR": "3"}
-    if stage == "attributes":
+    required = {}
+    if stage in STAGES:
+        required["HitAttributeKHR"] = "3"
+    if stage in ("attributes", "plain-miss"):
         required["IncomingRayPayloadKHR"] = "4"
     for key, (op, args) in definitions.items():
         if op != "OpVariable":
