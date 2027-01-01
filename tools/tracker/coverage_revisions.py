@@ -156,7 +156,7 @@ def verified_checks(data: dict, commit: str) -> dict[str, frozenset[str]]:
     """Confirm checker inventories independently of the category-free coverage markers."""
     from tools.coverage import validators
 
-    from .sources.probes import observations, validator_commands
+    from .sources.probes import observations, validator_items
 
     inventory = list(_routes(data, commit))
     counts = Counter(
@@ -183,9 +183,8 @@ def verified_checks(data: dict, commit: str) -> dict[str, frozenset[str]]:
             if tool and feature.get("validator", row.get("validator")) == tool:
                 checked[scope].add(f"{prefix}/{item}")
                 checked[scope].update(
-                    f"validator/{command}/{prefix}/{item}"
-                    for command in validator_commands(
-                        language, feature if route == "row" else None
+                    validator_items(
+                        language, f"{prefix}/{item}", feature, pair=route == "pair"
                     )
                 )
         # A merged HLSL probe can fail on one runtime and pass on another.
