@@ -2,12 +2,13 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tests.conformance import scoreboard
 from tools.tracker import __main__ as cli
-from tools.tracker import engine, text
+from tools.tracker import check_reports, engine, text
 from tools.tracker.model import items_of
 from tools.tracker.sources import conformance
 
@@ -632,3 +633,101 @@ def test_malformed_run_fields_never_enter_issue_commands_or_labels(tmp_path, bad
     path = write_profile(tmp_path, "linux", result("translator-error") | bad)
     with pytest.raises(ValueError):
         conformance.results(path)
+
+
+@pytest.mark.parametrize(
+    "outcome, damage",
+    [
+        ("driver-rejected", {"validation": None}),
+        ("invalid", {"validation": [None]}),
+        ("invalid", {"validation": [{"status": "rejected", "log": ["broken"]}]}),
+        ("diverged", {"comparison": ["broken"]}),
+        ("translator-error", {"translation": ["broken"]}),
+        ("timeout", {"message": {"detail": "broken"}}),
+        ("runtime-error", {"execution": "broken"}),
+        ("worker-error", {"execution": {"status": "worker-error", "process": 1}}),
+        ("memory-corruption", {"execution": {"message": ["broken"]}}),
+        ("refused", {"translation": {"status": "refused", "message": ["broken"]}}),
+    ],
+)
+def test_partial_run_isolates_malformed_failure_details(
+    tmp_path, monkeypatch, capsys, outcome, damage
+):
+    monkeypatch.setattr(conformance, "SCOREBOARDS", tmp_path / "boards")
+    args = SimpleNamespace(conformance=tmp_path, repository="o/r", allow_partial=True)
+    original = result("invalid")
+    damaged = result(outcome, **damage)
+    path = write_profile(tmp_path, "mac", damaged)
+    neighbor = result(
+        "invalid",
+        case="bad_shader",
+        validation=[{"status": "rejected", "log": "error: incorrect type"}],
+    )
+    with path.open("a") as report:
+        report.write(json.dumps(neighbor) + "\n")
+    write_profile(
+        tmp_path,
+        "windows",
+        result(
+            "translator-error", case="missing_type", target="hlsl", runtime="d3d12-warp"
+        ),
+    )
+    with pytest.raises(ValueError, match="x_portable_pi"):
+        conformance.results(path)
+    with pytest.raises(ValueError, match="x_portable_pi"):
+        check_reports.conformance(tmp_path / "mac", {"metal"}, [])
+    (measured,) = cli._conformance(args)
+    assert scoreboard.key(original) in capsys.readouterr().out
+    assert original["case"] not in measured.observed
+    assert scoreboard.key(original) not in measured.observed
+    found = {f.key: f for f in measured.findings}
+    assert set(found) == {
+        "conformance",
+        "conformance/bad_shader",
+        "conformance/missing_type",
+    }
+    assert "incorrect type" in found["conformance/bad_shader"].body
+    pending = created(scan(original))
+    actions, deferred = engine.plan([measured], pending)
+    assert not deferred and all(a.kind != "close" for a in actions)
+    assert {a.key for a in actions if a.kind == "create"} == {
+        "conformance/bad_shader",
+        "conformance/missing_type",
+    }
+
+    updated = engine.applied(
+        pending, [(a, a.number or i, a.number or i) for i, a in enumerate(actions, 100)]
+    )
+    assert engine.plan([measured], updated) == ([], 0)
+
+
+def test_early_failures_keep_optional_details_and_batch_rules(tmp_path):
+    early = result("translator-error")
+    crash = result(
+        "worker-error",
+        case="crashed",
+        execution={
+            "status": "worker-error",
+            "process": {"batch": "accepted", "returncode": 139},
+        },
+    )
+    startup = result(
+        "worker-error",
+        case="unavailable",
+        execution={
+            "status": "worker-error",
+            "process": {"batch": "timeout", "returncode": None},
+        },
+    )
+    path = write_profile(tmp_path, "mac", early)
+    with path.open("a") as report:
+        for record in (crash, startup):
+            report.write(json.dumps(record) + "\n")
+    records = conformance.results(path)
+    findings = {f.key: f for f in scan(*records.values()).findings}
+    assert set(findings) == {
+        "conformance",
+        "conformance/x_portable_pi",
+        "conformance/crashed",
+    }
+    assert "Worker exit code 139" in findings["conformance/crashed"].body
