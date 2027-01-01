@@ -179,10 +179,32 @@ class _BlockArrays(ConstantIndexWalker):
             return None
         size = getattr(declared.size, "value", declared.size)
         if not isinstance(size, int) or isinstance(size, bool):
+            if storage and self.target in _TARGETS:
+                self.refuse_unsized_storage(array)
             size = self.unsized(array)
         if self.is_constant_index(access.index_expr):
             return None
         return array, size, uniform or held, storage
+
+    def refuse_unsized_storage(self, array):
+        """A constant index alone cannot make a runtime descriptor array available on these targets."""
+        if any(isinstance(node, A.RayQueryOpNode) for node in self.program.walk()):
+            target = "GLSL ES 3.10" if self.target == "gles" else "WebGL 2"
+            advice = (
+                f"{target} also lacks ray queries. Use Vulkan to keep both the descriptor array and "
+                "the ray queries, or supply the hit data and geometry in textures."
+            )
+        elif self.target == "gles":
+            advice = "Give the block array an explicit size or use Vulkan for runtime descriptor arrays."
+        else:
+            advice = (
+                "WebGL 2 has no storage blocks. For reads, combine the data in one read-only buffer "
+                "with offsets so it can become a texture, or use Vulkan."
+            )
+        raise BlockArrayIndexError(
+            f"'{array}' is an array of storage blocks without a size. {advice}",
+            target=self.target,
+        )
 
     def unsized(self, array):
         """The number of elements of the ``array`` that the program declares without one."""
