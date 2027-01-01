@@ -130,6 +130,7 @@ from . import (
     opengl_sampler_pairs,
     ray_addresses,
     rounded_sums,
+    rust_fences,
     rust_matrices,
     rust_runtime_arrays,
     scalar_operators,
@@ -297,7 +298,8 @@ LOST_INVARIANCE = "drops the native position invariance guarantee"
 LOST_CONSERVATIVE_DEPTH = "drops the native depth_greater guarantee"
 LOST_BARRIER = "drops workgroup synchronization before the shared read"
 LOST_FENCE = "drops required memory ordering before the store"
-WITHHELD = frozenset({LOST_BARRIER, LOST_FENCE})
+LOST_SUBGROUP = "drops required subgroup synchronization before the store"
+WITHHELD = frozenset({LOST_BARRIER, LOST_FENCE, LOST_SUBGROUP})
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
 STAND_IN = "The native probe is the target's own probe of the construct"
 REJECTED = "is rejected by the runtime"
@@ -337,6 +339,7 @@ def failure(detail: str) -> str:
         LOST_CONSERVATIVE_DEPTH,
         LOST_BARRIER,
         LOST_FENCE,
+        LOST_SUBGROUP,
         *_BROKEN.values(),
     )
     return next((text for text in said if f"the translation {text}" in first), "")
@@ -486,6 +489,15 @@ def executable(result: Result) -> bool:
     native = input_buffers(result.sources[0])
     if not native or not set(_SCALAR_INPUTS.values()).issuperset(native):
         return False
+    if rust_fences.direct(result):
+        # Both live modules must prove the guarded write to binding one.
+        # Rust omits the unused input even from the generated source.
+        return (
+            memory_fences.applies(result)
+            and native == ("fin",)
+            and "fin: &[f32]" in result.sources[0]
+            and not input_buffers(result.sources[1])
+        )
     return _cell(result) or native == input_buffers(result.sources[1])
 
 
@@ -1655,6 +1667,7 @@ def rebinding(
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
     both get a constants block. ``input_count`` is the number of storage inputs the host supplies to both probes.
     ``translated_input_count`` replaces that count for a translation that binds just a queue's counter.
+    Set ``omitted`` to the role with an unused input or ``"both"`` for a verified Rust barrier pair.
     A kernel's translated storage slots can differ from its stand-in's when the kernel declares global constants.
     """
     from tests.conformance.interface import (
@@ -1680,7 +1693,7 @@ def rebinding(
                     else input_count
                 ),
                 slots=slots,
-                omitted_input=role == omitted,
+                omitted_input=omitted in (role, "both"),
                 d3d12_queue=queue.uav(role == "translated") if queue else None,
                 d3d12_cbv=repeated.binding(role == "translated") if repeated else None,
             )
@@ -1987,10 +2000,14 @@ def _execute(
                     module = memory_fences.PROFILES[result.feature.language, runtime]
                     skipped[index] = memory_fences.unverified(role, operation, module)
                     continue
+                if result.feature.language == "rust":
+                    # Each submitted module has a single live storage buffer.
+                    # Keep binding zero vacant and outp at its original slot.
+                    omitted = "both"
                 if not translated:
-                    # The marker can match even when there is no memory ordering.
+                    # The marker can match even when the barrier is missing.
                     # Require a real native readback before reporting the loss.
-                    rebound[index] = LOST_FENCE
+                    rebound[index] = _lost_fence(operation)
             elif runs_as != "hlsl" or runtime != "d3d12-warp":
                 skipped[index] = (
                     "memory ordering needs the SPIR-V or DXIL of this dispatch"
@@ -2267,7 +2284,7 @@ def _execute(
                 paired=paired if role == "native" else None,
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
-                omitted_input=role == omitted,
+                omitted_input=omitted in (role, "both"),
                 word_reference=word_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
@@ -2437,6 +2454,10 @@ def _execute(
     }
 
 
+def _lost_fence(operation):
+    return LOST_SUBGROUP if operation in rust_fences.CONTROL else LOST_FENCE
+
+
 def _judge(
     result: Result,
     native,
@@ -2461,7 +2482,7 @@ def _judge(
         and result.feature.language == "hlsl"
         and (fence or lanes.checked_group_barrier(result.feature))
     )
-    lost_fence = fence and via_spirv and rebound == LOST_FENCE
+    lost_fence = fence and via_spirv and rebound == _lost_fence(result.feature.name)
     glsl_exchange = _glsl_barrier(result)
     desktop = glsl_exchange and not via_spirv
     lost_barrier = rebound == LOST_BARRIER and (
@@ -2645,9 +2666,9 @@ def _judge(
             )
         module = "DXIL" if dxil else "SPIR-V"
         detail = (
-            f"{where}, the translation {LOST_FENCE}\n"
+            f"{where}, the translation {_lost_fence(result.feature.name)}\n"
             f"The native {result.feature.name} and its zero marker passed. The translated {module} "
-            "lacks the required fence before the store, so it was not dispatched."
+            "lacks the required barrier before the store, so it was not dispatched."
         )
         return replace(result, outcome="wrong", detail=detail, withheld=runtime)
     if lost_barrier:
@@ -3310,6 +3331,11 @@ def run(
             result = replace(
                 result, runtime="", withheld="", unrun="", runtime_failures={}
             )
+            results[index] = result
+        elif result.outcome == "supported" and rust_fences.direct(result):
+            # A replay without the original pair or a selected runtime cannot
+            # establish that either barrier still dominates its marker.
+            result = replace(result, runtime="", withheld="", runtime_failures={})
             results[index] = result
         if not _attempted(result) or not executable(result):
             # Missing sources or an incompatible profile can skip the draw

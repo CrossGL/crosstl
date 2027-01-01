@@ -399,6 +399,7 @@ def test_direct_readbacks_need_the_original_device_and_directions(
         ("hlsl", "intrinsics", "d3d12-warp", "signed DXIL from dxc"),
         ("hlsl", "intrinsics", "vulkan-lavapipe", "SPIR-V from dxc"),
         ("slang", "hlsl", "vulkan-lavapipe", "SPIR-V from slangc"),
+        ("rust", "arch", "vulkan-lavapipe", "SPIR-V from rust-gpu"),
     ],
 )
 @pytest.mark.parametrize("role", ["its native probe", "the translation"])
@@ -408,7 +409,7 @@ def test_unverified_memory_fence_needs_an_attempted_row_and_the_original_profile
     def row(feature):
         return _row(feature, language=language)
 
-    name = "DeviceMemoryBarrier"
+    name = "device_memory_barrier" if language == "rust" else "DeviceMemoryBarrier"
     reason = f"on {device}, {role} lacks verified {name} ordering before the store in {module}"
     passed = _supported(name, group=group)
     missing = passed | {"unrun": [reason]}
