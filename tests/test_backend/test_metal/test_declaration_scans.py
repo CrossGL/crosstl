@@ -489,6 +489,7 @@ def test_type_scan_bounds_the_pattern_for_small_files_and_large_name_sets(monkey
         ("", ["Other"]),
         (large, [f"T{i}" for i in range(100)]),
         (large, ["T" * 1024]),
+        (large, [c + "Token" for c in "abcdefghijklmnopqrst"]),
         (large, ["ns::Other"]),
     ]:
         (row,) = find_named_type_declarations(prefix + "Cell value;", ["Cell", *names])

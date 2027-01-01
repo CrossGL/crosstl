@@ -426,12 +426,14 @@ def _named_type_declaration_pattern(type_name: str) -> "re.Pattern[str]":
 
 
 def _declarations_of(code: str, names: Set[str]) -> "re.Pattern[str]":
-    # Only build a pattern for a short list of names in a large source.
+    # A small set with a few initials lets the regex engine skip most
+    # of a large source before it needs to try the declarator pattern.
     # Keep the first match of the general scan when a requested name
     # could be a qualifier in an unrelated declaration.
     if (
         len(code) < 65_536
         or len(names) > 64
+        or len({name[0] for name in names}) > 16
         or "const" in names
         or "volatile" in names
         or sum(map(len, names)) > 1024
