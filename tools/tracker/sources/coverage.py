@@ -14,7 +14,6 @@ So each construct of a source language is one issue, whatever the targets.
 
 from __future__ import annotations
 
-import builtins
 import re
 import shlex
 from collections import defaultdict
@@ -602,12 +601,7 @@ def _reported_exception(feature: dict) -> str:
         )
     ):
         return ""
-    detail = feature.get("detail") or ""
-    if len(detail.splitlines()) != 1:
-        return ""
-    name = detail.partition(": ")[0]
-    kind = getattr(builtins, name, None)
-    return name if isinstance(kind, type) and issubclass(kind, Exception) else ""
+    return text.exception_name(feature.get("detail") or "")
 
 
 def _matrix_cause(
