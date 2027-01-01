@@ -236,6 +236,9 @@ OpDecorate %9 BuiltIn FragDepth
         ("fragment-depth", 256),
         ("fragment-depth", 319),
         ("fragment-depth", 321),
+        ("discard", 256),
+        ("discard", 319),
+        ("discard", 321),
     ],
 )
 def test_missing_or_malformed_pixels_cannot_be_comparisons(tmp_path, name, length):
@@ -405,6 +408,59 @@ def test_primitive_id_observes_all_four_generated_triangles():
         removed.outcome == "wrong"
         and execution.failure(removed.detail) == execution.REBOUND
     )
+
+
+def test_discard_preserves_both_clears_only_in_the_discarded_half():
+    image = vulkan_draws.expected("discard").view("<f4")
+    assert len(image) == 80
+    for pixel in range(16):
+        y, x = divmod(pixel, 4)
+        color = [-11, -12, -13, -14] if x < 2 else [(x + 0.5) / 4, (y + 0.5) / 4, 0, 1]
+        assert list(image[pixel * 4 : pixel * 4 + 4]) == color
+        assert image[64 + pixel] == (1.0 if x < 2 else 0.375)
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_storing_the_clear_color_cannot_pass_as_discard():
+    runtime = "vulkan-lavapipe"
+    device = runtimes.provision(runtimes.RUNTIMES[runtime])
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("the pinned GLSL and SPIR-V compilers are required")
+    row = runner.run_output(construct_feature("glsl", "discard"), "glsl")
+    assert row.outcome == "supported" and row.sources
+    native, translated = row.sources
+
+    def store(shader):
+        assert shader.count("discard;") == 1
+        return shader.replace(
+            "discard;", "color = vec4(-11.0, -12.0, -13.0, -14.0); return;"
+        )
+
+    results, used = execution.run(
+        [
+            row,
+            replace(row, sources=(native, store(translated))),
+            replace(row, sources=(store(native), translated)),
+            replace(row, sources=(store(native), store(translated))),
+        ],
+        runtime,
+        workers=1,
+    )
+    clean, changed, bad_reference, both = results
+    assert (
+        used == [runtime] and clean.runtime == runtime and clean.outcome == "supported"
+    )
+    assert changed.runtime == runtime and changed.outcome == "wrong"
+    assert execution.failure(changed.detail) == execution.DIVERGED
+    assert "8 output words differ. The first, word 64" in changed.detail
+    assert not bad_reference.runtime and not both.runtime
+    assert bad_reference.unrun == both.unrun
+    assert "its native probe diverged" in both.unrun
+    assert "depth pixel (0, 0): expected 0x3f800000, observed 0x3ec00000" in both.unrun
 
 
 @pytest.mark.skipif(
@@ -613,7 +669,8 @@ _ES_EDITS = {
     "fragment": ("vec4(uv, 0.0", "vec4(uv, 0.5", 16, 2),
     "fragment-coordinate": ("gl_FragCoord.xy", "gl_FragCoord.yx", 24, 4),
     "front-facing": ("gl_FrontFacing", "!gl_FrontFacing", 40, 2),
-    "discard": ("uv.x < 0.5", "uv.x > 0.5", 64, 0),
+    # Inverting the predicate changes all 64 color and 16 depth words.
+    "discard": ("uv.x < 0.5", "uv.x > 0.5", 80, 0),
     "flat-interpolation": ("flat in vec2", "in vec2", None, None),
     "fragment-depth": ("uv.x * 0.5", "uv.y * 0.5", 12, 65),
     "primitive-id": ("gl_PrimitiveID", "(gl_PrimitiveID & 4)", 12, 10),
