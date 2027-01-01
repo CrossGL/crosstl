@@ -1231,9 +1231,32 @@ class SpirvBufferMethodMixin:
         return False
 
     @evaluates_in_order
-    def variable_pointer_from_expression(self, expr) -> Optional[SpirvId]:
+    def subscript_pointer(self, expr) -> Optional[SpirvId]:
+        index = evaluate_subscript_index(self, expr.index)
+        if index is None:
+            return None
+        access, _ = self.create_array_element_access(expr.array, index, expr.index)
+        return access
+
+    def variable_pointer_from_expression(
+        self, expr, *, arithmetic_operand=False
+    ) -> Optional[SpirvId]:
         if isinstance(expr, PointerReinterpretNode):
-            return self.variable_pointer_from_expression(expr.expression)
+            return self.variable_pointer_from_expression(
+                expr.expression, arithmetic_operand=arithmetic_operand
+            )
+        if arithmetic_operand:
+            # Probing the address of a value can run its subscript before
+            # the real load, as in (rows[i++] + v).x or (p + offsets[i++]).
+            # Only indexing a descriptor array selects another buffer.
+            if isinstance(expr, ArrayAccessNode):
+                source = self.storage_buffer_expression_type_name(expr.array)
+                if not source or self.split_outer_array_type(source) is None:
+                    return None
+            elif isinstance(expr, MemberAccessNode) or (
+                isinstance(expr, UnaryOpNode) and expr.op == "*"
+            ):
+                return None
         if isinstance(expr, IdentifierNode):
             name = expr.name
         elif isinstance(expr, VariableNode):
@@ -1241,11 +1264,7 @@ class SpirvBufferMethodMixin:
         elif isinstance(expr, str):
             name = expr
         elif isinstance(expr, ArrayAccessNode):
-            index = evaluate_subscript_index(self, expr.index)
-            if index is None:
-                return None
-            access, _ = self.create_array_element_access(expr.array, index, expr.index)
-            return access
+            return self.subscript_pointer(expr)
         elif (
             isinstance(expr, UnaryOpNode)
             and self.is_address_of_unary(expr)
@@ -1273,64 +1292,44 @@ class SpirvBufferMethodMixin:
                 return None
 
             return self.create_member_access_pointer(base_pointer, expr.member)
-        elif isinstance(expr, BinaryOpNode) and expr.op == "+":
-            left_pointer = self.variable_pointer_from_expression(expr.left)
-            if (
-                left_pointer is not None
-                and self.is_storage_buffer_pointer_arithmetic_base(left_pointer)
+        elif isinstance(expr, BinaryOpNode) and expr.op in {"+", "-"}:
+            root, offset = expr.left, expr.right
+            pointer = self.variable_pointer_from_expression(
+                root, arithmetic_operand=True
+            )
+            if pointer is None or not self.is_storage_buffer_pointer_arithmetic_base(
+                pointer
             ):
-                index = self.process_expression(expr.right)
-                if index is None:
+                if expr.op == "-":
                     return None
-                access, _ = self.create_array_element_access(
-                    expr.left, index, expr.right
+                root, offset = offset, root
+                pointer = self.variable_pointer_from_expression(
+                    root, arithmetic_operand=True
                 )
-                if access is not None:
-                    self.record_storage_buffer_pointer_offset_alias(
-                        left_pointer,
-                        access,
-                        index,
-                    )
-                return access
-
-            right_pointer = self.variable_pointer_from_expression(expr.right)
-            if (
-                right_pointer is not None
-                and self.is_storage_buffer_pointer_arithmetic_base(right_pointer)
-            ):
-                index = self.process_expression(expr.left)
-                if index is None:
+                if (
+                    pointer is None
+                    or not self.is_storage_buffer_pointer_arithmetic_base(pointer)
+                ):
                     return None
-                access, _ = self.create_array_element_access(
-                    expr.right, index, expr.left
+            elif expr.op == "-":
+                # A difference between pointers is a value, not a pointer.
+                other = self.variable_pointer_from_expression(
+                    offset, arithmetic_operand=True
                 )
-                if access is not None:
-                    self.record_storage_buffer_pointer_offset_alias(
-                        right_pointer, access, index
-                    )
-                return access
-            return None
-        elif isinstance(expr, BinaryOpNode) and expr.op == "-":
-            # `p - n` moves `p` back by `n` elements; `p - q` (a pointer difference) is not a pointer.
-            left_pointer = self.variable_pointer_from_expression(expr.left)
-            if (
-                left_pointer is None
-                or not self.is_storage_buffer_pointer_arithmetic_base(left_pointer)
-            ):
-                return None
-            right_pointer = self.variable_pointer_from_expression(expr.right)
-            if (
-                right_pointer is not None
-                and self.is_storage_buffer_pointer_arithmetic_base(right_pointer)
-            ):
-                return None
-            index = self.process_expression(expr.right)
+                if (
+                    other is not None
+                    and self.is_storage_buffer_pointer_arithmetic_base(other)
+                ):
+                    return None
+            index = self.process_expression(offset)
             if index is None:
                 return None
-            access, _ = self.create_array_element_access(expr.left, index, expr.right)
+            access, _ = self.create_array_element_access(
+                root, index, offset, array_variable=pointer
+            )
             if access is not None:
                 self.record_storage_buffer_pointer_offset_alias(
-                    left_pointer, access, index, "-"
+                    pointer, access, index, expr.op
                 )
             return access
         elif isinstance(expr, TernaryOpNode):
@@ -1342,14 +1341,18 @@ class SpirvBufferMethodMixin:
                 selected = expr.true_expr if literal_condition != 0 else expr.false_expr
                 if self.is_null_pointer_expression(selected):
                     raise self.unsupported_null_pointer_argument_error(expr)
-                return self.variable_pointer_from_expression(selected)
+                return self.variable_pointer_from_expression(
+                    selected, arithmetic_operand=arithmetic_operand
+                )
 
             true_is_null = self.is_null_pointer_expression(expr.true_expr)
             false_is_null = self.is_null_pointer_expression(expr.false_expr)
             if true_is_null == false_is_null:
                 return None
             pointer_expr = expr.false_expr if true_is_null else expr.true_expr
-            pointer = self.variable_pointer_from_expression(pointer_expr)
+            pointer = self.variable_pointer_from_expression(
+                pointer_expr, arithmetic_operand=arithmetic_operand
+            )
             if pointer is None:
                 return None
             raise self.unsupported_pointer_ternary_error(expr, pointer)

@@ -681,13 +681,16 @@ class SpirvAssignmentMixin:
         if pointer_name is not None:
             self.readonly_pointer_names[target_pointer.id] = pointer_name
 
-    def create_array_element_access(self, array_expr, index: SpirvId, index_expr=None):
+    def create_array_element_access(
+        self, array_expr, index: SpirvId, index_expr=None, *, array_variable=None
+    ):
         if not self.validate_tessellation_patch_builtin_index(
             array_expr, index, index_expr
         ):
             return None, None
 
-        array_variable = self.variable_pointer_from_expression(array_expr)
+        if array_variable is None:
+            array_variable = self.variable_pointer_from_expression(array_expr)
         if array_variable is None or not array_variable.type.storage_class:
             addressable_array = self.assignable_pointer_from_expression(array_expr)
             if addressable_array is not None:
