@@ -347,7 +347,7 @@ class MetalStructScopedAliasMixin:
             if preserve_formatting
             else self._normalize_template_argument_text(type_text)
         )
-        if not text or not templates:
+        if not templates or "<" not in text:
             return text
 
         owner_names = {struct.qualified_name or struct.name}
@@ -562,16 +562,20 @@ class MetalStructScopedAliasMixin:
             text,
             known_structs.values(),
         )
+        if not text or not struct.type_aliases:
+            return text
+        text = re.sub(r"\btypename\s+", "", text)
+        text = re.sub(r"::template\s+", "::", text)
+        # Every local substitution needs a spelled alias. A qualified name
+        # can still expose another owner's alias template in the final pass.
+        if "::" not in text and not any(alias in text for alias in struct.type_aliases):
+            return self._normalize_template_argument_text(text)
         all_type_aliases = dict(struct.type_aliases)
         type_aliases = {
             alias: target
             for alias, target in all_type_aliases.items()
             if alias not in (excluded_aliases or set())
         }
-        if not text or not all_type_aliases:
-            return text
-        text = re.sub(r"\btypename\s+", "", text)
-        text = re.sub(r"::template\s+", "::", text)
         owner_names = {struct.name}
         materialized_owner = self._materialized_struct_specializations.get(struct.name)
         if materialized_owner is not None:
