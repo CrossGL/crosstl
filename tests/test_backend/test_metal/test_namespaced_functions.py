@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.backend.Metal.MetalParser import MetalParserError
 from crosstl.backend.Metal.namespaced_functions import (
     declared_in_several_namespaces,
     nominated_namespaces_in_scope,
@@ -220,6 +221,45 @@ def test_using_directive_binds_the_namespace_visible_at_the_directive(
     tmp_path, before, inside, offset
 ):
     _check_using_namespace_call(tmp_path, before, inside, offset)
+
+
+@pytest.mark.parametrize(
+    ("before", "inside"),
+    [
+        ("", _LOCAL_LIBRARY + " using namespace ::lib;"),
+        (
+            "namespace chosen = lib;",
+            "namespace chosen = other; using namespace ::chosen;",
+        ),
+        ("", "namespace lib = other; using namespace ::lib;"),
+        (
+            "namespace names { namespace chosen = ::lib; }",
+            _LOCAL_LIBRARY + " using namespace ::names::chosen;",
+        ),
+    ],
+    ids=["namespace", "alias", "local-alias", "qualified-alias"],
+)
+def test_global_using_directive_ignores_shadowing(tmp_path, before, inside):
+    other = "namespace other { inline float scale(float x) { return x + 5.0f; } }"
+    _check_using_namespace_call(tmp_path, other + before, inside, 17)
+
+
+def test_globally_qualified_metal_import_keeps_the_library_overloads(tmp_path):
+    source = LIBRARY_OVERLOADS.replace(
+        "using namespace metal;", "using namespace ::metal;"
+    )
+    assert _translate(tmp_path, source, "cgl") == _translate(
+        tmp_path, LIBRARY_OVERLOADS, "cgl"
+    )
+
+
+@pytest.mark.parametrize(
+    "target", ["::", "::::metal", "::lib::", "::5", "::lib extra", "::lib<int>"]
+)
+def test_invalid_global_namespace_targets_are_refused(tmp_path, target):
+    source = HEADER + f"namespace lib {{}} using namespace {target};"
+    with pytest.raises(MetalParserError):
+        _translate(tmp_path, source, "cgl")
 
 
 def test_namespace_member_hides_better_global_overload(tmp_path):
