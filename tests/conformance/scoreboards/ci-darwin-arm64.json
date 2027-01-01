@@ -723,6 +723,11 @@
       "outcome": "preserved",
       "sourceSHA256": "2ad35258dd73e88d3e550763709643ba98fd88b0731222edd8ce07d9829c0009"
     },
+    "m_brace_lists|metal|metal|strict|reference|vulkan1.1|metal-apple": {
+      "inputSHA256": "ad196a4ffb806aa256d2b35bb7b13d8497a063e314b24c33eb2f4f8c0a8b4ce8",
+      "outcome": "preserved",
+      "sourceSHA256": "2ad35258dd73e88d3e550763709643ba98fd88b0731222edd8ce07d9829c0009"
+    },
     "m_brace_lists|metal|metal|strict|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ad196a4ffb806aa256d2b35bb7b13d8497a063e314b24c33eb2f4f8c0a8b4ce8",
       "outcome": "preserved",
@@ -777,6 +782,11 @@
       "sourceSHA256": "0868b6329dc1370b28480ffeb58e48ea163d4417252957c0572b3fad771e9510"
     },
     "m_fixed_width_functions_64|metal|metal|relaxed|translated|vulkan1.1|metal-apple": {
+      "inputSHA256": "763fd09bc004b1f11c3a7128c7ab46d77600a819f8b382a737dd046ba367bcc7",
+      "outcome": "preserved",
+      "sourceSHA256": "87773449e02e20114d6bd8152bf77f4784a861625124fda3d3f6a785f5783ac1"
+    },
+    "m_fixed_width_functions_64|metal|metal|strict|reference|vulkan1.1|metal-apple": {
       "inputSHA256": "763fd09bc004b1f11c3a7128c7ab46d77600a819f8b382a737dd046ba367bcc7",
       "outcome": "preserved",
       "sourceSHA256": "87773449e02e20114d6bd8152bf77f4784a861625124fda3d3f6a785f5783ac1"
@@ -982,6 +992,11 @@
       "sourceSHA256": "9d6b4c61360f6521e2707da24e8fc3706507bf6aff8144677885aebbc12f50b9"
     },
     "m_narrow_bit_functions|metal|metal|relaxed|translated|vulkan1.1|metal-apple": {
+      "inputSHA256": "ef7b22f07de72a356aa6ab152552d2d64af3447a814ae813b4975dec6cfa82d0",
+      "outcome": "preserved",
+      "sourceSHA256": "913596dddb003934f86b37c03012143baac11741f5d31d944c51c5c844cc5219"
+    },
+    "m_narrow_bit_functions|metal|metal|strict|reference|vulkan1.1|metal-apple": {
       "inputSHA256": "ef7b22f07de72a356aa6ab152552d2d64af3447a814ae813b4975dec6cfa82d0",
       "outcome": "preserved",
       "sourceSHA256": "913596dddb003934f86b37c03012143baac11741f5d31d944c51c5c844cc5219"
