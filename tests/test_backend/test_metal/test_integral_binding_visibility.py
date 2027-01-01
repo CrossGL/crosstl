@@ -316,3 +316,39 @@ void f() {
     assert bindings["local"][0].value == "4"
     assert bindings["inner"][0].value == "7"
     assert not queries
+
+
+def test_const_declarations_check_each_enclosing_scope_once(monkeypatch):
+    from crosstl.backend.Metal.preprocessing import local_declarations
+
+    code = """
+struct Tile {
+    const int rows = 2;
+    const int columns = 3;
+};
+void fill() {
+    const int x = 4;
+    {
+        const int x = 5;
+        const int y = x + 1;
+    }
+    const int z = x + 3;
+}
+"""
+    positions = []
+    classify = local_declarations._is_structure_scope
+
+    def record(source, start):
+        positions.append(start)
+        return classify(source, start)
+
+    monkeypatch.setattr(local_declarations, "_is_structure_scope", record)
+    processor = MetalPreprocessor()
+    bindings = processor._collect_local_integral_constant_bindings(
+        code, [(0, len(code))]
+    )
+    assert bindings["rows"][0].value is None
+    assert bindings["columns"][0].value is None
+    assert bindings["y"][0].value == "6"
+    assert bindings["z"][0].value == "7"
+    assert positions == [i + 1 for i, c in enumerate(code) if c == "{"]
