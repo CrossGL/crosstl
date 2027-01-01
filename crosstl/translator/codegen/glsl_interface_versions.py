@@ -313,24 +313,30 @@ def interface_line_requirements(
     (:func:`block_array_names`).
     """
     requirements = []
-    for match in _VARIABLE_USE.finditer(stripped):
-        requirement = _variable_requirement(match.group(1), stage)
-        if requirement is not None:
-            requirements.append(requirement)
-    for match in _QUALIFIER_USE.finditer(stripped):
-        requirements.append(_QUALIFIER_REQUIREMENTS[match.group(1)])
+    # Most lines are statements. First check for a necessary part of each
+    # construct, then use the full pattern to decide whether it occurs.
+    if "gl_" in stripped:
+        for match in _VARIABLE_USE.finditer(stripped):
+            requirement = _variable_requirement(match.group(1), stage)
+            if requirement is not None:
+                requirements.append(requirement)
+    if "precise" in stripped or "sample" in stripped or "noperspective" in stripped:
+        for match in _QUALIFIER_USE.finditer(stripped):
+            requirements.append(_QUALIFIER_REQUIREMENTS[match.group(1)])
     if layout_ids:
         for ids, requirement in _LAYOUT_ID_REQUIREMENTS:
             if ids & layout_ids:
                 requirements.append(requirement)
     if _INITIALIZER_LIST.search(stripped):
         requirements.append(INITIALIZER_LIST)
-    if _indexes_dynamically(stripped, sampler_arrays, constants):
-        requirements.append(DYNAMIC_SAMPLER_INDEX)
-    if _indexes_dynamically(stripped, block_arrays, constants):
-        requirements.append(DYNAMIC_BLOCK_INDEX)
-    if _PER_VERTEX_REDECLARATION.match(stripped):
-        requirements.append(PER_VERTEX_REDECLARATION)
-    elif _STAGE_BLOCK.match(stripped):
-        requirements.append(STAGE_BLOCK)
+    if "[" in stripped:
+        if _indexes_dynamically(stripped, sampler_arrays, constants):
+            requirements.append(DYNAMIC_SAMPLER_INDEX)
+        if _indexes_dynamically(stripped, block_arrays, constants):
+            requirements.append(DYNAMIC_BLOCK_INDEX)
+    if "in" in stripped or "out" in stripped:
+        if _PER_VERTEX_REDECLARATION.match(stripped):
+            requirements.append(PER_VERTEX_REDECLARATION)
+        elif _STAGE_BLOCK.match(stripped):
+            requirements.append(STAGE_BLOCK)
     return requirements
