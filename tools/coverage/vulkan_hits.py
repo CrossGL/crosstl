@@ -1,0 +1,222 @@
+"""Check the SPIR-V interface and guarded results of a paired procedural hit group."""
+
+import struct
+
+REPORT = "ray-reported-attributes"
+ATTRIBUTES = "ray-custom-attributes"
+ROUTES = {REPORT: "report", ATTRIBUTES: "attributes"}
+STAGES = {"report": "intersection", "attributes": "closest-hit"}
+GROUPS = {
+    REPORT: "StorageClass.HitAttributeKHR OpReportIntersectionKHR",
+    ATTRIBUTES: "StorageClass.HitAttributeKHR OpTypeStruct",
+}
+
+
+def entry(text, stage):
+    """Require the descriptor-free stage that fits the other three fixed modules."""
+    from tests.conformance.interface import InterfaceChanged
+    from tests.conformance.vulkan_resources import _definitions
+
+    lines = [
+        line.split()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith(";")
+    ]
+    entries = [s for s in lines if s[0] == "OpEntryPoint"]
+    model = {"report": "IntersectionKHR", "attributes": "ClosestHitKHR"}[stage]
+    if len(entries) != 1 or entries[0][1] != model:
+        raise InterfaceChanged(f"Expected a single {model} entry point")
+    _, _, function, name, *slots = entries[0]
+    caps = {s[1] for s in lines if s[0] == "OpCapability"}
+    extensions = {s[1].strip('"') for s in lines if s[0] == "OpExtension"}
+    if (
+        caps - {"Shader"} != {"RayTracingKHR"}
+        or extensions != {"SPV_KHR_ray_tracing"}
+        or ["OpMemoryModel", "Logical", "GLSL450"] not in lines
+    ):
+        raise InterfaceChanged("Unexpected hit shader capabilities or memory model")
+
+    definitions = _definitions(text)
+    required = {"HitAttributeKHR": "3"}
+    if stage == "attributes":
+        required["IncomingRayPayloadKHR"] = "4"
+    for key, (op, args) in definitions.items():
+        if op != "OpVariable":
+            continue
+        pointer, storage, *initial = args
+        if storage in ("Private", "Function"):
+            continue
+        if initial or key not in slots or storage not in required:
+            raise InterfaceChanged("Unexpected hit resource or missing entry interface")
+        kind, (space, shape) = definitions[pointer]
+        block, (field,) = definitions[shape]
+        vector, (scalar, width) = definitions[field]
+        if (
+            kind != "OpTypePointer"
+            or space != storage
+            or block != "OpTypeStruct"
+            or vector != "OpTypeVector"
+            or width != required.pop(storage)
+            or definitions[scalar] != ("OpTypeFloat", ["32"])
+        ):
+            raise InterfaceChanged(f"Unexpected {storage} layout")
+    if required:
+        raise InterfaceChanged("Missing hit attributes or incoming payload")
+    _body(lines, definitions, function, stage)
+    return name.strip('"')
+
+
+_ALLOWED = frozenset("""
+OpCapability OpExtension OpMemoryModel OpEntryPoint OpSource OpSourceExtension
+OpExtInstImport OpName OpMemberName OpLabel OpReturn OpFunctionEnd
+OpCompositeConstruct OpCompositeExtract OpBitcast OpConstant OpConstantNull
+OpConstantComposite
+""".split())
+
+
+def _instructions(lines, entry):
+    """Check the straight-line DXC wrapper in execution order, including its copy-out."""
+    from tests.conformance.interface import InterfaceChanged
+
+    functions = {}
+    active = None
+    for line in lines:
+        result = line[0] if line[0].startswith("%") else ""
+        op, *args = line[2:] if result else line
+        if op == "OpFunction":
+            active = functions[result] = []
+        elif active is None:
+            yield result, op, args
+        else:
+            active.append((result, op, args))
+    body = functions.pop(entry)
+    for result, op, args in body:
+        if op != "OpFunctionCall":
+            yield result, op, args
+            continue
+        # DXC emits either a no-argument intersection helper or one helper
+        # taking initialized local copies of payload and attributes.
+        if len(functions) != 1 or args[1] not in functions:
+            raise InterfaceChanged("Unexpected hit shader call")
+        helper = functions.pop(args[1])
+        parameters = [
+            key
+            for key, instruction, _ in helper
+            if instruction == "OpFunctionParameter"
+        ]
+        for key, argument in zip(parameters, args[2:], strict=True):
+            yield key, "OpFunctionParameter", [argument]
+        yield from (item for item in helper if item[1] != "OpFunctionParameter")
+    if functions:
+        raise InterfaceChanged("Unexpected additional hit function")
+
+
+def _body(lines, definitions, function, stage):
+    from tests.conformance.interface import InterfaceChanged
+
+    from .vulkan_callables import _access, _index
+
+    roots = {}
+    initialized = set()
+    hit = None
+    reported = False
+    for result, op, args in _instructions(lines, function):
+        if op == "OpVariable":
+            roots[result] = result
+            if args[1] == "HitAttributeKHR":
+                hit = result
+            if args[1] == "IncomingRayPayloadKHR" or (
+                result == hit and stage == "attributes"
+            ):
+                initialized.add(result)
+            if len(args) == 3:
+                if definitions[args[2]][0] != "OpConstantNull":
+                    raise InterfaceChanged("Unexpected hit local initializer")
+                initialized.add(result)
+        elif op == "OpFunctionParameter":
+            (argument,) = args
+            if argument not in initialized or definitions[argument][1][1] != "Function":
+                raise InterfaceChanged("Expected a local copy for the hit helper")
+            roots[result] = argument
+        elif op in ("OpAccessChain", "OpInBoundsAccessChain"):
+            _access(args, definitions, None)
+            roots[result] = roots[args[1]]
+        elif op == "OpLoad":
+            if len(args) != 2 or roots[args[1]] not in initialized:
+                raise InterfaceChanged("Uninitialized hit shader data")
+        elif op == "OpStore":
+            root = roots[args[0]]
+            if len(args) != 2 or root == hit and (stage != "report" or reported):
+                raise InterfaceChanged("Unexpected hit shader write")
+            # A whole store or a store to the only field of a one-member
+            # structure initializes all its components. A scalar store does not.
+            pointer = definitions[args[0]][1][0]
+            vector = definitions[pointer][1][1]
+            if root == args[0] or definitions[vector][0] == "OpTypeVector":
+                initialized.add(root)
+        elif op == "OpReportIntersectionKHR":
+            if stage != "report" or reported or hit not in initialized:
+                raise InterfaceChanged(
+                    "Expected one report after writing all hit attributes"
+                )
+            kind, (_, distance) = definitions[args[1]]
+            if (
+                kind != "OpConstant"
+                or not 0.5 <= float(distance) <= 1.5
+                or not 0 <= _index(args[2], definitions) <= 127
+            ):
+                raise InterfaceChanged(
+                    "Hit distance or kind outside the procedural fixture"
+                )
+            reported = True
+        elif op == "OpVectorShuffle":
+            if any(int(n) == 0xFFFFFFFF for n in args[3:]):
+                raise InterfaceChanged("Undefined hit component")
+        elif not op.startswith("OpType") and op not in _ALLOWED:
+            raise InterfaceChanged(f"Unsupported hit operation {op}")
+    if stage == "report" and not reported:
+        raise InterfaceChanged("Missing procedural hit report")
+
+
+def _word(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def expected(stage, seed):
+    """Both four-word replies, result guards, hit and miss records, then log guards."""
+    if stage == "report":
+        normal = (0, 0, _word(1))
+        alpha, kind = seed, 0
+    else:
+        sign = -1 if seed & 0x80000000 else 1
+        normal = (seed, _word(sign * -12.5), _word(sign * 6.75))
+        alpha, kind = _word(1), 29
+    return (
+        *normal,
+        alpha,
+        *map(_word, (-17.25, 3.75, 21.625, -1.0)),
+        *range(0x4E880008, 0x4E88000C),
+        seed,
+        1,
+        0,
+        0,
+        0,
+        2,
+        1,
+        1,
+        37,
+        0,
+        0,
+        *normal,
+        _word(1),
+        kind,
+        1,
+        *range(0x3C880011, 0x3C880017),
+        1,
+        0,
+        0,
+        2,
+        1,
+        1,
+        *range(0x3C88001D, 0x3C880022),
+    )
