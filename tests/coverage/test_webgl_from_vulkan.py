@@ -31,7 +31,7 @@ def _row(source="glsl", name="fragment"):
 
 def test_webgl_needs_the_exact_source_language_role_and_native_profile():
     for source in _ORIGINAL:
-        for name in ("fragment", "multiple-render-targets"):
+        for name in host.NAMES:
             row = _row(source, name)
             partner = replace(row.feature, language="webgl")
             assert host.matches(row.feature, partner)
@@ -186,3 +186,30 @@ def test_the_browser_cannot_invert_a_zero_channel_or_drop_the_last_attachment():
         assert result.runtime == host.RUNTIME and result.outcome == "wrong"
         assert execution.failure(result.detail) == execution.DIVERGED
         assert f"Component {offset} " in result.detail
+
+
+@pytest.mark.parametrize(
+    "name", ("discard", "front-facing", "flat-interpolation", "fragment-coordinate")
+)
+def test_vulkan_geometry_and_normal_browser_draws_are_required_independently(name):
+    row = _row("hlsl", name)
+    assert execution.executable(row)
+    renderer = "Chromium WebGL 2.0 SwiftShader"
+    ordinary = host._expected(name)
+    aligned = host._expected(name, quad=True)
+    assert aligned == list(host.vulkan_draws.expected(name)[:64])
+    assert ordinary != aligned
+    both = {"words": ordinary, "quad": aligned}
+    result = host._judge(row, _preserved(), renderer, both)
+    assert result.runtime == host.RUNTIME and result.outcome == "supported"
+    for key, words in both.items():
+        invalid = [*words[:-1], True]
+        for reply in ({key: words}, both | {key: words[:-1]}, both | {key: invalid}):
+            result = host._judge(row, _preserved(), renderer, reply)
+            assert not result.runtime and result.unrun
+        changed = words.copy()
+        changed[-1] ^= 1
+        result = host._judge(row, _preserved(), renderer, both | {key: changed})
+        assert result.runtime == host.RUNTIME and result.outcome == "wrong"
+        assert execution.failure(result.detail) == execution.DIVERGED
+        assert ("Vulkan geometry" in result.detail) == (key == "quad")

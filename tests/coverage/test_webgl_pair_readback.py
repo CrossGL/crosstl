@@ -1104,3 +1104,93 @@ def test_unmodified_vulkan_fragments_and_their_webgl_translations():
     for i in broken_links:
         assert results[i].runtime == runtime and results[i].outcome == "wrong"
         assert execution.failure(results[i].detail) == execution.REJECTED
+
+
+def test_webgl_uses_the_vulkan_winding_depth_and_provoking_vertices():
+    runtime = "vulkan-lavapipe-to-webgl2-swiftshader"
+    rows = []
+    groups = []
+    extra = []
+
+    def change(shader, old, new):
+        assert shader.count(old) == 1, shader
+        return shader.replace(old, new)
+
+    for source in ("glsl", "hlsl", "slang", "wgsl"):
+        catalog = _catalog(source)
+        varying = "cgl_location_0" if source == "glsl" else "uv"
+        for name in (
+            "discard",
+            "front-facing",
+            "flat-interpolation",
+            "fragment-coordinate",
+        ):
+            row = pairs.run_pair(
+                catalog[name], source, "webgl", _catalog("webgl")[name]
+            )
+            assert execution.executable(row), row
+            original, translated = row.sources
+            if name == "discard":
+                original_edit = webgl_edit = (".x < 0.5", ".x >= 0.5")
+                # This store is invisible against just the Vulkan background.
+                hidden = change(
+                    translated,
+                    "discard;",
+                    "fragColor = vec4(-11., -12., -13., -14.); return;",
+                )
+                extra.append((len(rows), False))
+                rows.append(replace(row, sources=(original, hidden)))
+            elif name == "front-facing":
+                webgl_edit = ("gl_FrontFacing", "!gl_FrontFacing")
+                original_edit = {
+                    "glsl": webgl_edit,
+                    "wgsl": (", front);", ", !front);"),
+                }.get(source, ("front ?", "!front ?"))
+            elif name == "flat-interpolation":
+                original_edit = ("(uv, 0.0, 1.0)", "(uv.yx, 0.0, 1.0)")
+                webgl_edit = tuple(s.replace("uv", varying) for s in original_edit)
+                # The ordinary browser triangle has a zero flat x component.
+                hidden = change(
+                    translated,
+                    webgl_edit[0],
+                    f"({varying}.x * 2.0, {varying}.y, 0.0, 1.0)",
+                )
+                extra.append((len(rows), True))
+                rows.append(replace(row, sources=(original, hidden)))
+            else:
+                webgl_edit = ("gl_FragCoord.xy", "gl_FragCoord.yx")
+                original_edit = (
+                    webgl_edit if source == "glsl" else ("position.xy", "position.yx")
+                )
+                hidden = change(translated, "gl_FragCoord.z", "0.5")
+                extra.append((len(rows), True))
+                rows.append(replace(row, sources=(original, hidden)))
+
+            a = change(original, *original_edit)
+            b = change(translated, *webgl_edit)
+            groups.append(len(rows))
+            rows.extend(
+                (
+                    row,
+                    replace(row, sources=(original, b)),
+                    replace(row, sources=(a, translated)),
+                    replace(row, sources=(a, b)),
+                )
+            )
+
+    results, used = execution.run(rows, runtime)
+    assert set(used) == {"vulkan-lavapipe", webgl.RUNTIME}
+    assert len(results) == len(rows) == 76
+    for i in groups:
+        good, translated, native, both = results[i : i + 4]
+        assert good.runtime == runtime and good.outcome == "supported"
+        assert good.sources == rows[i].sources
+        assert "llvmpipe" in good.detail and "SwiftShader" in good.detail
+        assert translated.runtime == runtime and translated.outcome == "wrong"
+        assert execution.failure(translated.detail) == execution.DIVERGED
+        assert "its native probe diverged" in native.unrun
+        assert not native.runtime and not both.runtime and native.unrun == both.unrun
+    for i, quad in extra:
+        assert results[i].runtime == runtime and results[i].outcome == "wrong"
+        assert execution.failure(results[i].detail) == execution.DIVERGED
+        assert ("Vulkan geometry" in results[i].detail) == quad

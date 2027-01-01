@@ -1003,6 +1003,15 @@ the original leaves the comparison unmeasured. A wrong WebGL result after
 a verified original is a matrix failure. Replay this direction with
 `--runtimes vulkan-lavapipe-to-webgl2-swiftshader`.
 
+For discard, face orientation, flat interpolation and fragment coordinates
+on this route, also draw the translated fragment with Vulkan's four
+triangles. Rotate the vertices within each triangle so both APIs use the
+same flat input. Use a clip depth of −0.25 in WebGL to match Vulkan's
+0.375 window depth. Compare all 64 color words for this draw and keep
+the independent browser controls, including both clear colors and winding
+orders. The original discard shader must also preserve the depth clear
+on the left half of the Vulkan image.
+
 For the seven GLSL ES fragment function overloads, both original programs
 write a constant color. Compile and run both untouched shaders. Require
 the original colors and a separately translated pair that replaces only
