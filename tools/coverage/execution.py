@@ -119,6 +119,7 @@ from . import (
     glsl_opencl_desktop,
     half_words,
     hlsl_barrier,
+    hlsl_multisample,
     hlsl_texels,
     lanes,
     lowering,
@@ -1984,6 +1985,14 @@ def _execute(
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
         word_reference = dst_reference or half_reference or matrix_reference
+        sample_query = hlsl_multisample.accepts(result, runtime)
+        if sample_query:
+            word_reference = hlsl_multisample.reference(
+                result.feature, names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            if word_reference is None:
+                skipped[index] = "cannot verify the HLSL multisample query inputs"
+                continue
         dxil_barrier = None
         glsl_exchange = _glsl_barrier(result)
         fence = memory_fences.applies(result)
@@ -2294,6 +2303,10 @@ def _execute(
                 update=update,
                 classification=classification if role == "native" else None,
             )
+            if sample_query:
+                case.d3d12_sample_query = hlsl_multisample.binding(
+                    result, role == "translated"
+                )
             if fence and not via_spirv:
                 case.dxil_barrier = partial(
                     hlsl_barrier.ordered,
@@ -2384,10 +2397,11 @@ def _execute(
             index in rebound
             or checked_layout
             or heap
+            or sample_query
             or isinstance(receiver, SlangWordProbe)
         ):
-            # The Slang pointer and descriptor accesses are checked in
-            # each harness job before dispatch. Other layouts were checked above.
+            # Each job checks the Slang pointer, descriptor or multisample
+            # query interface before dispatch. Other layouts were checked above.
             continue
         rebound[index] = rebinding(
             runs_as,
@@ -2524,8 +2538,9 @@ def _judge(
         )
     if webgpu_words is None and native["outcome"] != "preserved":
         return replace(result, unrun=_unran("its native probe", native))
-    if typed or read_again:
-        label = "typed buffer"
+    sample_query = not via_spirv and hlsl_multisample.accepts(result, "d3d12-warp")
+    if typed or read_again or sample_query:
+        label = "multisample query" if sample_query else "typed buffer"
         if read_again:
             label = (
                 "byte-address buffer"
@@ -2535,14 +2550,18 @@ def _judge(
         extent = (
             2 * read_again.out_count
             if read_again
-            else THREADS * WORDS * (1 if partial_read or rebound else 2)
+            else THREADS * WORDS * (1 if sample_query or partial_read or rebound else 2)
         )
         for role, record in (("native", native), ("translated", translated)):
             if (
                 record
                 and record["outcome"] == "preserved"
                 and not hlsl_texels.complete(
-                    record, f"{index:05d}-{role}", outputs, extent
+                    record,
+                    f"{index:05d}-{role}",
+                    outputs,
+                    extent,
+                    "d3d12-warp" if sample_query else "vulkan-lavapipe",
                 )
             ):
                 return replace(

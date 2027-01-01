@@ -37,7 +37,12 @@ public:
 // a texture (a cube's array size counts its faces); one more than the allocation that holds the UAV counter of a
 // structured buffer, or 0; and the mip levels of a texture a shader reads (0 counts as 1). A texture's allocation holds
 // its texels with no row padding, one subresource after another in Direct3D's order: every level of the first array
-// slice, then those of the next.
+// slice, then those of the next. Dimensions 8 and 9 are four-sample query-only SRVs. Like a sampler they have no
+// backing upload allocation. The harness verifies that their DXIL asks only about the view, never its texels.
+enum TextureDimension : uint32_t {
+    Texture1D = 1, Texture1DArray, Texture2D, Texture2DArray, Texture3D, TextureCube, TextureCubeArray,
+    Texture2DMSQuery, Texture2DMSArrayQuery
+};
 struct View {
     uint32_t kind, slot, allocation, stride;
     uint64_t offset, length;
@@ -49,12 +54,10 @@ struct View {
     bool continues() const { return (kind & 16u) != 0; }
     bool sampler() const { return resource_kind() == 3; }
     bool texture() const { return dimension != 0; }
+    bool sample_query() const { return dimension == Texture2DMSQuery || dimension == Texture2DMSArrayQuery; }
     bool typed() const { return format != 0 && dimension == 0 && !sampler(); }
     uint32_t element_size() const { return raw() ? 4u : typed() ? element_bytes : stride; }
     uint32_t mip_levels() const { return levels ? levels : 1u; }
-};
-enum TextureDimension : uint32_t {
-    Texture1D = 1, Texture1DArray, Texture2D, Texture2DArray, Texture3D, TextureCube, TextureCubeArray
 };
 struct Dispatch {
     std::vector<char> shader;
@@ -189,6 +192,12 @@ View read_view(std::istream& input, const Request& request, const std::vector<Vi
             view.offset || view.length || view.format > 1 || view.element_bytes || view.dimension ||
             view.width || view.height || view.layers || view.counter)
             throw std::runtime_error("invalid sampler");
+    } else if (view.sample_query()) {
+        // DXGI_FORMAT_R8G8B8A8_UNORM. Only the bounded query fixture can omit the texel data.
+        if (view.kind != 9 || view.allocation || view.stride || view.offset || view.length || view.counter ||
+            view.format != 28 || view.element_bytes != 4 || view.levels != 1 ||
+            view.width != 7 || view.height != 3 || view.layers != (view.dimension == Texture2DMSQuery ? 1u : 2u))
+            throw std::runtime_error("invalid multisample query view");
     } else {
         if (view.allocation >= request.allocations.size() || !view.length)
             throw std::runtime_error("invalid buffer view");
@@ -212,7 +221,7 @@ View read_view(std::istream& input, const Request& request, const std::vector<Vi
         if (previous.resource_kind() == view.resource_kind() && previous.slot == view.slot &&
             previous.space == view.space)
             throw std::runtime_error("duplicate register");
-        if (previous.sampler() || view.sampler()) continue;
+        if (previous.sampler() || view.sampler() || previous.sample_query() || view.sample_query()) continue;
         if ((previous.counter && (previous.counter - 1 == view.allocation || previous.counter == view.counter)) ||
             (view.counter && view.counter - 1 == previous.allocation))
             throw std::runtime_error("a UAV counter shares an allocation");
@@ -575,6 +584,16 @@ ComPtr<ID3D12Resource> upload_texture(Device& runtime, const View& view, const s
     properties.Type = D3D12_HEAP_TYPE_DEFAULT;
     properties.CreationNodeMask = properties.VisibleNodeMask = 1;
     ComPtr<ID3D12Resource> texture;
+    if (view.sample_query()) {
+        // A multisampled resource needs a render-target or depth flag. It cannot be filled from a buffer with
+        // CopyTextureRegion. Create it in the final state and permit only dimension and sample-position queries.
+        description.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        description.SampleDesc = {4, UINT32_MAX}; // D3D12_STANDARD_MULTISAMPLE_PATTERN
+        check(runtime.device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &description,
+                                                      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                                      IID_PPV_ARGS(&texture)), "CreateCommittedResource multisample query");
+        return texture;
+    }
     check(runtime.device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &description,
                                                   D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                                   IID_PPV_ARGS(&texture)), "CreateCommittedResource texture");
@@ -647,6 +666,13 @@ void create_shader_resource_view(ID3D12Device* device, const View& view, ID3D12R
             descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             descriptor.Texture2DArray.MipLevels = view.mip_levels();
             descriptor.Texture2DArray.ArraySize = view.layers;
+            break;
+        case Texture2DMSQuery:
+            descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+            break;
+        case Texture2DMSArrayQuery:
+            descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY;
+            descriptor.Texture2DMSArray.ArraySize = view.layers;
             break;
         case Texture3D:
             descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;

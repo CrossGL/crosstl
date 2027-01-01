@@ -145,6 +145,10 @@ def _hlsl(path, output, entry, config, profile, *, dxil_barrier=None):
     # before the diagnostic excerpt is shortened.
     if dxil_barrier is not None and dump.status == "accepted":
         reflection["dxilBarrier"] = dxil_barrier(dump.log)
+    if dump.status == "accepted" and "Texture2DMS" in dump.log:
+        from .directx_resources import reflected_sample_query
+
+        reflection["sampleQuery"] = reflected_sample_query(dump.log)
     # Keep the binding before shortening the signed module's resource table.
     cbvs = re.findall(
         r"^;[ \t]+\S+[ \t]+cbuffer[ \t]+(?:\S+[ \t]+){2}CB\d+[ \t]+"
