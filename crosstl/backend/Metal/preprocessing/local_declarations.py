@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import replace
+from functools import cache
 from heapq import (
     heappop,
     heappush,
@@ -219,6 +220,11 @@ class MetalLocalDeclarationMixin:
 
         program_scope = self._innermost_lexical_scope(lexical_scopes, 0, len(code))
 
+        @cache
+        def structure_scope(start: int) -> bool:
+            # All const declarations in the same braces share one header.
+            return _is_structure_scope(code, start)
+
         def record_pending_through(position: int) -> None:
             while pending_reopened and pending_reopened[0][0] <= position:
                 block_start, _order, reopened_name, reopened = heappop(pending_reopened)
@@ -244,7 +250,7 @@ class MetalLocalDeclarationMixin:
             is_constant = "constexpr" in type_tokens or (
                 "const" in type_tokens
                 and not file_scope_only
-                and not _is_structure_scope(code, scope_start)
+                and not structure_scope(scope_start)
             )
             if (
                 value_type_tokens == ["auto"]
