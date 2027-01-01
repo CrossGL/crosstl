@@ -110,6 +110,7 @@ _TEMPLATED = re.compile(r"\s*(?P<base>[A-Za-z_]\w*)\s*<(?P<arguments>.*)>\s*", r
 _INSTANTIATED = re.compile(
     r"\b(?P<base>[A-Za-z_]\w*)\s*<(?P<arguments>.*?)>\s*\(", re.S
 )
+_ASKED_SIZE = re.compile(r"\b(?:sizeof|alignof)\(([^()]*)\)")
 _EXTENT = re.compile(r"\[\s*([^\]]*?)\s*\]")
 _DECLVAL = re.compile(r"(?:::)?std::declval\s*<(.*)>", re.S)
 _POINTER_END = re.compile(r"(.*)\*(?:\s*(?:const|volatile)\b)*", re.S)
@@ -406,13 +407,16 @@ class _Instances:
             for name, vtype in map(_parameter, function.params or [])
             if names & set(re.findall(r"\w+", vtype))
         }
-        return any(
-            names & set(re.findall(r"\w+", argument))
-            for node in walk(function.body)
-            if isinstance(node, FunctionCallNode) and node.name in ("sizeof", "alignof")
-            for argument in node.args or []
-            if isinstance(argument, str)
-        )
+        asked = []
+        for node in walk(function.body):
+            if isinstance(node, FunctionCallNode) and node.name in (
+                "sizeof",
+                "alignof",
+            ):
+                asked += [arg for arg in node.args or [] if isinstance(arg, str)]
+            # The extent of an array is a text: ``char rest[16 - sizeof(T)];``.
+            asked += _ASKED_SIZE.findall(str(getattr(node, "vtype", "")))
+        return any(names & set(re.findall(r"\w+", text)) for text in asked)
 
     @staticmethod
     def names_members(function):

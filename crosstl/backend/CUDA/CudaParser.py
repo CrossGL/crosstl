@@ -43,6 +43,7 @@ from .parsing.statements import CudaStatementMixin
 from .parsing.struct_methods import CudaStructMethodMixin
 from .parsing.types import CudaTypeMixin
 from .parsing.variable_declarations import CudaVariableDeclarationMixin
+from .pointer_sizes import pointer_size_tokens
 from .pragma_pack import PragmaPack
 from .record_types import resolve_aliased_bases
 from .template_type_names import TemplateTypeNames
@@ -394,6 +395,11 @@ class CudaParser(
             lambda text: CudaLexer(text).tokenize()[:-1],
         )
         tokens = block_collective_tokens(
+            tokens,
+            lambda token: token[1],
+            lambda text: CudaLexer(text).tokenize()[:-1],
+        )
+        tokens = pointer_size_tokens(
             tokens,
             lambda token: token[1],
             lambda text: CudaLexer(text).tokenize()[:-1],

@@ -1,0 +1,1 @@
+CUDA and HIP programs can ask for the size of a pointer to a template parameter, `sizeof(T*)`, and of a reference. HIP programs can use `sizeof` in the size of an array, `char rest[16 - sizeof(int)];`, and templates of both can use `sizeof(T)` there.
