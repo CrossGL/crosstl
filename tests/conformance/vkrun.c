@@ -34,10 +34,11 @@
 //   Fixed stages (entry main) forward each position to a pixel in row two. The point-size, clip-distance and
 //   cull-distance modes also capture a scalar in row three. All other pixels keep the clear color.
 //
-// usage: vkrun --draw-texture <vertex.spv> <fragment.spv> <fragment-entry> <color>
+// usage: vkrun --draw-texture|--draw-shadow <vertex.spv> <fragment.spv> <fragment-entry> <color>
 //             0:inout:<input> 1:inout:<output> res:<manifest> --vulkan-memory-model
-//   One fragment samples an RGBA32F texture into output[0]. The 4x4 color attachment
-//   verifies the invocation footprint. Each storage buffer includes a 32-word guard.
+//   One fragment writes an RGBA32F sample (--draw-texture) or the result of a D32_SFLOAT
+//   comparison (--draw-shadow) to output[0]. The 4x4 color image verifies the invocation
+//   footprint. Each storage buffer has four words followed by a 32-word guard.
 //
 // usage: vkrun --draw-samples <vertex.spv> <fragment.spv> <fragment-entry> <output> <extract.spv> [--vulkan-memory-model]
 //   Draw the same triangles at four samples per pixel. A second subpass reads each sample into a separate
@@ -267,29 +268,33 @@ static Res *read_manifest(const char *path, int *n) {
 
 // The fragment reflection checks the exact pair for each source and translation.
 // Reject any manifest outside those layouts before creating a descriptor set.
-static int sample_resources(const Res *res, int count) {
+static int sample_resources(const Res *res, int count, int shadow) {
   uint32_t image = 0, sampler = 0;
+  uint32_t format = shadow ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT;
   if (count != 1 && count != 2) return 0;
+  if (shadow && count != 2) return 0;
   for (int j = 0; j < count; ++j) {
     const Res *r = &res[j];
-    if (r->set || r->count != 1 || r->compares) return 0;
+    if (r->set || r->count != 1 || r->compares != (uint32_t)shadow) return 0;
     if (r->type == VK_DESCRIPTOR_TYPE_SAMPLER) {
       if (*r->path || count != 2) return 0;
+      if (shadow && (r->format || r->image_type || r->view_type || r->width != 1 || r->height != 1 ||
+                     r->depth != 1 || r->layers != 1 || r->samples != 1 || r->levels != 1)) return 0;
       sampler = r->binding;
       continue;
     }
     if (r->type != (count == 1 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) ||
-        !*r->path || r->format != VK_FORMAT_R32G32B32A32_SFLOAT || r->image_type != VK_IMAGE_TYPE_2D ||
+        !*r->path || r->format != format || r->image_type != VK_IMAGE_TYPE_2D ||
         r->view_type != VK_IMAGE_VIEW_TYPE_2D || r->width != 4 || r->height != 4 || r->depth != 1 ||
         r->layers != 1 || r->samples != 1 || r->levels != 2) return 0;
     image = r->binding;
   }
   if (count == 1) return image == 8;
-  return (image == 8 && (sampler == 9 || sampler == 2)) || (image == 2 && sampler == 3);
+  return (image == 8 && (sampler == 9 || (!shadow && sampler == 2))) || (image == 2 && sampler == 3);
 }
 
 // Create the images and texel buffers of `r`, with the staging buffer its images are copied from.
-static void create_resource(VkPhysicalDevice pd, VkDevice dev, Res *r, int readback) {
+static void create_resource(VkPhysicalDevice pd, VkDevice dev, Res *r, int readback, int texture) {
   if (r->type == VK_DESCRIPTOR_TYPE_SAMPLER) return;
   size_t n = 0;
   unsigned char *data = r->path[0] ? read_file(r->path, &n) : NULL;
@@ -298,6 +303,23 @@ static void create_resource(VkPhysicalDevice pd, VkDevice dev, Res *r, int readb
     exit(1);
   }
   r->element = (VkDeviceSize)(n / r->count);
+  if (texture) {
+    const int shadow = r->format == VK_FORMAT_D32_SFLOAT;
+    if (r->element != (4 * 4 + 2 * 2) * (shadow ? 1 : 4) * sizeof(float)) {
+      printf("error expected two levels of a 4x4 texture\n");
+      exit(1);
+    }
+    if (shadow) {
+      for (size_t offset = 0; offset < n; offset += sizeof(float)) {
+        float depth;
+        memcpy(&depth, data + offset, sizeof depth);
+        if (!(depth >= 0.0f && depth <= 1.0f)) {
+          printf("error expected normalized depth samples\n");
+          exit(1);
+        }
+      }
+    }
+  }
   VkFormatProperties fp;
   vkGetPhysicalDeviceFormatProperties(pd, (VkFormat)r->format, &fp);
   VkFormatFeatureFlags need = r->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE          ? VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT
@@ -1698,7 +1720,8 @@ int main(int argc, char **argv) {
   if (draw_parameters) --argc;
   const int geometry_shader = !capture && !primitive && !evaluate && colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
   if (geometry_shader) --argc;
-  const int texture = argc > 1 && !strcmp(argv[1], "--draw-texture");
+  const int shadow = argc > 1 && !strcmp(argv[1], "--draw-shadow");
+  const int texture = shadow || (argc > 1 && !strcmp(argv[1], "--draw-texture"));
   const int graphics = colors || texture;
   const int vulkan_memory_model = ((colors && argc == 7 + extra) || (texture && argc == 10)) &&
                                   !strcmp(argv[argc - 1], "--vulkan-memory-model");
@@ -1806,8 +1829,9 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (texture && !sample_resources(res, nr)) {
-    printf("error expected one sampled RGBA32F texture and one sampler\n");
+  if (texture && !sample_resources(res, nr, shadow)) {
+    printf("error expected one %s\n", shadow ? "D32_SFLOAT texture and one comparison sampler"
+                                            : "sampled RGBA32F texture and one sampler");
     return 1;
   }
   if (readback && (nr != 1 || res->levels != 1 || res->samples != 1 ||
@@ -2345,11 +2369,7 @@ int main(int argc, char **argv) {
 
   VkSampler samplers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};  // the second one compares
   for (int j = 0; j < nr; j++) {
-    create_resource(pd, dev, &res[j], readback != NULL);
-    if (texture && is_image(res[j].type) && res[j].element != (4 * 4 + 2 * 2) * 4 * sizeof(float)) {
-      printf("error expected two levels of a 4x4 texture\n");
-      return 1;
-    }
+    create_resource(pd, dev, &res[j], readback != NULL, texture);
     VkSampler *sampler = &samplers[res[j].compares != 0];
     if (*sampler == VK_NULL_HANDLE && (res[j].type == VK_DESCRIPTOR_TYPE_SAMPLER ||
                                        res[j].type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)) {
