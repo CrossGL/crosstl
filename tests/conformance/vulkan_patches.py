@@ -21,8 +21,7 @@ void main() {
 # inner level rounds up to three (odd) or stays at two (even). Cull the
 # last two patches with a zero outer level so both fit the 4x4 image.
 # Disjoint lanes and power-of-two scales preserve every coordinate.
-_FRACTIONAL_CONTROL = """#version 450
-layout(vertices = 3) out;
+FRACTIONAL_CONTROL_BODY = """layout(vertices = 3) out;
 layout(location = 0) in vec4 supplied[];
 layout(location = 0) out vec4 position[];
 void main() {
@@ -53,7 +52,7 @@ def control(
     if fractional:
         if domain != "triangles" or hull_modes or single_first or patch_input:
             raise ValueError("Fractional spacing requires a plain triangle patch")
-        return _FRACTIONAL_CONTROL
+        return "#version 450\n" + FRACTIONAL_CONTROL_BODY
     # Supply SpacingEqual (1) and VertexOrderCcw (5) on the fixture only.
     layouts = (
         """#extension GL_EXT_spirv_intrinsics : require
