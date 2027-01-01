@@ -6257,21 +6257,21 @@ four reflected resource layouts. For DirectX, the 16 physical waves receive
 unique, wave-uniform IDs through the synchronized allocator rather than a
 lane-varying flattened-index quotient.
 
-The reviewed 5,725-byte HLSL artifact has SHA-256
-`36a0b18c1c73ccf58c8addc3077551b68e8010fcb74e48268b16ef850309c765`.
-Its source differs from the previous reference only by thirteen unused empty
-struct padding members; strict DXC compilation produces identical DXIL. Current
-dot artifacts retain file-level source remapping to `dot.metal`, not the older
-line mappings. Neither property establishes native DirectX correctness.
+The reviewed 5,715-byte HLSL artifact has SHA-256
+`811eba70e44f300aa5b12cd1e2d7a0ed5b84ce7372a7d395c75f888a9e930b55`.
+Indexed access replaced two scalar `Load` calls in the tail loop. For both
+spellings, strict DXC compilation produces identical DXIL. Current
+dot artifacts retain file-level source remapping to `dot.metal`.
 
 Windows CI compiles the HLSL artifact with DXC, packages its native-loader ABI,
 and dispatches one workgroup through Direct3D 12 WARP. The bounded workload
 computes the dot product of 1,024 float32 values containing `1.0` and `0.25` and
 requires a readback of `256.0`. Linux CI independently preserves and compiles
-the guarded 5,188-byte GLSL artifact with `glslangValidator`; its SHA-256 remains
-`ef69a757339fe09897a38804c27be279a19a7db146e2e02f85f0349c59f3168d`, and it
+the guarded 4,252-byte GLSL artifact with `glslangValidator`; its SHA-256 is
+`0c6e68a6a3728911211e4eb48e5c433309dcbb8c889fd428197f7a534a252ea7`, and it
 continues to reject a device subgroup width other than 32 before translated
-work.
+work. Both GLSL variants use GLSL 4.30 and omit unused empty structures.
+Their SPIR-V changed only in the recorded GLSL source version.
 
 The native DirectX case is not currently a passing portability claim on every
 WARP build: the checkpoint run returned an incorrect value, tracked in
@@ -6288,11 +6288,13 @@ library afterwards, also after a failure. The original numerical
 assertion remains required. Windows CI retains the translation report, package,
 loader descriptor, input fixture, dispatch plan, availability details, DXC
 command and compiled artifacts, and returned values under `mlx-dot-directx`,
-including when validation fails. These records describe the native request and
-readback; they do not establish the exact bytes uploaded by the driver.
+including when validation fails. The dot check also reads back both input
+vectors and the count after dispatch. It compares the 8,196 bytes against
+the original values and saves the readbacks and upload digests. Constant
+buffer alignment padding is excluded.
 
-A separate software artifact is 6,385 bytes with SHA-256
-`2b378330ecee1f440abdb7705e1eff91b7ce370fea4c14ea2d0f6ae4c7d6d130`.
+A separate software artifact is 5,449 bytes with SHA-256
+`be4e8e84335beadc087b608f4ebe7a32d73a57498c81aa76886255588c3f5a52`.
 It allocates 512 shared float elements and partitions them into sixteen
 independent 32-lane logical subgroups. The first sum reduces within each
 partition. For the second sum beneath `tid < 16`, inactive lanes contribute the
@@ -6309,8 +6311,9 @@ Linux CI retains this software artifact, its compilation outputs, package,
 input fixture, dispatch plan, availability and readback, including failed
 results. Evidence retention does not alter numerical comparisons.
 
-macOS CI translates the selected Metal round trip to a 2,887-byte artifact with
-SHA-256 `1008434054b323e8845546b6c4133793f9341a15786ee08dfcc745d493fc1c90`.
+macOS CI translates the selected Metal round trip to a 3,011-byte artifact with
+SHA-256 `6c3c2dd0dfac58f2ec425fec7f744e9fce2858645be38be0a56ee3ce5295b588`.
+The artifact retains three loop unroll directives.
 MLX's `metal::vec<float, 4>` views stay native Metal vector pointer views, and
 the Metal compiler accepts the artifact. These checks establish OpenGL
 numerical execution for one selected kernel workload and do not redirect MLX

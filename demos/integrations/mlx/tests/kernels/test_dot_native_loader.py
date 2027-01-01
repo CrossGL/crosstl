@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import textwrap
@@ -16,6 +17,8 @@ from crosstl.project import (
     DirectXRuntimeParityAdapter,
     OpenGLComputeRuntime,
     OpenGLRuntimeParityAdapter,
+    RuntimeAdapterDispatchError,
+    RuntimeExecutorResult,
     RuntimeParityExecutor,
     RuntimeTestAdapterSpec,
     build_native_loader_abi_descriptor,
@@ -44,21 +47,21 @@ MLX_DOT_SHA256 = "97bcad13d09c3d5fed87482a0bb9719d6eeff9b21d364967cd6aec5b695b34
 MLX_DOT_ENTRY = "dot_product_float32_it32_tg512_sg16"
 MLX_DOT_GENERATED_ARTIFACTS = {
     "directx": {
-        "sha256": "36a0b18c1c73ccf58c8addc3077551b68e8010fcb74e48268b16ef850309c765",
-        "sizeBytes": 5725,
+        "sha256": "811eba70e44f300aa5b12cd1e2d7a0ed5b84ce7372a7d395c75f888a9e930b55",
+        "sizeBytes": 5715,
     },
     "opengl": {
-        "sha256": "ef69a757339fe09897a38804c27be279a19a7db146e2e02f85f0349c59f3168d",
-        "sizeBytes": 5188,
+        "sha256": "0c6e68a6a3728911211e4eb48e5c433309dcbb8c889fd428197f7a534a252ea7",
+        "sizeBytes": 4252,
     },
 }
 MLX_DOT_SOFTWARE_OPENGL_ARTIFACT = {
-    "sha256": "2b378330ecee1f440abdb7705e1eff91b7ce370fea4c14ea2d0f6ae4c7d6d130",
-    "sizeBytes": 6385,
+    "sha256": "be4e8e84335beadc087b608f4ebe7a32d73a57498c81aa76886255588c3f5a52",
+    "sizeBytes": 5449,
 }
 MLX_DOT_METAL_ARTIFACT = {
-    "sha256": "1008434054b323e8845546b6c4133793f9341a15786ee08dfcc745d493fc1c90",
-    "sizeBytes": 2887,
+    "sha256": "6c3c2dd0dfac58f2ec425fec7f744e9fce2858645be38be0a56ee3ce5295b588",
+    "sizeBytes": 3011,
 }
 REQUIRE_PROOF_ENVS = {
     "directx": "CROSTL_REQUIRE_MLX_DOT_DIRECTX_NATIVE_LOADER",
@@ -501,6 +504,7 @@ def test_pinned_mlx_dot_executes_through_directx_native_loader():
         )
         input_count = 1024
         expected_value = 256.0
+        count_buffer = f"{MLX_DOT_ENTRY}_n_Constants"
         request = build_native_loader_dispatch_request(
             descriptor,
             package_dir,
@@ -515,7 +519,7 @@ def test_pinned_mlx_dot_executes_through_directx_native_loader():
                     "shape": [input_count],
                     "values": [0.25] * input_count,
                 },
-                f"{MLX_DOT_ENTRY}_n_Constants": {
+                count_buffer: {
                     "dtype": "int32",
                     "shape": [1],
                     "values": [input_count],
@@ -531,6 +535,7 @@ def test_pinned_mlx_dot_executes_through_directx_native_loader():
             },
             (1, 1, 1),
             expected_target="directx",
+            observe_inputs=("a", "b", count_buffer),
         )
         record_native_request(
             Path(temporary_directory),
@@ -571,10 +576,38 @@ def test_pinned_mlx_dot_executes_through_directx_native_loader():
                 availability.reason or "The native DirectX runtime is unavailable",
             )
 
-        result = executor.run(request)
+        try:
+            result = executor.run(request)
+        except RuntimeAdapterDispatchError as error:
+            # Input readback can fail before the executor returns a result.
+            record_native_result(
+                Path(temporary_directory),
+                RuntimeExecutorResult(
+                    status="failed", message=str(error), details=error.details
+                ),
+            )
+            raise
         record_native_result(Path(temporary_directory), result)
 
     assert result.status == "ok"
+    # The reduction can return the expected sum even if a read-only input
+    # changed. Check the original scalar bytes, excluding CBV alignment padding.
+    expected_inputs = {
+        "a": struct.pack("<f", 1.0) * input_count,
+        "b": struct.pack("<f", 0.25) * input_count,
+        count_buffer: struct.pack("<i", input_count),
+    }
+    observations = result.details["inputObservations"]
+    assert observations.keys() == expected_inputs.keys()
+    for name, payload in expected_inputs.items():
+        receipt = observations[name]
+        assert receipt["binding"]["access"] == "read"
+        assert receipt["unchanged"] is True
+        expected_hash = hashlib.sha256(payload).hexdigest()
+        assert receipt["uploadSnapshot"]["sha256"] == expected_hash
+        assert receipt["observedSHA256"] == expected_hash
+        assert bytes.fromhex(receipt["observedBytes"]) == payload
+
     assert result.outputs["output"]["dtype"] == "float32"
     assert result.outputs["output"]["shape"] == [1]
     assert result.outputs["output"]["values"] == pytest.approx(
