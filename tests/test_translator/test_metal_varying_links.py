@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.semantics import stage_varying_links
 from tests.conformance import toolchains
 from tests.kernel_value_helpers import vulkan_environment
 from tests.test_translator.test_memory_pointers import _vulkan_runtime
@@ -316,6 +317,39 @@ def test_crossgl_links_by_name_too(tmp_path):
         "normal": {1},
         "shade": {5},
     }
+
+
+@pytest.mark.parametrize("graphics", [False, True])
+def test_a_compute_selection_only_looks_up_varying_structs_for_graphics(
+    tmp_path, monkeypatch, graphics
+):
+    kernels = """
+        int inc(int x) { return x + 1; }
+        compute { @stage_entry void first() { int x = inc(41); } }
+        compute { @stage_entry void other() { int x = inc(19); } }
+        compute { @stage_entry void more() { int x = inc(3); } }
+    """
+    source = CROSSGL if graphics else "shader linked {}"
+    path = tmp_path / "mixed.cgl"
+    path.write_text(source.replace("shader linked {", "shader linked {" + kernels))
+    scans = []
+    find = stage_varying_links.iter_structs
+
+    def count(program):
+        scans.append(program)
+        return find(program)
+
+    monkeypatch.setattr(stage_varying_links, "iter_structs", count)
+    code = crosstl.translate(
+        str(path), "wgsl", entry_point="first", format_output=False
+    )
+    assert "inc(41)" in code and "inc(19)" not in code and "inc(3)" not in code
+    if graphics:
+        assert len(scans) <= 2
+        for name, location in (("normal", 1), ("shade", 5)):
+            assert len(re.findall(rf"@location\({location}\) {name}:", code)) == 2
+    else:
+        assert not scans
 
 
 def test_semantics_and_vertex_inputs_keep_their_locations(tmp_path):
