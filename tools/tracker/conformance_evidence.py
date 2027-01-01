@@ -206,6 +206,16 @@ def _valid_failure_details(row: dict) -> bool:
 
 def check_result(row: dict) -> None:
     """Only a verified result can retire a failure. Keep genuine failures even without a binary or output."""
+    # A compile-only run stops at validation. It can still report an earlier failure.
+    if row["outcome"] in (
+        "diverged",
+        "memory-corruption",
+        "driver-rejected",
+        "runtime-error",
+    ) and str(row.get("runtime", "")).startswith("compile-only@"):
+        raise ValueError(
+            f"Unexpected device outcome {row['outcome']} for {row['case']} on {row['runtime']}"
+        )
     if row["outcome"] in ("preserved", "observed", "compiled-only", "refused"):
         if reason := _error(row):
             raise ValueError(
