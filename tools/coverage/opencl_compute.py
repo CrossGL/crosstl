@@ -28,6 +28,7 @@ from . import (
     opencl_image_texels,
     opencl_int_to_float,
     opencl_integers,
+    opencl_magnitudes,
     opencl_packed_dot,
     opencl_relations,
     opencl_results,
@@ -73,6 +74,7 @@ _SCALAR_CHECKS = (
     opencl_conversions,
     opencl_int_to_float,
     opencl_integers,
+    opencl_magnitudes,
     opencl_packed_dot,
     opencl_relations,
     opencl_rounding,
@@ -195,7 +197,7 @@ def accepts(result: Result) -> bool:
     if f.group in opencl_atomics.OPERATIONS:
         return opencl_atomics.accepts(f, result.sources, _KERNEL)
     check = scalar_check(f.name, f.group)
-    if check is opencl_rounding and (
+    if check in (opencl_magnitudes, opencl_rounding) and (
         result.into or result.reference or result.direction not in ("input", "output")
     ):
         return False
@@ -423,12 +425,13 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
         kind = "float"
         inputs = [_input(name, group, "fin")]
         expected = opencl_results.prepare(name, inputs[0], execution.THREADS)
-    elif scalar is opencl_rounding:
+    elif scalar in (opencl_magnitudes, opencl_rounding):
         kind = "float"
         inputs = [_input(name, group, "fin")]
         prepared = scalar.prepare(name, inputs[0], count)
         if prepared is None:
-            return {"unrun": "cannot verify the OpenCL rounding input"}
+            operation = "rounding" if scalar is opencl_rounding else name
+            return {"unrun": f"cannot verify the OpenCL {operation} input"}
         repeat, expected = prepared
     elif scalar and scalar is not opencl_wide:
         kind = _interface(native)[1]
