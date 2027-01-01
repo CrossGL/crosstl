@@ -116,16 +116,17 @@ class MetalLocalVariableMixin:
                 _literal, consumed = self._read_string(body, i)
                 i += consumed
                 continue
-            if body.startswith("//", i):
-                end = body.find("\n", i)
-                i = n if end == -1 else end + 1
-                segment_start = i
-                continue
-            if body.startswith("/*", i):
-                end = body.find("*/", i + 2)
-                i = n if end == -1 else end + 2
-                segment_start = i
-                continue
+            if ch == "/":
+                if body.startswith("//", i):
+                    end = body.find("\n", i)
+                    i = n if end == -1 else end + 1
+                    segment_start = i
+                    continue
+                if body.startswith("/*", i):
+                    end = body.find("*/", i + 2)
+                    i = n if end == -1 else end + 2
+                    segment_start = i
+                    continue
             if ch == "(":
                 # Capture `for (` initializer declarations specially.
                 if _keyword_before(body, segment_start, i, "for") is not None:
