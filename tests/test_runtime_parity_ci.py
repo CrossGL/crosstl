@@ -440,6 +440,14 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     assert job["steps"].index(check) < job["steps"].index(samplers)
     assert job["steps"].index(samplers) < job["steps"].index(wgsl)
     before = job["steps"][: job["steps"].index(check)]
+    # The HLSL dimension check loads the WGSL arrayLength feature offline.
+    assert any(
+        step.get("uses") == "./.github/actions/coverage-sources" for step in before
+    )
+    assert (
+        check["env"]["CROSSTL_COVERAGE_CACHE"]
+        == _step(job, "Measure coverage")["env"]["CROSSTL_COVERAGE_CACHE"]
+    )
     assert any(
         step.get("uses", "").startswith("actions/upload-artifact@")
         and step["with"]["name"] == "coverage-linux"

@@ -392,6 +392,7 @@ jobs:
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         timeout-minutes: 5
         env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
           CROSSTL_CONFORMANCE_MESA: host
           CROSSTL_CONFORMANCE_NATIVE: "1"
         run: >-
