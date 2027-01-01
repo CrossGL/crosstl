@@ -48,6 +48,7 @@ VERTEX_FLAGS = {
     VERTEX_CULL: ("-Ctarget-feature=+CullDistance",),
 }
 FRAGMENT_CORE = "vulkan1.1-fragment-core"
+FRAGMENT_QUERY = "vulkan1.1-fragment-query"
 FRAGMENT_PRIMITIVE = "vulkan1.1-fragment-primitive"
 FRAGMENT_SAMPLE = "vulkan1.1-fragment-sample"
 FRAGMENT_VIEWPORT = "vulkan1.1-fragment-viewport"
@@ -57,6 +58,7 @@ FRAGMENT_DERIVATIVE = "vulkan1.1-fragment-derivative"
 FRAGMENT_FLAGS = {
     FRAGMENT_DERIVATIVE: ("-Ctarget-feature=+DerivativeControl",),
     FRAGMENT_CORE: (),
+    FRAGMENT_QUERY: ("-Ctarget-feature=+ImageQuery",),
     FRAGMENT_PRIMITIVE: ("-Ctarget-feature=+Geometry",),
     FRAGMENT_SAMPLE: ("-Ctarget-feature=+SampleRateShading",),
     FRAGMENT_VIEWPORT: ("-Ctarget-feature=+MultiViewport",),
