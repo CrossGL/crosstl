@@ -13,6 +13,7 @@ import re
 import shlex
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 from .. import text
@@ -39,6 +40,11 @@ _ERROR_LIMIT = re.compile(
 # Seconds after which translating one program is a problem of its own.
 SLOW_SECONDS = 10
 _WEBGL = "essl"
+_DOUBLE_ATOMIC = re.compile(
+    r"metal output cannot write the atomic '(atomic[A-Z][A-Za-z]*)' on a double: "
+    r"Metal has no double type \(Metal Shading Language Specification, section 2\.1\) "
+    r"\(target metal\) \[project\.translate\.metal-double-unsupported\]"
+)
 _HLSL_OVERLAP = re.compile(
     r"Conflicting HLSL resource binding for '([^']+)': register ([btsu]) ([0-9]{1,10}) "
     r"overlaps '([^']+)' register \2 ([0-9]{1,10})-([0-9]{1,10})"
@@ -86,6 +92,21 @@ def read(paths: Iterable[Path]) -> list[dict]:
     return list(cells.values())
 
 
+def _double_atomic(record: dict) -> str:
+    """The software double pass can reject an atomic before Metal checks the buffer."""
+    if (
+        record["language"] == "cuda"
+        and record["target"] == "metal"
+        and record["outcome"] == "refused"
+        and record.get("diagnosticCode") == "project.translate.metal-double-unsupported"
+        and record.get("exception") == "DoubleUnsupportedError"
+        and not record.get("errors")
+        and (match := _DOUBLE_ATOMIC.fullmatch(record.get("message") or ""))
+    ):
+        return match[1]
+    return ""
+
+
 def _said(record: dict) -> str:
     """The line of a cell's diagnostic that says what is wrong. A checker often names the file first."""
     lines = [
@@ -127,6 +148,10 @@ def _cause(record: dict) -> tuple[str, ...]:
             and int(start) <= int(slot) <= int(end)
         ):
             message = f"HLSL resources '{array}' and '{name}' both claim register {bank}{slot} in space0"
+    # Quoted program names are normally disposable. An atomic names the failed
+    # operation itself. Keep the existing typed key for the published atomicAdd.
+    if (operation := _double_atomic(record)) and operation != "atomicAdd":
+        message = message.replace(f"'{operation}'", operation)
     cause = (record["outcome"], text.pattern(text.message(message)))
     if cause[0] == "invalid" and _ERROR_LIMIT.fullmatch(cause[1]):
         # The first structured error may be absent on an older run. Keep the
@@ -796,7 +821,25 @@ def scan(
         )
         if outcome not in (_GOOD, *_SLOW):
             causes[_cause(record)].append(record)
-    findings = [_finding(group, projects, repository) for group in causes.values()]
+    findings = []
+    for group in causes.values():
+        finding = _finding(group, projects, repository)
+        if (operation := _double_atomic(group[0])) and all(
+            _double_atomic(r) == operation for r in group
+        ):
+            # The old checker reported the scalar type of the buffer target.
+            # Match its *first* reason, even if other constructs were listed.
+            # The planner requires an identical set of unit and target markers.
+            previous = (
+                "refused",
+                f"buffer atomic: {operation} requires a supported scalar device/threadgroup target, got double",
+            )
+            if previous not in causes:
+                finding = replace(
+                    finding,
+                    previous_cell_key=make_key("corpus", text.digest(*previous)),
+                )
+        findings.append(finding)
     findings += [
         _tracking(source, group, repository)
         for source, group in sorted(sources.items())
