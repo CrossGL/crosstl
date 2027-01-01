@@ -220,9 +220,12 @@ class _Lowering:
         # The first specialization must come from a call already in the tree.
         # Rewriting nested calls cannot create a matching pair of locations,
         # since a location must be pure and cannot itself contain a call.
-        self.needs_rewrite = bool(self.candidates) and any(
-            self.shared_arguments(node) for node in calls
-        )
+        self.shared_calls = {}
+        if self.candidates:
+            for node in calls:
+                match = self.shared_arguments(node)
+                if match:
+                    self.shared_calls[node] = match
         self.specializations = {}
         self.created = []
 
@@ -250,6 +253,11 @@ class _Lowering:
     def rewrite(self, node, bindings):
         if not isinstance(node, ASTNode) or isinstance(node, TypeNode):
             return node
+        if isinstance(node, FunctionCallNode) and not bindings:
+            match = self.shared_calls.get(node)
+            if match and all(_pure(argument) for argument in node.arguments):
+                # With no substitutions or nested calls the arguments are final.
+                return self.specialize(node, *match)
         if isinstance(node, IdentifierNode) and node.name in bindings:
             result = copy(node)
             result.name = bindings[node.name]
@@ -316,10 +324,12 @@ class _Lowering:
         match = self.shared_arguments(node)
         if match is None:
             return node
-        function, aliases = match
-        parameters = function.parameters
         if not all(_pure(argument) for argument in node.arguments):
             raise ReferenceAliasError("argument-evaluation-unsupported", node)
+        return self.specialize(node, *match)
+
+    def specialize(self, node, function, aliases):
+        parameters = function.parameters
         if function.body is None:
             raise ReferenceAliasError("callee-body-unavailable", node)
         representatives = list(range(len(parameters)))
@@ -373,7 +383,7 @@ class _Lowering:
         return result
 
     def run(self):
-        if not self.needs_rewrite:
+        if not self.shared_calls:
             return self.ast
         self.names = {
             name
@@ -382,7 +392,15 @@ class _Lowering:
         }
         for functions in self.functions.values():
             for function in functions:
-                function.body = self.rewrite(function.body, {})
+                # Outside a specialization there are no parameter bindings to
+                # change. Only a call with shared arguments needs a new body.
+                # Specializations still rewrite every use of their parameters.
+                body = function.body
+                if isinstance(body, ASTNode) and any(
+                    isinstance(node, FunctionCallNode) and node in self.shared_calls
+                    for node in body.walk()
+                ):
+                    function.body = self.rewrite(body, {})
         self.ast.functions.extend(self.created)
         return self.ast
 

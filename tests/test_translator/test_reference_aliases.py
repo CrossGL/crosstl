@@ -3,6 +3,7 @@
 import os
 import pickle
 import sys
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -256,6 +257,25 @@ def test_distinct_arguments_leave_the_owned_program_in_place(tmp_path):
     assert lower_reference_aliases(program, copy=False) is program
     assert helper.body is body
     assert body.statements[-1] is value
+
+
+def test_an_alias_in_one_function_skips_a_deep_distinct_call_elsewhere(tmp_path):
+    program = parse(_canonical(tmp_path, "scalar"))
+    other = deepcopy(next(f for f in program.functions if f.name == "update"))
+    other.name = "unrelated"
+    # A call to the same helper, but here its arguments are distinct.
+    call = FunctionCallNode(
+        IdentifierNode("update"), [IdentifierNode("a"), IdentifierNode("b")]
+    )
+    value = IdentifierNode("a")
+    for _ in range(2000):
+        value = BinaryOpNode(value, "+", IdentifierNode("b"))
+    body = other.body = BlockNode([call, value])
+    program.functions.append(other)
+    result = lower_reference_aliases(program, copy=False)
+    assert any(f.name == "update_shared_references" for f in result.functions)
+    assert other.body is body
+    assert other.body.statements == [call, value]
 
 
 def test_reference_aliases_preserve_source_ast_and_reuse(tmp_path):
