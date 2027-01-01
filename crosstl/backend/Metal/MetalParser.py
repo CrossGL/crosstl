@@ -247,6 +247,8 @@ class MetalParser(
         self.known_value_template_parameters = set()
         self.declaration_context_stack = []
         self.namespace_aliases = {}
+        # Directives need the declaring scope when an alias has the same name in two namespaces.
+        self.qualified_namespace_aliases = {}
         self.namespace_scope_stack = []
         self.declared_namespaces = set()
         self.using_namespace_directives = []

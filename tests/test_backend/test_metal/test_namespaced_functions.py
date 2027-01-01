@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.backend.Metal.MetalParser import MetalParserError
 from crosstl.backend.Metal.namespaced_functions import (
     declared_in_several_namespaces,
     nominated_namespaces_in_scope,
@@ -173,6 +174,105 @@ def test_same_signature_functions_compile_on_every_target(tmp_path):
     hlsl = _translate(tmp_path, SAME_SIGNATURE, "directx")
     definitions = re.findall(r"^float (\w+)\(float x\) \{", hlsl, re.MULTILINE)
     assert len(set(definitions) - {"g"}) == 3
+
+
+_LOCAL_LIBRARY = "namespace lib { inline float scale(float x) { return x + 3.0f; } }"
+
+
+def _check_using_namespace_call(tmp_path, before, inside, offset):
+    source = HEADER + f"""
+namespace lib {{ inline float scale(float x) {{ return x + 17.0f; }} }}
+{before}
+namespace area {{
+    {inside}
+    inline float pick(float x) {{ return scale(x); }}
+}}
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
+    out[i] = area::pick(float(i));
+}}
+"""
+    crossgl = _translate(tmp_path, source, "cgl")
+    expected = _definition_name(crossgl, "float x", f"x + {offset}.0f")
+    assert _body(crossgl, "pick") == f"{expected}(x)"
+
+
+@pytest.mark.parametrize(
+    ("before", "inside", "offset"),
+    [
+        ("", _LOCAL_LIBRARY + " using namespace lib;", 3),
+        ("namespace area { " + _LOCAL_LIBRARY + " }", "using namespace lib;", 3),
+        (
+            "",
+            "using namespace lib; namespace lib { struct Later { float value; }; } "
+            + _LOCAL_LIBRARY,
+            17,
+        ),
+        ("", _LOCAL_LIBRARY + " namespace chosen = lib; using namespace chosen;", 3),
+        (
+            "namespace root { namespace nest { namespace chosen = ::lib; } } "
+            "namespace first = root;",
+            _LOCAL_LIBRARY + " using namespace first::nest::chosen;",
+            17,
+        ),
+        (
+            "namespace other { inline float scale(float x) { return x + 3.0f; } } "
+            "namespace sibling { namespace lib = other; }",
+            "using namespace lib;",
+            17,
+        ),
+    ],
+    ids=[
+        "local",
+        "reopened",
+        "declared-later",
+        "alias",
+        "alias-chain",
+        "sibling-alias",
+    ],
+)
+def test_using_directive_binds_the_namespace_visible_at_the_directive(
+    tmp_path, before, inside, offset
+):
+    _check_using_namespace_call(tmp_path, before, inside, offset)
+
+
+@pytest.mark.parametrize(
+    ("before", "inside"),
+    [
+        ("", _LOCAL_LIBRARY + " using namespace ::lib;"),
+        (
+            "namespace chosen = lib;",
+            "namespace chosen = other; using namespace ::chosen;",
+        ),
+        ("", "namespace lib = other; using namespace ::lib;"),
+        (
+            "namespace names { namespace chosen = ::lib; }",
+            _LOCAL_LIBRARY + " using namespace ::names::chosen;",
+        ),
+    ],
+    ids=["namespace", "alias", "local-alias", "qualified-alias"],
+)
+def test_global_using_directive_ignores_shadowing(tmp_path, before, inside):
+    other = "namespace other { inline float scale(float x) { return x + 5.0f; } }"
+    _check_using_namespace_call(tmp_path, other + before, inside, 17)
+
+
+def test_globally_qualified_metal_import_keeps_the_library_overloads(tmp_path):
+    source = LIBRARY_OVERLOADS.replace(
+        "using namespace metal;", "using namespace ::metal;"
+    )
+    assert _translate(tmp_path, source, "cgl") == _translate(
+        tmp_path, LIBRARY_OVERLOADS, "cgl"
+    )
+
+
+@pytest.mark.parametrize(
+    "target", ["::", "::::metal", "::lib::", "::5", "::lib extra", "::lib<int>"]
+)
+def test_invalid_global_namespace_targets_are_refused(tmp_path, target):
+    source = HEADER + f"namespace lib {{}} using namespace {target};"
+    with pytest.raises(MetalParserError):
+        _translate(tmp_path, source, "cgl")
 
 
 def test_namespace_member_hides_better_global_overload(tmp_path):

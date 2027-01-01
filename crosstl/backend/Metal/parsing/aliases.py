@@ -51,8 +51,8 @@ class MetalAliasParsingMixin:
         if self.current_token[0] == "NAMESPACE":
             self.eat("NAMESPACE")
             target_name = None
-            if self.current_token[0] in {"IDENTIFIER", "METAL"}:
-                target_name = self.parse_scoped_identifier()
+            if self.current_token[0] in {"IDENTIFIER", "METAL", "SCOPE"}:
+                target_name = self.parse_namespace_target()
             self.eat("SEMICOLON")
             if target_name:
                 self.using_namespace_directives.append(
