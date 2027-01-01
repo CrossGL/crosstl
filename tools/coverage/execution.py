@@ -2314,7 +2314,7 @@ def _execute(
                     native=role == "native",
                 )
             elif dxil_barrier is not None:
-                case.dxil_barrier = dxil_barrier
+                case.dxil_barrier = partial(dxil_barrier, native=role == "native")
             # Supply the same texels when the target widens a 1D image to a single row.
             if (
                 role == "translated"
@@ -2705,7 +2705,7 @@ def _judge(
             )
         memory = (
             "combined workgroup and storage"
-            if result.feature.name == workgroup_barrier.COMBINED
+            if result.feature.name in workgroup_barrier.BOTH
             else (
                 "storage"
                 if result.feature.name in workgroup_barrier.STORAGE
