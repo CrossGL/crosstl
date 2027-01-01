@@ -260,11 +260,12 @@ def _compile(
     if stage == "payload" and vulkan_payloads.separate_registers(language, source):
         text, reason = lower(language, source, "", "ray-generation", shift_scene=True)
     else:
-        target = (
-            "miss"
-            if stage in ("miss", "plain-miss")
-            else vulkan_hits.STAGES.get(stage, "ray-generation")
-        )
+        target = {
+            "miss": "miss",
+            "plain-miss": "miss",
+            "callee": "callable",
+            **vulkan_hits.STAGES,
+        }.get(stage, "ray-generation")
         text, reason = lower(language, source, "", target)
     if not text:
         return None, _failure(reason)
@@ -272,7 +273,11 @@ def _compile(
     if validators.spirv_environment([text]) != validators.SPIRV_1_4_ENVIRONMENT:
         return None, _failure("The ray tracing probe needs a Vulkan 1.2 module")
     folder.mkdir()
-    name = stage if stage in vulkan_hits.STAGES or stage == "miss" else "caller"
+    name = (
+        stage
+        if stage in vulkan_hits.STAGES or stage in ("miss", "callee")
+        else "caller"
+    )
     assembly = folder / f"{name}.spvasm"
     binary = folder / f"{name}.spv"
     assembly.write_text(text)
@@ -295,6 +300,7 @@ def _rust_module(folder, source, profile, stage, scene_first):
         "report": rustgpu.REPORT_CORE,
         "attributes": rustgpu.ATTRIBUTES_CORE,
         "plain-miss": rustgpu.MISS_CORE,
+        "callee": rustgpu.CALLEE_CORE,
     }
     if (
         stage not in profiles
@@ -335,7 +341,7 @@ def _inspect(binary, *, rust, stage="callable", scene_first=False):
         return None, _failure(f"Cannot inspect the ray shader\n{report.log[:400]}")
     try:
         text = module.read_text()
-        if stage in vulkan_hits.STAGES or stage == "plain-miss":
+        if stage in vulkan_hits.STAGES or stage in ("plain-miss", "callee"):
             return (binary, vulkan_hits.entry(text, stage, rust=rust)), {}
         if stage == "payload":
             symbol, query = vulkan_payloads.entry(
@@ -381,14 +387,33 @@ def expected(seed):
     )
 
 
+def _callee_reply(seed):
+    # The callee has no descriptors. Only the ray generator can write
+    # the result. The complete callable audit buffer must remain untouched.
+    alpha = {_word(9.25): -19.0, _word(-5.0): 4.875}[seed]
+    return (
+        _word(1),
+        0,
+        0,
+        _word(1),
+        seed,
+        _word(alpha),
+        *range(0x4E880006, 0x4E880008),
+        seed,
+        0,
+        *range(0x3C880002, 0x3C880022),
+    )
+
+
 def _readback(runtime, launches, records, *, stage="callable"):
     """A discrepancy is only a measurement after both replies from the same device."""
     import numpy as np
 
-    audit_name = "miss" if stage == "plain-miss" else stage
+    audit_name = {"plain-miss": "miss", "callee": "callable"}.get(stage, stage)
     output_words = 12 if audit_name == "miss" or stage in vulkan_hits.STAGES else 8
     oracle = {
         "callable": expected,
+        "callee": _callee_reply,
         "miss": vulkan_misses.expected,
         "plain-miss": lambda seed: vulkan_misses.expected(seed, plain=True),
         "payload": vulkan_payloads.expected,
@@ -462,6 +487,7 @@ def _fixtures(root, stage, fixture):
 
     sources = {
         "callable": [("rcall", vulkan_callable.SHADER)],
+        "callee": [("rgen", source) for source in vulkan_callable.CALLERS],
         "miss": [("rgen", vulkan_miss.CALLER)],
         "plain-miss": [("rgen", vulkan_miss.PLAIN_CALLER)],
         "payload": [("rmiss", vulkan_miss.OBSERVER)],
@@ -477,9 +503,11 @@ def _fixtures(root, stage, fixture):
         ],
     }[stage]
     fixed = []
-    for suffix, shader in sources:
+    for index, (suffix, shader) in enumerate(sources):
+        # The two callee launches need different caller modules.
+        name = f"caller-{index}" if stage == "callee" else f"observer-{suffix}"
         module, reason = fixture(
-            root / f"observer-{suffix}.{suffix}",
+            root / f"{name}.{suffix}",
             shader,
             environment=validators.SPIRV_1_4_ENVIRONMENT,
         )
@@ -508,6 +536,20 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
             symbol,
             seed,
             stage=stage,
+            vulkan_memory_model=rust,
+        )
+
+    if stage == "callee":
+        first, second = fixed
+        caller = first if seed == _word(_SEEDS[0]) else second
+        return vulkan_callable.stage(
+            directory,
+            runtime,
+            caller,
+            symbol,
+            binary,
+            seed,
+            callee_entry=True,
             vulkan_memory_model=rust,
         )
 
@@ -609,7 +651,8 @@ def run(items, runtime, device, root, lower, fixture, *, stage="callable"):
         ):
             target = _failure(
                 "The ray programs ran on different Vulkan devices"
-                if stage in ("miss", "plain-miss") or stage in vulkan_hits.STAGES
+                if stage in ("miss", "plain-miss", "callee")
+                or stage in vulkan_hits.STAGES
                 else "The ray callers ran on different Vulkan devices"
             )
         found[index] = (

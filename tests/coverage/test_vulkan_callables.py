@@ -1,4 +1,4 @@
-"""Every ray-generation fixture calls one independent, instrumented shader."""
+"""Check the ray generator and the callable stage independently."""
 
 import os
 import struct
@@ -11,7 +11,7 @@ from tests.conformance import runtimes
 from tests.conformance.interface import InterfaceChanged
 from tools.coverage import execution, lowering, runner, validators
 from tools.coverage import vulkan_callables as callables
-from tools.coverage import vulkan_draws
+from tools.coverage import vulkan_draws, vulkan_hits
 from tools.coverage.model import PAIR, Result
 
 from .construct_grammar import construct_feature
@@ -327,3 +327,131 @@ def test_do_not_retarget_a_different_vulkan_version(tmp_path, minor):
     assert module is None and reason["outcome"] == "unavailable"
     assert "Vulkan 1.2" in reason["message"]
     assert not (tmp_path / "bin").exists()
+
+
+@pytest.mark.parametrize("language", ("glsl", "hlsl", "slang", "spirv", "rust"))
+def test_callee_is_distinct_from_a_ray_generation_caller(language):
+    feature = construct_feature(language, "callable")
+    row = Result(feature, "input", "supported", sources=("native", "translated"))
+    assert vulkan_draws.accepts(row) and execution.executable(row)
+    for change in (
+        dict(name=callables.NAME),
+        dict(stage="ray-generation"),
+        dict(category="graphics"),
+        dict(group=callables.GROUP),
+        dict(language="wgsl"),
+        dict(target="other"),
+    ):
+        assert not vulkan_draws.accepts(
+            replace(row, feature=replace(feature, **change))
+        )
+
+
+_CALLEE = """\
+OpCapability RayTracingKHR
+OpExtension "SPV_KHR_ray_tracing"
+OpMemoryModel Logical GLSL450
+OpEntryPoint CallableKHR %1 "CallableMain" %2
+%3 = OpTypeFloat 32
+%4 = OpTypeVector %3 4
+%5 = OpTypeStruct %4
+%6 = OpTypePointer IncomingCallableDataKHR %5
+%2 = OpVariable %6 IncomingCallableDataKHR
+%7 = OpTypeVoid
+%8 = OpTypeFunction %7
+%1 = OpFunction %7 None %8
+%9 = OpLabel
+%10 = OpLoad %5 %2
+OpStore %2 %10
+OpReturn
+OpFunctionEnd
+"""
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("CallableKHR", "RayGenerationKHR"),
+        ('"CallableMain" %2', '"CallableMain"'),
+        ("IncomingCallableDataKHR", "IncomingRayPayloadKHR"),
+        ("OpTypeVector %3 4", "OpTypeVector %3 3"),
+        ("OpTypeFloat 32", "OpTypeInt 32 0"),
+        ("OpReturn", "OpExecuteCallableKHR %10 %2\nOpReturn"),
+        ("OpFunctionEnd", "OpFunctionEnd\n%11 = OpVariable %6 Uniform"),
+    ],
+)
+def test_callee_has_one_incoming_value_and_no_descriptors(before, after):
+    assert vulkan_hits.entry(_CALLEE, "callee") == "CallableMain"
+    assert before in _CALLEE
+    with pytest.raises(InterfaceChanged):
+        vulkan_hits.entry(_CALLEE.replace(before, after), "callee")
+
+
+def test_callee_returns_four_components_and_leaves_the_whole_audit_buffer_intact(
+    launches,
+):
+    jobs, records = launches
+    wanted = []
+    for (seed, job), alpha in zip(jobs, (0xC1980000, 0x409C0000), strict=True):
+        result = [0x3F800000, 0, 0, 0x3F800000, seed, alpha, 0x4E880006, 0x4E880007]
+        audit = [seed, 0, *range(0x3C880002, 0x3C880022)]
+        (job.parent / "caller.bin").write_bytes(struct.pack("<8I", *result))
+        (job.parent / "callable.bin").write_bytes(struct.pack("<34I", *audit))
+        wanted.extend(result + audit)
+
+    def read():
+        return callables._readback(RUNTIME, jobs, records, stage="callee")
+
+    data, record = read()
+    assert list(data) == wanted and record["outcome"] == "preserved"
+    for _, job in jobs:
+        for name in ("caller.bin", "callable.bin"):
+            path = job.parent / name
+            saved = path.read_bytes()
+            for byte in range(3, len(saved), 4):
+                changed = bytearray(saved)
+                changed[byte] ^= 0x80
+                path.write_bytes(changed)
+                data, record = read()
+                assert data is None and record["outcome"] == "diverged"
+            path.write_bytes(saved[:-4])
+            assert read()[1]["outcome"] == "unavailable"
+            path.write_bytes(saved)
+    records[job]["device"] = "llvmpipe (other)"
+    assert read()[1]["outcome"] == "unavailable"
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="set CROSSTL_CONFORMANCE_NATIVE=1 for Vulkan callable probes",
+)
+def test_original_and_translated_callees_replace_the_poisoned_argument():
+    runtime = runtimes.RUNTIMES[RUNTIME.id]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("requires the GLSL compiler and SPIR-V tools")
+    row = runner.run_output(construct_feature("glsl", "callable"), "glsl")
+    assert row.outcome == "supported" and row.sources
+    native, translated = row.sources
+    literal = "vec4(1.0, 0.0, 0.0, 1.0)"
+    assert all(text.count(literal) == 1 for text in row.sources)
+    partial = translated.replace(literal, "vec4(1.0, 0.0, data.color.z, 1.0)")
+    damaged = translated.replace(literal, "vec4(1.0, 0.0, 0.0, 0.0)")
+    jobs = [
+        row,
+        replace(row, sources=(native, partial)),
+        replace(row, sources=(native, damaged)),
+        replace(row, sources=(native.replace(literal, "vec4(0.0)"), damaged)),
+    ]
+    (good, leak, alpha, bad_reference), used = execution.run(
+        jobs, runtime.id, workers=1
+    )
+    assert used == [runtime.id]
+    assert good.runtime == runtime.id and good.outcome == "supported"
+    for bad, word in ((leak, 2), (alpha, 3)):
+        assert bad.runtime == runtime.id and bad.outcome == "wrong"
+        assert execution.failure(bad.detail) == execution.DIVERGED
+        assert f"caller word {word}" in bad.detail
+    assert not bad_reference.runtime and "native probe diverged" in bad_reference.unrun

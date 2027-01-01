@@ -248,6 +248,11 @@ def supports(
                 and feature.group == vulkan_hits.GROUPS[feature.name]
             )
             or (
+                feature.name == feature.stage == "callable"
+                and feature.category == "stage"
+                and feature.group == "ExecutionModel.CallableKHR"
+            )
+            or (
                 feature.name == feature.stage == "miss"
                 and feature.category == "stage"
                 and feature.group == "ExecutionModel.MissKHR"
@@ -1728,6 +1733,7 @@ def run(items, selection, root: Path):
         vulkan_callables.NAME: "callable",
         vulkan_misses.NAME: "miss",
         "miss": "plain-miss",
+        "callable": "callee",
         vulkan_payloads.NAME: "payload",
         **vulkan_hits.ROUTES,
     }

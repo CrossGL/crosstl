@@ -28,6 +28,28 @@ void main() {
 """
 
 
+# To probe a callable entry directly, a fixed ray generator supplies an
+# argument unlike the expected constant return in every component.
+_CALLER = """\
+#version 460
+#extension GL_EXT_ray_tracing : require
+struct CallData { vec4 color; };
+layout(location = 0) callableDataEXT CallData data;
+layout(std430, binding = 0) buffer Output { uint outp[]; };
+void main() {
+    data.color = vec4(INPUT);
+    outp[4] = floatBitsToUint(data.color.x);
+    outp[5] = floatBitsToUint(data.color.w);
+    executeCallableEXT(0u, 0);
+    for (uint k = 0u; k < 4u; ++k) outp[k] = floatBitsToUint(data.color[k]);
+}
+"""
+CALLERS = (
+    _CALLER.replace("INPUT", "9.25, -7.5, 6.75, -19.0"),
+    _CALLER.replace("INPUT", "-5.0, 3.25, -12.5, 4.875"),
+)
+
+
 def stage(
     directory,
     runtime,
