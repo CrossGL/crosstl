@@ -758,23 +758,68 @@ def _repeated_costs(
     return repeated, uncertain
 
 
+def _has_commands(record: dict) -> bool:
+    commands = record.get("commands")
+    return (
+        isinstance(commands, list)
+        and bool(commands)
+        and all(isinstance(c, str) and c.strip() for c in commands)
+    )
+
+
+def _checker_errors(record: dict) -> bool:
+    return any(error.strip() for error in record.get("errors", ())) or bool(
+        re.search(r"\berror\s*:", record.get("message") or "", re.IGNORECASE)
+    )
+
+
+def _contradictory_check(record: dict) -> bool:
+    """Older scored results can omit commands. Check explicit histories against the verdict."""
+    outcome = record["outcome"]
+    if (
+        record["feasibility"] != "feasible"
+        or outcome not in _VALIDATED
+        or "commands" not in record
+    ):
+        return False
+    if record.get("diagnosticCode") or record.get("exception"):
+        return True
+
+    message = record.get("message") or ""
+    # check_essl can reject the first artifact before invoking glslang.
+    bad_version = record["target"] == _WEBGL and re.fullmatch(
+        r"(?:entry [^:\r\n]+: )?the WebGL 2 artifact does not begin with #version 300 es",
+        message,
+    )
+    if outcome == "invalid":
+        # Keep older compiler diagnostics even when no command was captured.
+        if record["commands"] == []:
+            return not (bad_version or _checker_errors(record))
+        return not _has_commands(record)
+    return (
+        not _has_commands(record)
+        or _checker_errors(record)
+        or bool(bad_version)
+        or (
+            record["target"] == "hlsl"
+            and message.rpartition("\n")[2] == "unsigned DXIL"
+        )
+        or (outcome == _GOOD and bool(record.get("markers")))
+    )
+
+
 def _checked(record: dict) -> bool:
     """Outside the scored stages require evidence that the emitted shader was checked."""
     outcome = record["outcome"]
     if record["feasibility"] == "feasible":
         return outcome in _VALIDATED
-    commands = record.get("commands")
     if (
-        not isinstance(commands, list)
-        or not commands
-        or not all(isinstance(c, str) and c.strip() for c in commands)
+        not _has_commands(record)
         or record.get("diagnosticCode")
         or record.get("exception")
     ):
         return False
-    errors = any(error.strip() for error in record.get("errors", ())) or bool(
-        re.search(r"\berror\s*:", record.get("message") or "", re.IGNORECASE)
-    )
+    errors = _checker_errors(record)
     if outcome == "invalid":
         return errors
     return outcome == _GOOD and not errors and not record.get("markers")
@@ -824,6 +869,10 @@ def _evidence(
 def scan(
     records: list[dict], manifest: dict, repository: str, commit: str = ""
 ) -> list[Scan]:
+    original = len(records)
+    records = [r for r in records if not _contradictory_check(r)]
+    if skipped := original - len(records):
+        print(f"::warning::Ignoring {skipped} contradictory corpus checks.")
     projects = _projects(manifest)
     causes: dict[tuple[str, ...], list[dict]] = defaultdict(list)
     slow: dict[str, list[dict]] = defaultdict(list)

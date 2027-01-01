@@ -282,6 +282,101 @@ def test_output_reports_need_a_checker_verdict_for_each_program(outcome, legacy)
     assert issue.key in changes(findings([good[1], clean]), updated, "close")
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"commands": []},
+        {"commands": None},
+        {"commands": [""]},
+        {"commands": [None]},
+        {"commands": "dxc"},
+        {"diagnosticCode": "project.translate.stage"},
+        {"exception": "ValueError"},
+        {"markers": 1},
+        {"errors": ["validation errors"]},
+        {"message": "file.hlsl:14: error: invalid conversion"},
+        {"message": "unsigned DXIL"},
+        {"outcome": "degraded", "commands": []},
+        {"outcome": "degraded", "errors": ["bad conversion"]},
+        {"outcome": "invalid", "commands": []},
+        {"outcome": "invalid", "exception": "ValueError"},
+    ],
+)
+def test_contradictory_corpus_checks_cannot_open_or_settle_reports(fields, capsys):
+    first, second = (
+        cell(unit, "hlsl", "invalid", "unsigned DXIL", commands=["dxc"])
+        for unit in ("a.cu", "b.cu")
+    )
+    old = issued(findings([first, second]))
+    (issue,) = (i for i in old if i.key != "corpus/cuda")
+    good = dict(first, outcome="usable", message="")
+    other = dict(second, outcome="usable", message="")
+    broken = other | fields
+    partial = findings([good, broken])
+    assert not partial[0].findings
+    assert not changes(partial, old, "close")
+    assert "check/" + second["cell"] not in partial[0].observed
+    assert "check/" + first["cell"] in partial[0].observed
+    assert "::warning::Ignoring 1 contradictory corpus" in capsys.readouterr().out
+    # A real failure can still be reported without dropping its unchecked sibling.
+    current = findings([first, broken])
+    (cause,) = (f for f in current[0].findings if not f.structural)
+    assert cause.key == issue.key
+    assert items_of(cause.body) == {"check/" + first["cell"]}
+    (edit,) = (a for a in engine.plan(current, old)[0] if a.number == issue.number)
+    assert edit.kind == "edit" and items_of(edit.body) == items_of(issue.body)
+    updated = engine.applied(old, [(edit, issue.number, issue.id)])
+    repeated, _ = engine.plan(findings([broken, first]), updated)
+    assert not any(a.number == issue.number for a in repeated)
+    assert issue.key in changes(findings([good, other]), updated, "close")
+
+
+@pytest.mark.parametrize("per_entry", [False, True])
+def test_webgl_preflight_rejection_and_missing_compiler_are_distinct(
+    tmp_path, monkeypatch, per_entry
+):
+    from types import SimpleNamespace
+
+    from tests.conformance.corpus import checks, run
+
+    path = tmp_path / "program.glsl"
+    translated = {"status": "translated"}
+    if per_entry:
+        translated["entryArtifacts"] = [
+            {"entry": "vs_main", "stage": "vertex", "artifact": str(path)}
+        ]
+    monkeypatch.setattr(
+        checks,
+        "tool",
+        lambda name: SimpleNamespace(available=False, reason="missing compiler"),
+    )
+
+    def result(version):
+        path.write_text(f"#version {version}\nvoid main() {{}}\n")
+        verdict = run.check_translation(translated, path, "essl", ("vertex",))
+        assert verdict["commands"] == []
+        outcome = run.classify(translated, verdict, path, "essl")
+        return cell("a.cu", "essl", outcome, verdict["log"], commands=[])
+
+    bad = result("450")
+    assert bad["outcome"] == "invalid"
+    old = issued(findings([bad]))
+    (issue,) = (i for i in old if i.key != "corpus/webgl")
+    assert "#version 300 es" in issue.body
+    missing = result("300 es")
+    assert missing["outcome"] == "unvalidated"
+    current = findings([missing])
+    assert {f.key for f in current[0].findings} == {"corpus-check/essl/unvalidated"}
+    assert not changes(current, old, "close")
+    for row in (
+        dict(missing, outcome="invalid"),
+        dict(bad, outcome="usable", commands=["glslangValidator"]),
+        cell("a.cu", "glsl", "invalid", bad["message"], commands=[]),
+    ):
+        assert not findings([row])[0].findings
+        assert not changes(findings([row]), old, "close")
+
+
 def test_legacy_slice_marker_needs_a_full_check_even_after_a_partial_update():
     row = cell("a.cu", "glsl", "invalid", "wrong type")
     (issue,) = (i for i in issued(findings([row])) if i.key != "corpus/cuda")
