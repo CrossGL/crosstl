@@ -153,7 +153,9 @@ TASK_CORE = "vulkan1.2-task"
 TASK_PROFILES = dict.fromkeys(
     ("task", "task-workgroup-id", "task-payload-array"), TASK_CORE
 )
+CALLABLE_CORE = "vulkan1.2-ray-callable-data"
 DRAW_PROFILES = {
+    "ray-callable-data": CALLABLE_CORE,
     **VERTEX_PROFILES,
     **FRAGMENT_PROFILES,
     **GEOMETRY_PROFILES,
@@ -163,6 +165,7 @@ DRAW_PROFILES = {
     **TASK_PROFILES,
 }
 DRAW_FLAGS = {
+    CALLABLE_CORE: ("-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing",),
     **VERTEX_FLAGS,
     **dict.fromkeys(
         (*MESH_PROFILES.values(), TASK_CORE),
@@ -324,8 +327,12 @@ def _library(build: Path, crate: str) -> Path | None:
     return found[0] if len(found) == 1 else None
 
 
-def target(stage: str) -> str:
+def target(stage: str, profile: str = "") -> str:
     """The SPIR-V target a probe of ``stage`` compiles for."""
+    if stage == "ray-generation" and profile == CALLABLE_CORE:
+        # Use the existing Vulkan 1.2 libraries. Other ray profiles keep
+        # their current target and capability set.
+        return MESH_TARGET
     return MESH_TARGET if stage in MESH_STAGES else TARGET
 
 
