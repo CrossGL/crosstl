@@ -157,6 +157,16 @@ def test_the_mlx_gate_requires_the_reference_library_to_pass_the_reproducer():
         "tests/test_translator/test_metal_complex_gradient.py",
     ):
         assert path in execute
+    paths = steps["Retain conformance evidence"]["with"]["path"].splitlines()
+    for name in (
+        "translated.hlsl",
+        "translated.dxil",
+        "inputs.json",
+        "expected.json",
+        "readback.json",
+        "evidence.json",
+    ):
+        assert f"warp-conformance/*/pytest/**/{name}" in paths
     summary = steps["Summarize the conformance matrix"]["run"]
     assert "--require 1.0.19" in summary
     # The step records every exit code, so only the summary decides the outcome.

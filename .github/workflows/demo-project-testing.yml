@@ -280,6 +280,10 @@ jobs:
             warp-conformance/*/pytest/**/failures.json
             warp-conformance/*/pytest/**/readback.json
             warp-conformance/*/pytest/**/evidence.json
+            warp-conformance/*/pytest/**/inputs.json
+            warp-conformance/*/pytest/**/expected.json
+            warp-conformance/*/pytest/**/translated.hlsl
+            warp-conformance/*/pytest/**/translated.dxil
           retention-days: 14
           if-no-files-found: warn
 
