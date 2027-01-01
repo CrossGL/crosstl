@@ -1,0 +1,1 @@
+CrossGL now distinguishes calls to helpers such as `mix(x)` from calls to `mix(x, y, t)` in the same shader. The checker reports calls that match neither signature, including when the helper has default arguments (#2272).

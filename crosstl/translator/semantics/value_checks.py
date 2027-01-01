@@ -14,6 +14,7 @@ from ..matrix_shape import crossgl_matrix_function_type, crossgl_matrix_shape
 from ..refusals import WGSLRefusal
 from .builtin_function_names import BUILTIN_FUNCTION_NAMES
 from .declared_types import entry_dropped_function_ids
+from .function_name_collisions import positional_argument_counts, rename_functions
 from .hub_types import (
     call_name,
     component_result,
@@ -274,12 +275,7 @@ def _accepted_counts(overloads):
         if function.generic_params:
             # Specialization checks calls of templates and parameter packs.
             return None
-        params = function.parameters or []
-        counts.add(len(params))
-        for index in reversed(range(len(params))):
-            if getattr(params[index], "default_value", None) is None:
-                break
-            counts.add(index)
+        counts.update(positional_argument_counts(function.parameters))
     return counts
 
 
@@ -324,7 +320,24 @@ def check_values(program, report, entry_point=None, *, lowering=False):
     if report.source != "cgl" or report.declared_families:
         refuse_initializer_shape_mismatches(program, report.source, report.target)
     elif isinstance(program, A.ShaderNode):
-        _CheckedValues(program, report.target, entry_point, lowering).run_program()
+        values = _CheckedValues(program, report.target, entry_point, lowering)
+        values.run_program()
+        names = values.shared_names
+        if lowering and names and report.target not in {"cgl", "crossgl"}:
+            # Separate calls to a user function from library calls that only
+            # match by name. WGSL already maps aliases like lerp to a distinct
+            # built-in (mix), and escapes a shadowing declaration with "_".
+            if report.target == "wgsl":
+                from ..codegen.wgsl_builtin_functions import WGSL_MATH_ALIASES
+
+                rename_functions(
+                    program,
+                    names.difference(WGSL_MATH_ALIASES),
+                    by_arity=True,
+                    suffix="_",
+                )
+            else:
+                rename_functions(program, names, by_arity=True)
 
 
 class _CheckedValues(ShapeWalker):
@@ -338,11 +351,17 @@ class _CheckedValues(ShapeWalker):
         self.matrix_results = {}
         self.skip = entry_dropped_function_ids(program, entry_point)
         self.signatures = {}
+        self.shared_names = set()
+        math_overloads = {}
         for function in iter_functions(program):
-            # A user overload can coexist with a library overload that alone
-            # accepts the call, for instance a scalar dot beside vector dot.
-            if function.name not in BUILTIN_FUNCTION_NAMES:
+            if function.name in _MATH_COUNTS:
+                math_overloads.setdefault(function.name, []).append(function)
+            elif function.name not in BUILTIN_FUNCTION_NAMES:
                 self.signatures.setdefault(function.name, []).append(function)
+        self.math_counts = {
+            name: _accepted_counts(functions)
+            for name, functions in math_overloads.items()
+        }
 
     def run(self, function, stage):
         if id(function) not in self.skip:
@@ -659,12 +678,22 @@ class _CheckedValues(ShapeWalker):
         accepted = _MATH_COUNTS.get(name)
         if accepted:
             if (
-                name not in self.scope.functions
-                and name not in self.scope.structs
+                name not in self.scope.structs
                 and not self.scope.is_declared(name)
                 and not call.generic_args
             ):
                 count = len(call.arguments or ())
+                if name in self.scope.functions:
+                    user = self.math_counts.get(name)
+                    # A template or a user function with this arity may take
+                    # different shapes from the built-in, e.g. scalar dot.
+                    if user is None or count in user:
+                        return
+                    if count not in accepted:
+                        raise ArgumentCountError(
+                            call, name, user.union(accepted), self.target
+                        )
+                    self.shared_names.add(name)
                 if count not in accepted:
                     raise _argument_count_error(call, name, accepted, self.target)
                 if count == _MATCHED_VECTOR_ARITIES.get(name):

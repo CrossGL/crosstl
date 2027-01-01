@@ -66,6 +66,7 @@ from .wgsl_buffer_atomics import ATOMIC_NAMES, WGSLBufferAtomicsMixin
 from .wgsl_buffer_dereferences import buffer_dereference_access
 from .wgsl_buffer_parameters import specialize_buffer_parameters
 from .wgsl_buffer_resources import WGSLBufferResourceMixin
+from .wgsl_builtin_functions import WGSL_MATH_ALIASES
 from .wgsl_builtin_options import WGSLBuiltinOptionMixin
 from .wgsl_call_lowering import WGSLCallLoweringMixin
 from .wgsl_clip_distances import (
@@ -413,11 +414,11 @@ class WGSLCodeGen(
         **WGPU_INPUT_TYPES,
     }
     FUNCTION_NAME_MAP = {
+        **WGSL_MATH_ALIASES,
         "atan2": "atan2",
         "bitfieldReverse": "reverseBits",
         "clz": "countLeadingZeros",
         "ctz": "countTrailingZeros",
-        "faceforward": "faceForward",
         "packHalf2x16": "pack2x16float",
         "packSnorm2x16": "pack2x16snorm",
         "packUnorm2x16": "pack2x16unorm",
@@ -429,14 +430,8 @@ class WGSLCodeGen(
         "unpackSnorm4x8": "unpack4x8snorm",
         "unpackUnorm4x8": "unpack4x8unorm",
         "fract": "fract",
-        "inversesqrt": "inverseSqrt",
         "inverseSqrt": "inverseSqrt",
-        "fabs": "abs",
-        "lerp": "mix",
         "mix": "mix",
-        "rsqrt": "inverseSqrt",
-        # WGSL round() rounds halfway cases to the nearest even integer.
-        "roundEven": "round",
         "saturate": "saturate",
     }
     BIT_CAST_FUNCTIONS = {
