@@ -17,6 +17,7 @@ from .image_access_contracts import PACKED_IMAGE_FORMAT_CHANNEL_COUNTS
 from .interface_qualifiers import INTERFACE_QUALIFIER_ATTRIBUTES
 from .spirv_argument_tables import plan_entry_descriptor_slots
 from .spirv_conservative_depth import DEPTH_LAYOUT_ATTRIBUTES, record_depth_layout
+from .spirv_exact_lookups import SPIRV_VALUE_COMPONENTS
 from .spirv_extension_builtins import unmapped_builtin_reason
 from .spirv_inline_requirements import is_inline_spirv_attribute
 from .spirv_interface_locations import (
@@ -47,6 +48,8 @@ class SpirvEntryPointParameterMixin:
 
     def resource_type_info(self, type_str: str):
         type_str = self.normalize_resource_type_name(type_str)
+        if type_str in SPIRV_VALUE_COMPONENTS:
+            return None
         input_attachment_info = self.input_attachment_type_info(type_str)
         if input_attachment_info is not None:
             return input_attachment_info
