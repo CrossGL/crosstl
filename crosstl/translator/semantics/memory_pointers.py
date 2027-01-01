@@ -948,26 +948,28 @@ class PointerLowering:
 
     def has_constant_size(self, value_type):
         """Whether every function can spell the size of the array type ``value_type``."""
+        return self._constant_bound(value_type.size)
 
-        def constant(size):
-            if isinstance(size, A.BinaryOpNode):
-                return constant(size.left) and constant(size.right)
-            if isinstance(size, A.TernaryOpNode):
-                return all(
-                    constant(part)
-                    for part in (size.condition, size.true_expr, size.false_expr)
-                )
-            if isinstance(size, A.IdentifierNode):
-                return (
-                    size.name in self.module_names
-                    or size.name in self.program.annotations.get(EXTENT_MACROS, ())
-                )
-            converted, _ = integer_conversion(size)
-            if converted is not None:
-                return constant(converted)
-            return literal_int(size) is not None
-
-        return constant(value_type.size)
+    def _constant_bound(self, size):
+        # A recursive local function here retains the entire lowering attempt
+        # through its own closure until the next cyclic collection.
+        if isinstance(size, A.BinaryOpNode):
+            return self._constant_bound(size.left) and self._constant_bound(size.right)
+        if isinstance(size, A.TernaryOpNode):
+            return (
+                self._constant_bound(size.condition)
+                and self._constant_bound(size.true_expr)
+                and self._constant_bound(size.false_expr)
+            )
+        if isinstance(size, A.IdentifierNode):
+            return (
+                size.name in self.module_names
+                or size.name in self.program.annotations.get(EXTENT_MACROS, ())
+            )
+        converted, _ = integer_conversion(size)
+        if converted is not None:
+            return self._constant_bound(converted)
+        return literal_int(size) is not None
 
     def _typed(self, instance, root, path):
         binding = instance.bindings.get(root)

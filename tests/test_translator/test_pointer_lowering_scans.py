@@ -44,6 +44,36 @@ def test_promoted_buffers_reserve_their_names_without_rescanning_the_module(
     assert attempt.module_names == original(program)
 
 
+def test_array_bound_does_not_keep_the_lowering_attempt_alive():
+    import gc
+    import sys
+    import weakref
+
+    program = parse("shader Buffers { const int lanes = 4; void run() { } }")
+    program.annotations[pointers.EXTENT_MACROS] = {"COUNT": 12}
+    number = A.PrimitiveType("uint")
+    bound = A.TernaryOpNode(
+        A.IdentifierNode("lanes"),
+        A.BinaryOpNode(A.IdentifierNode("COUNT"), "+", A.LiteralNode(1, number)),
+        A.FunctionCallNode("uint", [A.IdentifierNode("lanes")]),
+    )
+    array = A.ArrayType(number, bound)
+    attempt = pointers.PointerLowering(program, "opengl", False)
+    previous = weakref.ref(attempt)
+    enabled = gc.isenabled()
+    try:
+        gc.disable()
+        assert attempt.has_constant_size(array)
+        bound.false_expr.arguments[0] = A.IdentifierNode("local_count")
+        assert not attempt.has_constant_size(array)
+        del attempt
+        if sys.implementation.name == "cpython":
+            assert previous() is None
+    finally:
+        if enabled:
+            gc.enable()
+
+
 def test_declaring_word_views_parses_each_helper_once(monkeypatch):
     program = parse("""shader Buffers { void run() { } }""")
     attempt = pointers.PointerLowering(program, "opengl", False)
