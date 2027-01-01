@@ -1,7 +1,8 @@
-"""Check HLSL and Slang memory ordering that a single invocation's zero store cannot reveal."""
+"""Check HLSL, Slang and Rust barriers that a single invocation's zero store cannot reveal."""
 
 import re
 
+from . import rust_fences
 from .model import VOID, Feature, Signature
 
 _DEVICE = "DeviceMemoryBarrier"
@@ -14,6 +15,7 @@ _CGL = {
 }
 GROUPS = {"hlsl": "intrinsics", "slang": "hlsl"}
 PROFILES = {
+    ("rust", "vulkan-lavapipe"): "SPIR-V from rust-gpu",
     ("hlsl", "vulkan-lavapipe"): "SPIR-V from dxc",
     ("slang", "vulkan-lavapipe"): "SPIR-V from slangc",
     ("hlsl", "d3d12-warp"): "signed DXIL from dxc",
@@ -31,29 +33,30 @@ _TEXT = re.compile(r';[^\n]*|"(?:\\.|[^"\\])*"', re.S)
 
 
 def checked(language, group, name):
+    if language == "rust":
+        return group == "arch" and rust_fences.checked(name)
     return language in GROUPS and group == GROUPS[language] and name in _CGL
 
 
 def applies(row):
     language, name = row.feature.language, row.feature.name
-    return (
-        not row.into
-        and not row.reference
-        and row.direction in ("input", "output")
-        and checked(language, row.feature.group, name)
-        and row.feature == Feature(
-            language,
-            "function",
-            name,
-            Signature(VOID, ()),
-            group=GROUPS[language],
-            crossgl=_CGL[name],
-        )
+    if row.into or row.reference or row.direction not in ("input", "output"):
+        return False
+    if language == "rust":
+        return rust_fences.applies(row.feature)
+    return checked(language, row.feature.group, name) and row.feature == Feature(
+        language,
+        "function",
+        name,
+        Signature(VOID, ()),
+        group=GROUPS[language],
+        crossgl=_CGL[name],
     )
 
 
 def unverified(role, operation, module):
-    return f"{role} lacks verified {operation} ordering before the store in {module}"
+    kind = "synchronization" if operation in rust_fences.CONTROL else "ordering"
+    return f"{role} lacks verified {operation} {kind} before the store in {module}"
 
 
 def reference(name, threads, words, untouched):
@@ -61,7 +64,7 @@ def reference(name, threads, words, untouched):
 
     expected = np.full(threads * words, untouched, dtype=np.uint32)
     expected[:threads] = 0
-    return expected, name, threads, "zero marker after memory ordering"
+    return expected, name, threads, "zero marker after the barrier"
 
 
 def _block(code, entry):
@@ -197,7 +200,7 @@ def _before_store(code, path, defined):
 
 def spirv(assembly, name, *, native):
     """True proves ordering, False proves a missing or weaker fence, None means unknown."""
-    if name not in _REQUIRED:
+    if name not in _REQUIRED and not rust_fences.checked(name):
         return None
     assembly = _TEXT.sub(lambda m: "" if m[0].startswith(";") else '""', assembly)
     code = [t for line in assembly.splitlines() if (t := line.split())]
@@ -208,6 +211,10 @@ def spirv(assembly, name, *, native):
     entry = entries[0][2]
     if ["OpExecutionMode", entry, "LocalSize", "1", "1", "1"] not in code:
         return None
+    if rust_fences.checked(name):
+        return rust_fences.spirv(
+            code, entry, defined, name, lambda arg: _constant(defined, arg)
+        )
     path = _path(code, entry)
     before = _before_store(code, path, defined) if path else None
     if before is None:
