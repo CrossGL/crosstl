@@ -343,6 +343,12 @@ def check_values(program, report, entry_point=None, *, lowering=False):
     elif isinstance(program, A.ShaderNode):
         values = _CheckedValues(program, report.target, entry_point, lowering)
         values.run_program()
+        if (
+            lowering
+            and values.four_lane_products
+            and report.target not in {"opencl", "cgl", "crossgl"}
+        ):
+            _lower_four_lane_cross(values.four_lane_products)
         names = values.shared_names
         if lowering and names and report.target not in {"cgl", "crossgl"}:
             # Separate calls to a user function from library calls that only
@@ -361,6 +367,22 @@ def check_values(program, report, entry_point=None, *, lowering=False):
                 rename_functions(program, names, by_arity=True)
 
 
+def _lower_four_lane_cross(products):
+    """OpenCL's four-lane cross ignores w and produces positive zero there.
+
+    Keep the cross in a single constructor so a call or increment in
+    either operand is evaluated just once. The three-lane form is native.
+    """
+    for call, vector in products.items():
+        scalar = A.PrimitiveType(type_spelling(vector.scalar))
+        xyz = [A.MemberAccessNode(arg, "xyz") for arg in call.arguments]
+        inner = A.FunctionCallNode(
+            call.function, xyz, source_location=call.source_location
+        )
+        call.function = call.name = A.IdentifierNode(type_spelling(vector))
+        call.arguments = [inner, A.LiteralNode(0.0, scalar)]
+
+
 class _CheckedValues(ShapeWalker):
     infers_locals = True
 
@@ -369,6 +391,7 @@ class _CheckedValues(ShapeWalker):
         self.function = None
         self.lowering = lowering
         self.arithmetic = {}
+        self.four_lane_products = {}
         self.matrix_results = {}
         self.skip = entry_dropped_function_ids(program, entry_point)
         self.signatures = {}
@@ -422,6 +445,11 @@ class _CheckedValues(ShapeWalker):
         return source if source and source.lanes > 1 else None
 
     def _operand(self, value):
+        if self.four_lane_products and isinstance(value, A.FunctionCallNode):
+            # A nested cross can supply a four-lane operand to its parent.
+            product_type = self.four_lane_products.get(value)
+            if product_type is not None:
+                return product_type
         if isinstance(value, A.BinaryOpNode):
             shape = self.matrix_results.get(value)
             if shape is not None:
@@ -627,6 +655,23 @@ class _CheckedValues(ShapeWalker):
                 raise InvalidArgumentError(
                     call, name, value, position, self.target, expected_lanes=width
                 )
+            if name == "cross":
+                if value.lanes not in (3, 4):
+                    raise InvalidArgumentError(
+                        call,
+                        name,
+                        value,
+                        position,
+                        self.target,
+                        expected="3 or 4 components",
+                    )
+                if (
+                    value == previous
+                    and value.lanes == 4
+                    and value.kind == "f"
+                    and value.bits in (32, 64)
+                ):
+                    self.four_lane_products[call] = value
             previous = value
 
     def _matrix_shape(self, value):
