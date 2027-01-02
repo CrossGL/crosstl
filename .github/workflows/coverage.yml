@@ -414,6 +414,7 @@ jobs:
           tests/coverage/test_vulkan_control.py::test_native_patch_values_are_the_first_gate
           tests/conformance/test_vulkan_mesh.py::test_mesh_triangle_observes_only_three_front_pixels
           tests/coverage/test_vulkan_mesh.py::test_mesh_triangle_requires_verified_pixels
+          tests/coverage/test_vulkan_hit_kind.py::test_hit_kind_checks_both_reports_and_the_masked_miss
           tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes

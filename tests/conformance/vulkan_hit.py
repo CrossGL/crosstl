@@ -68,7 +68,7 @@ void main() {
 
 
 # Distinct components and signs make a swizzle or a constant closest-hit result visible.
-INTERSECTION = """\
+_INTERSECTION = """\
 #version 460
 #extension GL_EXT_ray_tracing : require
 struct Attributes { vec3 normal; };
@@ -87,11 +87,15 @@ void main() {
     note[9] = uint(gl_PrimitiveID);
     note[10] = uint(gl_GeometryIndexEXT);
     note[14] = floatBitsToUint(1.0);
-    note[15] = 29u;
+    note[15] = HIT_KIND;
     attributes.normal = normal;
-    reportIntersectionEXT(1.0, 29u);
+    reportIntersectionEXT(1.0, HIT_KIND);
 }
 """
+
+
+INTERSECTION = _INTERSECTION.replace("HIT_KIND", "29u")
+KIND_INTERSECTION = _INTERSECTION.replace("HIT_KIND", "first < 0.0 ? 98u : 29u")
 
 
 def launch(
