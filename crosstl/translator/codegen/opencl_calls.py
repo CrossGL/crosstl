@@ -8,6 +8,7 @@ the call and back after it, the order GLSL 4.60 section 6.1.1 gives such argumen
 from __future__ import annotations
 
 from .. import ast as A
+from ..semantics.memory_places import root_name
 from ..semantics.rewrite import is_pure
 from .opencl_layouts import unpack
 from .opencl_names import cl_name
@@ -144,6 +145,17 @@ class OpenCLCallMixin:
                     self._record_reference_space(target, actual)
         self.reference_spaces.update(self.inferred_reference_spaces)
 
+    def _captured_value(self, name, argument, own_space):
+        """Keep a value-result parameter separate from the helper's captures."""
+        captures = self.captures[name]
+        if own_space == "__local":
+            # A helper can also take a different shared array at another
+            # call site. Use a private copy for both so its parameter never
+            # needs generic pointers just to accept those two arrays.
+            return any(self.resources[key].kind == "shared" for key in captures)
+        root = root_name(argument)
+        return root in captures and self.resources[root].kind == "private"
+
     def _reference_argument(
         self, name, argument, t, mode, space, before, after, *, parameter=None
     ):
@@ -155,10 +167,16 @@ class OpenCLCallMixin:
         if own_space == "__constant":
             refuse(f"function: a constant passed to the {mode} parameter of '{name}'")
         lane = self._is_vector_lane(argument)
+        volatile = bool(qualifiers.get("volatile"))
+        captured = False
         if parameter is not None and not space and t.kind == "value":
+            # A helper can access the same variable through an implicit capture,
+            # including in a nested call. Its value-result parameter must stay
+            # independent until copy-out (GLSL 4.60 section 6.1.1).
+            captured = self._captured_value(name, argument, own_space)
             # The callee sees the address of a private temporary for a value
             # copied in or out, even if the actual argument is a buffer member.
-            copied = source.packed or lane or qualifiers.get("volatile")
+            copied = source.packed or lane or volatile or captured
             key = name, parameter
             if (
                 not copied
@@ -204,14 +222,13 @@ class OpenCLCallMixin:
             refuse(
                 f"function: the {mode} argument of '{name}' is not in the memory its parameter refers to"
             )
-        if qualifiers.get("volatile"):
+        if volatile or captured:
             if space or t.kind == "array":
                 refuse(
                     f"function: the {mode} argument of '{name}' would discard volatile memory access"
                 )
-            # The helper takes a value-result parameter. Keep the actual
-            # volatile access in its caller and evaluate the address once.
-            pointer = CLType("pointer", element=t, space=own_space, volatile=True)
+            # Save the actual address once. Keep any volatile access in the caller.
+            pointer = CLType("pointer", element=t, space=own_space, volatile=volatile)
             saved = self.temporary(argument, "address", pointer)
             copy = self.temporary(argument, "argument", t)
             before.append(f"{saved} = &{text}")
