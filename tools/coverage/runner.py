@@ -227,15 +227,23 @@ def _checker(language: str, target: str) -> str:
     return "\n".join(versions + [hashlib.sha256(b"\0".join(code)).hexdigest()])
 
 
-def _verdict(
+def _verdict_path(
     language: str, source: str, stage: str, entry: str, target: str
-) -> validators.Verdict:
+) -> Path | None:
     if not _verdicts or not (checker := _checker(language, target)):
-        return validators.validate(language, source, stage, entry, target)
+        return None
     digest = hashlib.sha256(
         "\0".join((language, target, stage, entry, checker, source)).encode()
     ).hexdigest()
-    path = Path(_verdicts, digest)
+    return Path(_verdicts, digest)
+
+
+def _verdict(
+    language: str, source: str, stage: str, entry: str, target: str
+) -> validators.Verdict:
+    path = _verdict_path(language, source, stage, entry, target)
+    if path is None:
+        return validators.validate(language, source, stage, entry, target)
     try:
         accepted, _, log = path.read_text().partition("\n")
     except FileNotFoundError:
@@ -255,6 +263,12 @@ def _verdict(
         tint_pass = language == "wgsl" and accepted == "1+tint"
         return validators.Verdict(accepted == "1" or tint_pass, log, via_tint=tint_pass)
     verdict = validators.validate(language, source, stage, entry, target)
+    return _store_verdict(path, language, verdict)
+
+
+def _store_verdict(
+    path: Path, language: str, verdict: validators.Verdict
+) -> validators.Verdict:
     if verdict.timed_out:
         return verdict
     # Written aside and renamed, so a worker validating the same source at the same time never reads half a file.
