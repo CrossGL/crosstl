@@ -749,14 +749,17 @@ size reads the host-chosen size described below, never another entry's rule.
 Targets that emit every entry into one artifact, such as DirectX and Metal,
 still need a rule for each entry once a source has entry rules.
 
-Metal also consumes source-wide and entry-specific workgroup-size rules, but as
-host-dispatch contracts rather than source specialization. MSL does not encode
-a fixed ``numthreads`` or ``local_size`` attribute: the generated kernel keeps
-its exact emitted entry name, ``execution.entryPoints`` records each evaluated
-size, and report validation verifies that the reflected compute-entry identities
-match the contract. DirectX and OpenGL continue to encode the same canonical
-sizes in HLSL and GLSL respectively. This distinction prevents a host dispatch
-requirement from being mistaken for Metal source metadata.
+For Metal targets, a project size, a variant override, or a matching rule sets
+the workgroup size the host must use at dispatch. A named template kernel
+records the size in ``execution.entryPoints`` with its source, materialized,
+and target names. A single ordinary kernel uses ``execution.workgroupSize``.
+The MSL still reads ``[[threads_per_threadgroup]]`` at runtime.
+
+For example, two variants can share identical Metal source and require different
+launch widths. The runtime package carries each variant's size into its loader
+descriptor. The native loader uses that size when the caller omits it and
+rejects a conflicting value. With no configured size or matching rule, the
+host can choose a different size on each launch.
 
 For DirectX, OpenGL and Vulkan project translation, a consumed Metal
 ``[[threads_per_threadgroup]]`` parameter takes this concrete configuration or
