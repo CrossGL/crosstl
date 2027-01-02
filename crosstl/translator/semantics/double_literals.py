@@ -224,7 +224,22 @@ def type_double_literals(program):
     DoubleLiterals(program).run_program()
 
 
+def _may_round(expr):
+    """Whether widening this operand could round a suffixed literal for HLSL."""
+    while isinstance(expr, A.UnaryOpNode) and expr.op in _SIGNS:
+        expr = expr.operand
+    # A conditional can take its type from the surrounding operation.
+    return isinstance(expr, A.TernaryOpNode) or (
+        isinstance(expr, A.LiteralNode)
+        and expr.get_annotation(A.FLOAT_LITERAL_SUFFIX) is not None
+    )
+
+
 class _SuffixedLiterals(DoubleLiterals):
+    def widen_beside_a_double(self, values):
+        if any(map(_may_round, values)):
+            super().widen_beside_a_double(values)
+
     def widen_literal(self, literal):
         if literal.get_annotation(A.FLOAT_LITERAL_SUFFIX) is not None:
             with contextlib.suppress(OverflowError):
