@@ -113,6 +113,7 @@ from . import (
     float_results,
     gles_compute,
     gles_from_opencl,
+    gles_opencl_calls,
     gles_shared,
     gles_vulkan,
     gles_vulkan_pairs,
@@ -3394,7 +3395,10 @@ def run(
                 result, runtime="", linked="", withheld="", runtime_failures={}
             )
             results[index] = result
-        if hlsl_texels.accepts(result) and result.outcome == "supported":
+        if result.outcome == "supported" and (
+            hlsl_texels.accepts(result)
+            or (not result.into and gles_opencl_calls.direct(result.feature))
+        ):
             result = replace(
                 result, runtime="", withheld="", unrun="", runtime_failures={}
             )

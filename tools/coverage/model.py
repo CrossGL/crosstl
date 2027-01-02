@@ -368,7 +368,7 @@ class Feature:
 
 @dataclass(frozen=True)
 class DirectCompute:
-    """Native template and optional second launch prepared with a matrix translation."""
+    """Native template and optional second launch prepared with a translation."""
 
     feature: Feature
     source: str

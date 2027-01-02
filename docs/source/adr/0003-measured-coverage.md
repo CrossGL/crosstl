@@ -1463,8 +1463,15 @@ Weak exchanges, loads without a visible result and operations on flags remain
 compile-only. The host checks all output words, eight guard words and every input word after the launch.
 Integer results must match bit for bit, including words that look like floating-point NaNs.
 A failed native launch or an incomplete reference leaves the probe unmeasured at runtime. After a successful
-reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
-cells do not use PoCL.
+reference, a rejected translation, a changed input or guard, or different results count as wrong. The
+translation matrix uses the separate comparisons described above.
+
+The direct OpenCL C rows use the same 64 signed inputs and independent
+calculations as the three ES helper pairs above. Both directions retain the
+native kernel Clang checked. The host verifies the buffer accesses before
+launch, including the explicit global pointer to the current work-item's
+output element. Each native float result must match the expected bits before
+PoCL runs the translation. A missing second update changes every output.
 
 Seven direct OpenCL C image queries take one read-only image after the output
 buffer. The host checks the dimensions and channel format of two distinct images

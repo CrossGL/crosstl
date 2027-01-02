@@ -18,6 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import (
+    gles_opencl_calls,
     opencl_atomics,
     opencl_bitcasts,
     opencl_conversions,
@@ -179,8 +180,8 @@ def output_difference(
 
 
 def exact_words(name, group):
-    """A direct comparison that verifies more than one word per work item."""
-    for check in (opencl_float_vectors, opencl_fp64, *_IMAGES):
+    """A direct comparison against independent host output words."""
+    for check in (opencl_float_vectors, opencl_fp64, gles_opencl_calls, *_IMAGES):
         if check.checked(name, group):
             return check
     return None
@@ -457,6 +458,12 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
             )
         else:
             first = _dispatch(queue, source, inputs, initial, local_size)
+            if (
+                exact
+                and first is not None
+                and (first.shape != expected.shape or first.dtype != np.uint32)
+            ):
+                return incomplete
             if repeat is None or first is None:
                 return first
             second = _dispatch(queue, source, [repeat], initial, local_size)
