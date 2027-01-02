@@ -884,6 +884,26 @@ def _vertex(root: Path, location: int, variant: str):
     )
 
 
+def _ray_fixture_builder():
+    """Share validated companion modules within one batch of ray draws."""
+    modules = {}
+
+    def build(source, shader, *, environment):
+        key = source.suffix, environment, shader
+        if key in modules:
+            return modules[key], ""
+
+        # _fixture derives the binary path from the source name. Give every
+        # successful build a distinct path even when a caller reuses a name.
+        path = source.with_name(f"{len(modules)}-{source.name}")
+        module, reason = _fixture(path, shader, environment=environment)
+        if module:
+            modules[key] = module
+        return module, reason
+
+    return build
+
+
 def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONMENT):
     """Build and validate the exact fixture module used by the driver."""
     root = source.parent
@@ -2328,6 +2348,7 @@ def run(items, selection, root: Path):
         i: (records[f"{i:05d}-native"], records[f"{i:05d}-translated"], outputs)
         for i, _ in items
     }
+    ray_fixture = _ray_fixture_builder()
     for stage, launches in rays.items():
         if launches:
             found.update(
@@ -2337,7 +2358,7 @@ def run(items, selection, root: Path):
                     device,
                     root / stage,
                     _lower,
-                    _fixture,
+                    ray_fixture,
                     stage=stage,
                 )
             )
