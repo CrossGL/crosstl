@@ -434,7 +434,11 @@ class MetalDeclarationTypeMixin:
     def normalized_metal_type(self, metal_type):
         if not metal_type:
             return ""
-        return _unqualified_value_type(str(metal_type))
+        base = _unqualified_value_type(str(metal_type))
+        if ":" in base and getattr(self, "_alias_use", None) is not None:
+            if base.startswith("::") and base[2:] in self._block_owners:
+                return base.rsplit("::", 1)[-1]
+        return base
 
     def is_storage_texture_access(self, base_name, access, element_type=""):
         if access == "access::read" and self.read_textures_are_sampled:

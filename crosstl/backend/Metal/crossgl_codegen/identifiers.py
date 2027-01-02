@@ -160,6 +160,8 @@ class MetalIdentifierMixin:
             scoped[0] = (
                 self.member_alias_target(str(name).rpartition("::")[0]) or scoped[0]
             )
+        elif len(scoped) == 2:
+            scoped[0] = self._local_enum_owner(scoped[0]) or scoped[0]
         if tuple(scoped) in (getattr(self, "enumerator_names", None) or ()):
             # E::A of a declared enum is CrossGL's own spelling. `S::Kind::A` names the enum through an alias in S.
             return f"{scoped[0]}::{self.sanitize_identifier(scoped[1])}"
@@ -521,6 +523,12 @@ class MetalIdentifierMixin:
         struct_node = self.struct_declarations.get(struct_name)
         if struct_node is None:
             return None
+        if getattr(self, "_alias_use", None) is not None:
+            with self._struct_declaration_scope(struct_node):
+                return self._declared_struct_layout(struct_node, struct_name, resolving)
+        return self._declared_struct_layout(struct_node, struct_name, resolving)
+
+    def _declared_struct_layout(self, struct_node, struct_name, resolving):
         alignas_alignment = self.metal_alignment_specifier_value(
             getattr(struct_node, "alignas", None)
         )

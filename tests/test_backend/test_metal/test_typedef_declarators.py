@@ -184,3 +184,40 @@ def test_source_with_plain_typedefs_is_unchanged():
         "typedef metal::vec<float, 2> V;\nusing R = Real;\n"
     )
     assert normalize_typedef_declarators(source) == source
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "using Word = unsigned int;",
+        "typedef unsigned int Word;",
+        "template<typename T> using Id = T; using Word = Id<uint>;",
+    ],
+)
+def test_keep_an_alias_across_an_import_of_a_same_named_enum(declaration):
+    code = normalize_typedef_declarators(f"""
+        namespace base {{ {declaration} }}
+        using namespace base;
+        namespace box {{
+            namespace child {{ enum class Word : ushort {{ item = 1 }}; }}
+            inline float pick() {{
+                using Saved = Word;
+                using namespace child;
+                return float(sizeof(Saved));
+            }}
+        }}
+    """)
+    assert "using Saved = Word;" in code
+    assert "sizeof(Saved)" in code
+
+
+def test_an_import_outside_the_scope_does_not_block_an_enum_alias_rewrite():
+    code = normalize_typedef_declarators("""
+        namespace base { enum class Word : uint { item = 17 }; }
+        using namespace base;
+        namespace child { using Word = ushort; }
+        inline float pick() { using Saved = Word; return float(uint(Saved::item)); }
+        namespace elsewhere { using namespace child; }
+    """)
+    assert "Word::item" in code
+    assert "Saved" not in code
