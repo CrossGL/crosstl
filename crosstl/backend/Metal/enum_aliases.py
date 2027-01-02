@@ -18,6 +18,7 @@ from .text_scanners import mask_comments_and_literals
 __all__ = ["name_aliased_enumerations"]
 
 _IDENT = r"[A-Za-z_]\w*"
+_ARGUMENTS = re.compile(r"\s*\(")
 _STRUCTURE_HEAD = re.compile(r"\b(?:struct|class|union)\b[^;{}()]*\Z")
 # What can stand in front of the name of a type.
 _BEFORE_TYPE = (
@@ -83,6 +84,7 @@ def _without_alias(code, masked, scopes, enums, match):
         if target is None:
             return None
     first = target.partition("::")[0] if "::" in target else ""
+    hidden = None
     edits = [(match.start(), match.end(), "")]
     end = frame.end if local else len(masked)
     for use in re.compile(rf"(?<![\w.]){name}\b").finditer(masked, match.end(), end):
@@ -94,6 +96,16 @@ def _without_alias(code, masked, scopes, enums, match):
         spelling = (
             f"::{target}" if first and scopes.resolve(first, place) != first else target
         )
+        # An alias still constructs its enum after a function hides the
+        # original name. Substituting the bare name would call that function.
+        if _ARGUMENTS.match(masked, use.end()):
+            if hidden is None:
+                hidden = any(
+                    decl["type"] is not None and decl[0].endswith("(")
+                    for decl in _declarations(masked, own)
+                )
+            if hidden:
+                spelling = f"static_cast<{spelling}>"
         if not qualified:
             if local or not origin or f"{place}::".startswith(f"{origin}::"):
                 edits.append((use.start(), use.end(), spelling))

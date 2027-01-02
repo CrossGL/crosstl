@@ -6,6 +6,7 @@ from functools import lru_cache
 from ....translator.semantics.builtin_function_names import (
     METAL_LIBRARY_FUNCTION_NAMES,
 )
+from ..enum_functions import colliding_enums
 from ..free_operator_names import OPERATOR_HELPER_PREFIX, operator_label
 from ..library_overloads import LIBRARY_OVERLOAD_NAMES
 from ..MetalAst import (
@@ -804,6 +805,8 @@ class MetalSourceOverloadMixin:
             self.user_function_overloads_by_name,
         )
         builtin_names |= self.metal_using_declared_library_names
+        self.metal_enum_functions = colliding_enums(self, ast)
+        builtin_names.update(self.metal_enum_functions)
         used_names = set(self.wide_vector_reserved_names)
         used_names.update(
             self.sanitize_identifier(name)
