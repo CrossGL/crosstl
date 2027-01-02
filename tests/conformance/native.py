@@ -335,15 +335,18 @@ def execute_vulkan_payload(job):
 
 
 def execute_vulkan_hit(job):
-    """Launch a procedural hit and a masked miss with a selected hit-group entry."""
+    """Launch a hit and a masked miss with a selected hit-group entry."""
     stage = job.get("stage")
-    if stage not in ("report", "attributes"):
-        raise ValueError("Expected a report or attributes stage")
+    if stage not in ("report", "attributes", "any", "closest"):
+        raise ValueError("Expected a procedural or triangle hit stage")
     return _ray_stages(job, stage)
 
 
 def _ray_stages(job, stage):
     procedural = stage in ("report", "attributes")
+    triangle = stage in ("any", "closest")
+    if (triangle and "intersection" in job) or (not triangle and "any_hit" in job):
+        raise ValueError("Unexpected hit shader for the selected scene")
     seed = job["seed"]
     if type(seed) is not int or not 0 <= seed <= 0xFFFFFFFF:
         raise ValueError("Expected a binary32 seed word")
@@ -368,15 +371,15 @@ def _ray_stages(job, stage):
         raise ValueError("Grid launches require an ordinary closest-hit scene")
     secondary = "callable" if stage == "callable" else "miss"
     modules = ("binary", secondary)
-    if procedural:
-        modules += ("intersection", "closest")
+    if procedural or triangle:
+        modules += ("any_hit" if triangle else "intersection", "closest")
     if not all(
         isinstance(job.get(key), str) and job[key] for key in (*modules, "entry")
     ):
         raise ValueError("Expected ray pipeline modules and an entry")
 
     directory = Path(job["directory"])
-    output_words = 12 if stage == "miss" or procedural else 8
+    output_words = 12 if stage == "miss" or procedural or triangle else 8
     output, trace = directory / "caller.bin", directory / f"{stage}.bin"
     for path in (output, trace):
         path.unlink(missing_ok=True)
@@ -390,8 +393,8 @@ def _ray_stages(job, stage):
         trace,
         f"{seed:08x}",
     ]
-    if procedural:
-        args.extend([job["intersection"], job["closest"]])
+    if procedural or triangle:
+        args.extend(job[key] for key in modules[2:])
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
     if job.get("callee_entry"):

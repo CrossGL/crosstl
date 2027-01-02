@@ -768,6 +768,17 @@ data, independent of the instance position. Require all four values in the
 intersection record and the selected value in the packed payload. Keep the
 ordinary single-box scene for all other queries.
 
+For GLSL, HLSL, Slang and SPIR-V any-hit and closest-hit stages, trace both
+faces of a single non-opaque triangle with vertices `(0, 0, 1)`, `(1, 0, 1)`
+and `(0, 1, 1)`. The hit attribute must contain exactly two 32-bit floats,
+either as a vector or as the only field of a struct. The incoming payload
+still requires one four-component float vector in a struct.
+Rays parallel to the z axis hit at barycentric coordinates `(1/8, 3/8)` and
+`(5/8, 1/16)`. The selected shader returns those coordinates in its original
+payload. The other hit stage records the two coordinates, hit kind, incoming
+minimum and hit distance independently. It has no access to the payload.
+Check the selected hit, a masked miss and all guard words on both launches.
+
 For HLSL and Slang `DispatchRaysIndex()` and `DispatchRaysDimensions()`, launch
 grids of `(7, 9, 11)` and `(12, 10, 8)`. Trace a hit from `(2, 5, 1)` and
 `(6, 3, 4)` respectively, and a masked miss from `(1, 0, 0)` in both grids.

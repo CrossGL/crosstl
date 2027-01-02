@@ -62,9 +62,25 @@ QUERY_FEATURES = {
 REPORT = "ray-reported-attributes"
 ATTRIBUTES = "ray-custom-attributes"
 ROUTES = {REPORT: "report", ATTRIBUTES: "attributes"}
+TRIANGLES = {"any": "any-hit", "closest": "closest-hit"}
+TRIANGLE_MODELS = {"any": "AnyHitKHR", "closest": "ClosestHitKHR"}
+TRIANGLE_ROUTES = {name: key for key, name in TRIANGLES.items()}
+TRIANGLE_FEATURES = {
+    (language, name): Feature(
+        language,
+        "stage",
+        name,
+        None,
+        group="ExecutionModel." + TRIANGLE_MODELS[key],
+        stage=name,
+    )
+    for language in ("glsl", "hlsl", "slang", "spirv")
+    for key, name in TRIANGLES.items()
+}
 STAGES = {
     "report": "intersection",
     "attributes": "closest-hit",
+    **TRIANGLES,
     **dict.fromkeys(_BUILTINS, "closest-hit"),
 }
 GROUPS = {
@@ -87,6 +103,7 @@ def entry(text, stage, *, rust=False):
     model = {
         "report": "IntersectionKHR",
         "attributes": "ClosestHitKHR",
+        **TRIANGLE_MODELS,
         **dict.fromkeys(_BUILTINS, "ClosestHitKHR"),
         "plain-miss": "MissKHR",
         "callee": "CallableKHR",
@@ -112,8 +129,8 @@ def entry(text, stage, *, rust=False):
         query, normal_copy = _query(lines, definitions, stage)
     required = {}
     if stage in STAGES:
-        required["HitAttributeKHR"] = "3"
-    if stage in ("attributes", "plain-miss") or query:
+        required["HitAttributeKHR"] = "2" if stage in TRIANGLES else "3"
+    if stage in ("attributes", "plain-miss") or stage in TRIANGLES or query:
         required["IncomingRayPayloadKHR"] = "4"
     if stage == "callee":
         required["IncomingCallableDataKHR"] = "4"
@@ -128,15 +145,27 @@ def entry(text, stage, *, rust=False):
         if initial or key not in slots or storage not in required:
             raise InterfaceChanged("Unexpected hit resource or missing entry interface")
         kind, (space, shape) = definitions[pointer]
-        block, (field,) = definitions[shape]
-        vector, (scalar, width) = definitions[field]
+        block, fields = definitions[shape]
+        # Triangle coordinates can be a bare vec2 in GLSL and SPIR-V.
+        # DXC and Slang wrap the same two floats in a one-field struct.
+        if block == "OpTypeStruct" and len(fields) == 1:
+            field = fields[0]
+        elif (
+            stage in TRIANGLES
+            and storage == "HitAttributeKHR"
+            and block == "OpTypeVector"
+        ):
+            field = shape
+        else:
+            raise InterfaceChanged(f"Unexpected {storage} layout")
+        vector, lanes = definitions[field]
         if (
             kind != "OpTypePointer"
             or space != storage
-            or block != "OpTypeStruct"
             or vector != "OpTypeVector"
-            or width != required.pop(storage)
-            or definitions[scalar] != ("OpTypeFloat", ["32"])
+            or len(lanes) != 2
+            or lanes[1] != required.pop(storage)
+            or definitions[lanes[0]] != ("OpTypeFloat", ["32"])
         ):
             raise InterfaceChanged(f"Unexpected {storage} layout")
     if required:
@@ -355,7 +384,7 @@ def _body(lines, definitions, function, stage, query, normal_copy):
             if args[1] == "HitAttributeKHR":
                 hit = result
             if args[1] in ("IncomingRayPayloadKHR", "IncomingCallableDataKHR") or (
-                result == hit and STAGES.get(stage) == "closest-hit"
+                result == hit and STAGES.get(stage) in ("closest-hit", "any-hit")
             ):
                 initialized.add(result)
             if len(args) == 3:
@@ -475,6 +504,16 @@ def expected(stage, seed):
     # the launch index or size. Both rays must agree on the dispatch extent.
     reported = rgb
     point, extent = (0, 0, 0), (2, 1, 1)
+    if stage in TRIANGLES:
+        # At z = 1 the triangle's two coordinates equal the horizontal
+        # components of the ray origin. The observer also sees the face.
+        if sign < 0:
+            x, y, start = map(_word, (0.625, 0.0625, 0.25))
+            distance, detail = _word(1.5), 0xFE
+        else:
+            x, y, start = map(_word, (0.125, 0.375, 0.125))
+            distance, detail = _word(1), 0xFF
+        rgb, reported = (x, y, 0), (x, y, start)
     if stage in GRIDS:
         point, extent = (
             ((6, 3, 4), (12, 10, 8)) if sign < 0 else ((2, 5, 1), (7, 9, 11))

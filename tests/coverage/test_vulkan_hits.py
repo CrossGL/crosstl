@@ -1,4 +1,4 @@
-"""The program under test is the intersection or closest-hit shader, never its partner."""
+"""Check each selected hit shader against fixed pipeline partners."""
 
 import os
 import struct
@@ -119,6 +119,59 @@ OpStore %26 %24
 OpReturn
 OpFunctionEnd
 """
+
+
+def _bare_hit_attribute(program):
+    return (
+        program.replace(
+            "OpTypePointer HitAttributeKHR %Attributes",
+            "OpTypePointer HitAttributeKHR %v3float",
+        )
+        .replace(
+            "%18 = OpAccessChain %_ptr_HitAttributeKHR_v3float %attributes %int_0", ""
+        )
+        .replace("OpLoad %v3float %18", "OpLoad %v3float %attributes")
+    )
+
+
+@pytest.mark.parametrize(
+    "stage,model", [("any", "AnyHitKHR"), ("closest", "ClosestHitKHR")]
+)
+def test_triangle_attribute_requires_two_float_coordinates(stage, model):
+    # Keep the payload and narrow only the hit attribute.
+    wrong = _ATTRIBUTES.replace("ClosestHitKHR", model)
+    triangle = (
+        wrong.replace("OpTypeVector %float 3", "OpTypeVector %float 2")
+        .replace("%23 = OpCompositeExtract %float %19 2", "")
+        .replace("%21 %22 %23 %float_1", "%21 %22 %float_1 %float_1")
+    )
+    assert vulkan_hits.entry(triangle, stage) == "main"
+    bare = _bare_hit_attribute(triangle)
+    assert vulkan_hits.entry(bare, stage) == "main"
+    for invalid in (
+        bare.replace("OpTypeVector %float 2", "OpTypeVector %float 3"),
+        bare.replace("OpTypeVector %float 2", "OpTypeVector %int 2"),
+        triangle.replace("OpTypeStruct %v3float", "OpTypeStruct %v3float %float"),
+    ):
+        with pytest.raises(InterfaceChanged, match="HitAttributeKHR"):
+            vulkan_hits.entry(invalid, stage)
+    with pytest.raises(InterfaceChanged, match="IncomingRayPayloadKHR"):
+        vulkan_hits.entry(
+            bare.replace(
+                "IncomingRayPayloadKHR %Payload", "IncomingRayPayloadKHR %v4float"
+            ),
+            stage,
+        )
+    with pytest.raises(InterfaceChanged, match="HitAttributeKHR"):
+        vulkan_hits.entry(wrong, stage)
+    with pytest.raises(InterfaceChanged, match="entry point"):
+        vulkan_hits.entry(triangle, "closest" if stage == "any" else "any")
+
+
+def test_procedural_hit_attribute_still_requires_a_struct():
+    bare = _bare_hit_attribute(_ATTRIBUTES)
+    with pytest.raises(InterfaceChanged, match="HitAttributeKHR"):
+        vulkan_hits.entry(bare, "attributes")
 
 
 @pytest.mark.parametrize(
@@ -523,6 +576,8 @@ def test_object_origins_receive_the_translation_but_directions_do_not(
         "object-direction",
         "launch-index",
         "launch-size",
+        "any",
+        "closest",
         "flags",
     ),
 )
@@ -556,6 +611,8 @@ def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
         "primitive-index",
         "launch-index",
         "launch-size",
+        "any",
+        "closest",
         "current",
         "minimum",
         "origin",
@@ -565,7 +622,7 @@ def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
     ),
 )
 def test_every_hit_and_miss_word_matters_on_both_launches(tmp_path, stage):
-    trace = "report" if stage == "report" else "attributes"
+    trace = stage if stage in ("report", "any", "closest") else "attributes"
     launches, records = [], {}
     for seed in (0x41140000, 0xC0A00000):
         directory = tmp_path / str(seed)

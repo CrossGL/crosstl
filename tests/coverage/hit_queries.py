@@ -1,4 +1,4 @@
-"""Build the storage and payload variants for one or more hit queries."""
+"""Check ray hit shaders in both directions and across translation pairs."""
 
 from dataclasses import replace
 
@@ -41,7 +41,18 @@ def query_feature(name, language):
     )
 
 
-def query_rows(tmp_path, *names):
+def hit_rows(tmp_path, names, feature):
+    jobs = []
+    for name in names:
+        for language, other in (("hlsl", "slang"), ("slang", "hlsl")):
+            f = feature(name, language)
+            jobs.extend((f, side, language) for side in ("input", "output"))
+            jobs.append((f, PAIR, other, feature(name, other)))
+    assert len(jobs) == 6 * len(names)
+    return checked_hit_rows(tmp_path, jobs)
+
+
+def checked_hit_rows(tmp_path, jobs):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     device = runtimes.provision(runtime)
     if not device.available:
@@ -51,18 +62,18 @@ def query_rows(tmp_path, *names):
     if not validators.available("spirv"):
         pytest.skip("requires SPIR-V tools")
 
-    jobs = []
-    for name in names:
-        for language, other in (("hlsl", "slang"), ("slang", "hlsl")):
-            f = query_feature(name, language)
-            jobs.extend((f, side, language) for side in ("input", "output"))
-            jobs.append((f, PAIR, other, query_feature(name, other)))
     rows = runner.run(jobs, workers=1, keep=tmp_path)
-    assert len(rows) == len(jobs) == 6 * len(names)
+    assert len(rows) == len(jobs)
     for row, job in zip(rows, jobs):
         assert row.feature == job[0] and row.direction == job[1]
         assert row.into == (job[2] if job[1] == PAIR else "")
         assert row.outcome == "supported" and vulkan_draws.accepts(row)
+    return runtime, rows
+
+
+def query_rows(tmp_path, *names):
+    runtime, rows = hit_rows(tmp_path, names, query_feature)
+    for row in rows:
         language = row.feature.language
         leg = "to-" + row.into if row.direction == PAIR else row.direction
         folder = tmp_path / (language + "-" + leg) / row.feature.name

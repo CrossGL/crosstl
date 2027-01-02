@@ -515,6 +515,14 @@ def _fixtures(root, stage, fixture):
                 vulkan_hit.GRID_CALLERS, vulkan_hit.INTERSECTION, vulkan_hit.GRID_MISS
             ),
         ),
+        **{
+            entry: [
+                *(("rgen", source) for source in vulkan_hit.TRIANGLE_CALLERS),
+                ("rmiss", vulkan_hit.MISS),
+                (suffix, vulkan_hit.TRIANGLE_OBSERVER),
+            ]
+            for entry, suffix in (("any", "rchit"), ("closest", "rahit"))
+        },
         "flags": hits(vulkan_hit.FLAG_CALLERS, vulkan_hit.FLAG_INTERSECTION),
         **dict.fromkeys(
             vulkan_hits.INDICES,
@@ -566,20 +574,21 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
             or stage in vulkan_hits.DISTANCES
             or stage in vulkan_hits.VECTORS
             or stage in vulkan_hits.GRIDS
+            or stage in vulkan_hits.TRIANGLES
         ):
             first, second, miss, observer = fixed
             caller = first if seed == _word(_SEEDS[0]) else second
         else:
             caller, miss, observer = fixed
-        intersection, closest = (
-            (binary, observer) if stage == "report" else (observer, binary)
+        candidate, closest = (
+            (binary, observer) if stage in ("report", "any") else (observer, binary)
         )
         return vulkan_hit.launch(
             directory,
             runtime,
             caller,
             miss,
-            intersection,
+            candidate,
             closest,
             symbol,
             seed,
