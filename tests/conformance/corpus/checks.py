@@ -162,6 +162,7 @@ def _hlsl_entries(text, stages, graphics):
 HLSL_SPIRV_ARGUMENTS = ("-spirv", "-fspv-target-env=vulkan1.1")
 HIT_OBJECT = re.compile(r"\bdx\s*::\s*(?:HitObject|MaybeReorderThread)\b")
 TRIANGLE_CORNERS = re.compile(r"\b(?:Candidate|Committed)?TriangleObjectPositions\b")
+GROUP_MEMORY_LIMIT = re.compile(r"\[\s*GroupSharedLimit\s*\(")
 PRINTF_CALL = re.compile(r"\bprintf\s*\(")
 PRINTF_DECLARATION = re.compile(r"\b(?!return\b|else\b|case\b)\w+[\s*&]+printf\s*\(")
 
@@ -173,10 +174,12 @@ def calls_printf_intrinsic(text):
 
 
 def hlsl_shader_model(text):
-    """The Shader Model that checks HLSL source: 6.6, 6.7 where it samples textures of integers, 6.9 for hit objects, or
-    6.10 for the corners of a hit triangle."""
+    """The source profile is 6.6, 6.7 for integer sampling and 6.9 for hit objects.
+
+    Only 6.10 has the corners of a hit triangle and a shader's own limit for group memory.
+    """
     text = COMMENTS.sub(" ", text)
-    if TRIANGLE_CORNERS.search(text):
+    if TRIANGLE_CORNERS.search(text) or GROUP_MEMORY_LIMIT.search(text):
         return "6_10"
     if HIT_OBJECT.search(text):
         return "6_9"

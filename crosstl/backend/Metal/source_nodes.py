@@ -8,12 +8,15 @@ def source_nodes(
     *,
     reverse_items=False,
     forward_fields=False,
+    stable_lists=False,
     ignored=("parent", "source_location"),
 ):
     """Keep each importer's order of fields and of items within a field.
 
     The visitor can change an object it sees. Read its fields only after yielding it, and
     inspect a list when it reaches the top of the stack, even if it started out empty.
+    Callers that never add to a list during the walk may set ``stable_lists``. Most
+    qualifier, attribute and array lists on a variable are empty throughout such a scan.
     """
     seen = set()
     stack = [root]
@@ -43,6 +46,8 @@ def source_nodes(
             # Most source fields are scalar flags, spellings or absent. A string subclass,
             # for example, can carry its own source nodes, so test for the exact type.
             if value is None or type(value) is str or type(value) is bool:
+                continue
+            if stable_lists and type(value) is list and not value:
                 continue
             if field not in ignored and (
                 isinstance(value, (list, tuple, dict)) or hasattr(value, "__dict__")

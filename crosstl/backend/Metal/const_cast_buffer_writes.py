@@ -44,8 +44,8 @@ _STEP_OPERATORS = frozenset({"++", "--"})
 _POINTER_ARITHMETIC = frozenset({"+", "-"})
 
 
-def _nodes(root):
-    return source_nodes(root, forward_fields=True)
+def _nodes(root, *, stable_lists=False):
+    return source_nodes(root, forward_fields=True, stable_lists=stable_lists)
 
 
 def _words(text):
@@ -199,7 +199,7 @@ class _FunctionWrites:
 
 def mark_const_cast_written_buffers(ast):
     """Set ``metal_storage_written`` on each ``device const`` pointer parameter a function stores through."""
-    for function in _nodes(ast):
+    for function in _nodes(ast, stable_lists=True):
         if not isinstance(function, FunctionNode):
             continue
         params = [
@@ -210,7 +210,7 @@ def mark_const_cast_written_buffers(ast):
         if not params or getattr(function, "body", None) is None:
             continue
         analysis = _FunctionWrites({param.name for param in params})
-        body = list(_nodes(function.body))
+        body = list(_nodes(function.body, stable_lists=True))
         analysis.collect_aliases(body)
         written = analysis.written(body)
         for param in params:

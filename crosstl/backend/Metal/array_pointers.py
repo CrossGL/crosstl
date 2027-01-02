@@ -163,8 +163,14 @@ def _children(node):
             yield field, value
 
 
-def _nodes(root):
-    return source_nodes(root, reverse_items=True, ignored=_NOT_CHILDREN)
+def _nodes(root, *, stable_lists=False):
+    return source_nodes(
+        root, reverse_items=True, ignored=_NOT_CHILDREN, stable_lists=stable_lists
+    )
+
+
+def _read_nodes(root):
+    return _nodes(root, stable_lists=True)
 
 
 def _is_declaration(node):
@@ -234,11 +240,12 @@ class _FunctionRows:
     def run(self):
         moved = self.moved_names()
         names = {}
-        for node in _nodes([self.function.params, self.function.body]):
+        declarations = list(_read_nodes([self.function.params, self.function.body]))
+        for node in declarations:
             if _is_declaration(node):
                 names[node.name] = names.get(node.name, 0) + 1
         self.declared = names
-        self.find_vector_pointers()
+        self.find_vector_pointers(declarations)
         self.arrays.update(
             (name, sizes)
             for name, sizes in self.global_arrays.items()
@@ -257,9 +264,8 @@ class _FunctionRows:
             self.declare(param, extents, forward=forward)
         self.function.body = self.statements(self.function.body)
 
-    def find_vector_pointers(self):
+    def find_vector_pointers(self, nodes):
         """Note which local pointers to vectors are views of other memory."""
-        nodes = list(_nodes([self.function.params, self.function.body]))
         self.vectors = {}
         self.vector_qualifiers = {}
         for node in nodes:
@@ -272,7 +278,7 @@ class _FunctionRows:
 
     def moved_names(self):
         moved = set()
-        for node in _nodes(self.function.body):
+        for node in _read_nodes(self.function.body):
             target = None
             if isinstance(node, AssignmentNode):
                 target = node.left
@@ -841,7 +847,7 @@ def _uses_array_pointers(function, signatures):
                 str(getattr(node.name, "name", node.name)), _NO_SIGNATURE
             ).rows
         )
-        for node in _nodes(function.body)
+        for node in _read_nodes(function.body)
     )
 
 
@@ -856,7 +862,7 @@ def lower_array_pointers(ast):
                 )
             sizes = tuple(getattr(member, "array_sizes", None) or ())
             member_sizes.setdefault(getattr(member, "name", None), set()).add(sizes)
-    functions = [node for node in _nodes(ast) if isinstance(node, FunctionNode)]
+    functions = [node for node in _read_nodes(ast) if isinstance(node, FunctionNode)]
     signatures = _signatures(functions)
     selected = [
         function for function in functions if _uses_array_pointers(function, signatures)
@@ -874,7 +880,7 @@ def lower_array_pointers(ast):
         for name, sizes in member_sizes.items()
         if len(sizes) == 1 and len(next(iter(sizes))) > 1
     }
-    scalars = scalar_pointers(functions, _nodes)
+    scalars = scalar_pointers(functions, _read_nodes)
     if scalars:
         # A use of such a vector that has no form with scalars leaves the buffer as the source declares it.
         listed = list(ast.functions)
@@ -901,7 +907,7 @@ def _with_scalars(functions, selected, scalars):
         or any(
             isinstance(node, FunctionCallNode)
             and str(getattr(node.name, "name", node.name)) in names
-            for node in _nodes(function.body)
+            for node in _read_nodes(function.body)
         )
     ]
 

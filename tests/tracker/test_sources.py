@@ -631,6 +631,21 @@ def test_slow_programs_are_listed_in_bands_and_noise_does_not_move_them():
     assert listed.index("b.cu") < listed.index("a.cu")
 
 
+def test_a_file_checked_by_a_sample_of_its_kernels_is_slow_and_not_counted_as_translated():
+    records = [
+        cell("a.cu", "hlsl", "sampled", seconds=40),
+        cell("b.cu", "hlsl", "usable"),
+        cell("b.cu", "glsl", "usable"),
+    ]
+    (scan,) = corpus.scan(records, MANIFEST, "o/r")
+    found = by_key(scan)
+    assert set(found) == {"corpus/cuda", "latency/cuda"}
+    body = found["corpus/cuda"].body
+    assert "| To | Programs | Translate | A sample of kernels translates |" in body
+    assert "| HLSL | 2 | 1 | 1 |" in body and "| GLSL | 1 | 1 | 0 |" in body
+    assert "too large to translate whole" in found["latency/cuda"].body
+
+
 def test_a_corpus_that_was_not_run_owns_no_issue():
     (scan,) = corpus.scan([], MANIFEST, "o/r")
     assert (scan.findings, scan.owned) == ([], ())

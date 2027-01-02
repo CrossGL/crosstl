@@ -32,7 +32,14 @@ _UNCHECKED = {
 }
 _VALIDATED = {"usable", "degraded", "invalid"}
 _CRASHES = {"worker-crash", "translator-error"}
-_SLOW = {"timeout": "timeout"}
+# The checked kernels of a file that is too large to translate whole in the time limit.
+_SAMPLED = "sampled"
+_SLOW = {
+    "timeout": "timeout",
+    _SAMPLED: (
+        "too large to translate whole, so a sample of its kernels is checked, and works"
+    ),
+}
 # A truncated compiler log can end here for entirely unrelated failures.
 _ERROR_LIMIT = re.compile(
     r"too many errors emitted(?:, stopping now)?(?: \[-ferror-limit=\])?"
@@ -277,6 +284,51 @@ def previous_items(body: str, items: frozenset[str]) -> frozenset[str]:
     )
 
 
+def _sample_markers(record: dict) -> tuple[str, str]:
+    """Identify a sampler request and, separately, the kernels its checker saw."""
+    sample = record.get("sample")
+    if not isinstance(sample, dict):
+        return "", ""
+    count, source = sample.get("count"), sample.get("sha256")
+    if (
+        type(count) is not int
+        or count <= 0
+        or not isinstance(source, str)
+        or not re.fullmatch("[0-9a-f]{64}", source)
+    ):
+        return "", ""
+    request = f"sample/{text.digest(source, str(count))}/"
+    total, names = record.get("kernels"), sample.get("entries")
+    if (
+        type(total) is not int
+        or total <= count
+        or not isinstance(names, list)
+        or len(names) != count
+        or not all(
+            isinstance(name, str) and name.strip() and "\0" not in name
+            for name in names
+        )
+        or len(set(names)) != count
+    ):
+        return request, ""
+    return request, f"sample/{text.digest(request, str(total), *sorted(names))}/"
+
+
+def _sample_passed(record: dict) -> bool:
+    """A sample is checked one artifact at a time. Require at least one native check per entry."""
+    commands = record.get("commands")
+    return (
+        isinstance(commands, list)
+        and len(commands) >= record["sample"]["count"]
+        and all(isinstance(cmd, str) and cmd.strip() for cmd in commands)
+        and record.get("markers") == 0
+        and not record.get("diagnosticCode")
+        and not record.get("exception")
+        and not record.get("errors")
+        and not re.search(r"\berror\s*:", record.get("message") or "", re.IGNORECASE)
+    )
+
+
 def _members(
     records: list[dict], prefix: str = "", *, cpu: frozenset[str] = frozenset()
 ) -> str:
@@ -285,7 +337,16 @@ def _members(
     def item(record: dict) -> str:
         return "time/cpu/" if record["cell"] in cpu else prefix
 
-    marker = items_marker(item(r) + r["cell"] for r in records)
+    def member(record: dict) -> str:
+        # Time limits remain whole-file obligations. An accepted sample is
+        # itself an outstanding latency issue.
+        scope = ""
+        if record.get("sample") and prefix != "time/":
+            request, checked = _sample_markers(record)
+            scope = checked if prefix == "check/" else request
+        return item(record) + scope + record["cell"]
+
+    marker = items_marker(member(r) for r in records)
     if len(marker) > (48_000 if prefix == "check/" else 25_000):
         marker = items_marker(item(r) + _route(r) for r in records)
     return marker
@@ -428,13 +489,23 @@ def _tracking(source: str, records: list[dict], repository: str) -> Finding:
     key = make_key("corpus", source)
     webgl = source == "webgl"
     column, field = ("From", "language") if webgl else ("To", "target")
-    table = [f"| {column} | Programs | Translate |", "| --- | --- | --- |"]
     groups: dict[str, list[dict]] = defaultdict(list)
     for record in records:
         groups[record[field]].append(record)
+    columns = {"Translate": _GOOD}
+    if any(r["outcome"] == _SAMPLED for r in records):
+        columns["A sample of kernels translates"] = _SAMPLED
+    table = [
+        f"| {column} | Programs | {' | '.join(columns)} |",
+        "| --- | --- |" + " --- |" * len(columns),
+    ]
     for name in sorted(groups, key=text.name):
-        good = sum(r["outcome"] == _GOOD for r in groups[name])
-        table.append(f"| {text.name(name)} | {len(groups[name])} | {good} |")
+        counts = [
+            sum(r["outcome"] == outcome for r in groups[name])
+            for outcome in columns.values()
+        ]
+        cells = " | ".join(map(str, (text.name(name), len(groups[name]), *counts)))
+        table.append(f"| {cells} |")
     subject = (
         "Real programs to WebGL" if webgl else f"Real {text.name(source)} programs"
     )
@@ -825,6 +896,24 @@ def _checked(record: dict) -> bool:
     return outcome == _GOOD and not errors and not record.get("markers")
 
 
+class _CorpusScan(Scan):
+    """A complete success also settles older samples, even if the selection has changed."""
+
+    def pending(self, items: frozenset[str]) -> frozenset[str]:
+        pending = super().pending(items)
+        if not self.observed:
+            return pending
+        return frozenset(
+            item
+            for item in pending
+            if not (
+                (m := re.fullmatch(r"(?:check/)?sample/[0-9a-f]{12}/(.+)", item))
+                and "usable/" + m[1] in self.observed
+                and "check/" + m[1] in self.observed
+            )
+        )
+
+
 def _evidence(
     records: list[dict], manifest: dict, uncertain: set[str]
 ) -> tuple[frozenset[str], frozenset[str]]:
@@ -832,7 +921,35 @@ def _evidence(
     from tests.conformance.corpus.run import TARGETS
 
     observed = set()
+    # Legacy records of a failed worker have no kernel count. A manifest
+    # requesting a sample cannot prove that the whole file was tried.
+    configured = {
+        f"{name}:{unit['path']}|{target}"
+        for name, part in manifest["slices"].items()
+        for unit in part["units"]
+        for target in unit.get("kernelSamples", {})
+    }
     for r in records:
+        if (
+            r.get("sample") is not None
+            or r.get("kernels") is not None
+            or r["outcome"] == _SAMPLED
+            or (
+                "sample" not in r
+                and r["cell"] in configured
+                and r["outcome"] in _CRASHES | {"refused", "timeout"}
+            )
+        ):
+            if r["outcome"] in _SLOW:
+                observed.add("time/" + r["cell"])
+            if r["outcome"] == _SAMPLED:
+                request, checked = _sample_markers(r)
+                if checked and _sample_passed(r):
+                    observed.add(request + r["cell"])
+                    observed.add("check/" + checked + r["cell"])
+            continue
+        if r["outcome"] == _GOOD:
+            observed.add("usable/" + r["cell"])
         # A translation timeout measures the delay, not whether a previous
         # refusal or crash has been fixed. Keep its time evidence below.
         if r["outcome"] not in _UNCHECKED and r["outcome"] not in _SLOW:
@@ -938,7 +1055,7 @@ def scan(
     ]
     observed, unmeasured = _evidence(records, manifest, uncertain)
     return [
-        Scan(
+        _CorpusScan(
             "corpus",
             findings,
             ("corpus/", "latency/", "corpus-check/") if records else (),

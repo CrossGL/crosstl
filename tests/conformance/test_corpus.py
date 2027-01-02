@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from .corpus import checks, manifest, run
+from .corpus.kernel_samples import spread
 from .corpus.manifest import Unit, load, project_files, rebuild
 from .corpus.worker import markers, translate_job
 
@@ -345,6 +346,7 @@ def test_hlsl_with_triangle_corners_is_checked_by_the_preview_of_shader_model_6_
     query = "float3 p = q.CommittedTriangleObjectPositions().p1;"
     assert checks.hlsl_shader_model(query) == "6_10"
     assert checks.hlsl_shader_model(f"// {query}") == "6_6"
+    assert checks.hlsl_shader_model("[GroupSharedLimit(40000)]") == "6_10"
 
     asked = []
 
@@ -530,6 +532,25 @@ def test_scoreboard_round_trip_and_regression_rules():
         run.decode({"candle-metal": {"spirv": "U"}}, data)
 
 
+def test_a_sample_ranks_between_a_usable_file_and_a_refusal():
+    data = load()
+    baseline = run.scoreboard(
+        _records(["usable", "sampled", "refused", "timeout"]), data
+    )
+    failures, better = run.compare(
+        baseline, _records(["sampled", "refused", "sampled", "sampled"]), data
+    )
+    assert [f.rsplit(": ", 1)[1] for f in failures] == [
+        "usable -> sampled",
+        "sampled -> refused",
+    ]
+    assert [b.rsplit(": ", 1)[1] for b in better] == [
+        "refused -> sampled",
+        "timeout -> sampled",
+    ]
+    assert baseline["pairs"]["metal->spirv"]["usableShare"] == 0.25
+
+
 def test_a_regression_names_the_first_errors_of_the_compiler():
     log = "a.metal:3:4: error: no member named 'x'\na.metal:9:4: error: no member named 'x'\nb: error: expected ';'"
     errors = run.first_errors(log)
@@ -660,7 +681,8 @@ def test_committed_budgets_and_scoreboards_match_the_manifest():
     for path in sorted(run.SCOREBOARDS.glob("*.json")):
         board = json.loads(path.read_text())
         assert board["manifestSHA256"] == manifest.manifest_digest(), path.name
-        run.decode(board["cells"], data)
+        cells = run.decode(board["cells"], data)
+        assert board["pairs"] == run.pair_shares(cells, data), path.name
 
 
 def test_every_corpus_workflow_leg_has_a_committed_scoreboard():
@@ -755,6 +777,136 @@ def test_worker_translates_each_entry_where_a_unit_holds_one_per_stage(tmp_path)
     assert run.classify(result, accepted, artifact, "glsl") == "degraded"
 
 
+def test_a_sample_is_spread_over_the_file_and_the_same_each_time():
+    names = [f"k{index}" for index in range(100)]
+    assert spread(names, 5) == ["k0", "k25", "k50", "k74", "k99"]
+    assert spread(names, 1) == ["k0"]
+    assert spread(names[:3], 8) == ["k0", "k1", "k2"]
+
+
+@pytest.mark.parametrize("backend, target", (("directx", "hlsl"), ("opengl", "glsl")))
+def test_worker_translates_a_sample_of_a_large_file(tmp_path, backend, target):
+    """Each kernel of the sample is its own artifact, and the cell is ``sampled``, not ``usable``."""
+    source = tmp_path / "many.metal"
+    kernels = [
+        f"kernel void k{n}(device float *data [[buffer(0)]], uint i [[thread_position_in_grid]])"
+        f" {{ data[i] += {n}.0f; }}"
+        for n in range(9)
+    ]
+    source.write_text(
+        "\n".join(["#include <metal_stdlib>", "using namespace metal;", *kernels])
+    )
+    artifact = tmp_path / "out" / f"many.{target}"
+    job = {
+        "id": "many",
+        "source": str(source),
+        "sourceBackend": "metal",
+        "backend": backend,
+        "artifact": str(artifact),
+        "kernelSample": 3,
+        "entryWorkers": 2,
+    }
+    worker = run.Worker(timeout=120)
+    try:
+        result = worker.translate(job)
+        source.write_text("float helper(float x) { return x; }\n")
+        empty = worker.translate(job)
+    finally:
+        worker.stop()
+    assert (result["status"], result["kernels"]) == ("translated", 9)
+    assert [entry["entry"] for entry in result["entryArtifacts"]] == ["k0", "k4", "k8"]
+    accepted = {"verdict": "accepted"}
+    assert run.classify(result, accepted, artifact, target) == "sampled"
+    rejected = {"verdict": "rejected"}
+    assert run.classify(result, rejected, artifact, target) == "invalid"
+    assert empty["status"] == "translator-error" and "No kernels" in empty["message"]
+
+
+@pytest.mark.parametrize(
+    "project,path,target,board",
+    [
+        ("mlx", "mlx/backend/metal/kernels/gemv.metal", "hlsl", "ci-linux-x86_64"),
+        (
+            "ggml-metal",
+            "ggml/src/ggml-metal/kernels/mul_mv_mma.metal",
+            "glsl",
+            "ci-linux-x86_64",
+        ),
+        (
+            "pytorch-mps",
+            "aten/src/ATen/native/mps/kernels/Copy.metal",
+            "hlsl",
+            "ci-linux-x86_64",
+        ),
+        (
+            "mlx",
+            "mlx/backend/metal/kernels/steel/attn/kernels/steel_attention.metal",
+            "metal",
+            "ci-darwin-arm64",
+        ),
+    ],
+)
+def test_full_translation_on_one_host_does_not_replace_another_hosts_sample(
+    project, path, target, board, monkeypatch, tmp_path
+):
+    data = load()
+    group = data["slices"][project]
+    (entry,) = (unit for unit in group["units"] if unit["path"] == path)
+    # The other host's real scoreboard can later graduate to full checks, too.
+    other = "hlsl" if target == "metal" else "metal"
+    source = manifest._unit(
+        project, group, {**entry, "kernelSamples": {target: 8, other: 3}}, tmp_path
+    )
+    cell = f"{source.id}|{target}"
+    sampled = tmp_path / "sampled.json"
+    sampled.write_text(
+        json.dumps(run.scoreboard([{"cell": cell, "outcome": "sampled"}], data))
+    )
+    jobs = []
+
+    def measure(units, *_, entry_workers):
+        (chosen,) = units
+        jobs.append(run.translation_job(chosen, target, tmp_path))
+        assert chosen.kernel_samples[other] == 3
+        return []
+
+    monkeypatch.setattr(run, "rebuild", lambda *_: ([source], []))
+    monkeypatch.setattr(run, "measure", measure)
+    for path_to_board in (run.SCOREBOARDS / f"{board}.json", sampled):
+        assert (
+            run.main(
+                [
+                    "--output",
+                    str(tmp_path / path_to_board.stem),
+                    "--no-gate",
+                    "--scoreboard",
+                    str(path_to_board),
+                    "--targets",
+                    target,
+                ]
+            )
+            == 0
+        )
+    assert [job["kernelSample"] for job in jobs] == [None, 8]
+    assert source.kernel_samples[target] == 8
+    baseline = json.loads((run.SCOREBOARDS / f"{board}.json").read_text())
+    failures, _ = run.compare(baseline, [{"cell": cell, "outcome": "sampled"}], data)
+    assert len(failures) == 1 and cell in failures[0]
+
+
+def test_samples_are_only_for_kernels_of_known_targets():
+    samples = [
+        (unit, entry["language"])
+        for entry in load()["slices"].values()
+        for unit in entry["units"]
+        if "kernelSamples" in unit
+    ]
+    assert samples
+    for unit, language in samples:
+        assert language == "metal" and unit["stages"] == ["compute"]
+        assert set(unit["kernelSamples"]) <= set(run.TARGETS)
+
+
 def test_entry_artifacts_are_checked_one_stage_at_a_time(tmp_path, monkeypatch):
     seen = []
 
@@ -793,6 +945,142 @@ def test_entry_artifacts_are_checked_one_stage_at_a_time(tmp_path, monkeypatch):
         str(tmp_path / "u.0.a.glsl"),
         str(tmp_path / "u.1.bad.glsl"),
     ]
+
+
+@pytest.mark.parametrize(
+    "recorded,request_count",
+    [
+        ({"kernelSample": 8, "kernels": 50}, None),
+        ({"kernelSample": 8, "kernels": 50}, 16),
+        ({"kernels": 50}, None),
+        ({}, 8),
+    ],
+)
+def test_resume_requires_the_requested_kernel_sample(
+    tmp_path, monkeypatch, recorded, request_count
+):
+    artifact = tmp_path / "last.metal"
+    artifact.write_text("// earlier translation")
+    journal = tmp_path / "translations.jsonl"
+    journal.write_text(
+        json.dumps({"id": "unit", "status": "translated", **recorded}) + "\n"
+    )
+    job = {
+        "id": "unit",
+        "sourceLanguage": "metal",
+        "artifact": str(artifact),
+        "kernelSample": request_count,
+    }
+    measured = []
+
+    def translate(self, current):
+        measured.append(current["kernelSample"])
+        artifact.write_text("// fresh translation")
+        return {"status": "translated", "seconds": 0.75}
+
+    monkeypatch.setattr(run.Worker, "translate", translate)
+    fresh = run.translate_all([job], 1, 60, journal=journal)
+    assert fresh["unit"]["seconds"] == 0.75
+    assert run.translate_all([job], 1, 60, journal=journal) == fresh
+    assert measured == [request_count]
+
+
+def test_resumed_samples_keep_the_request_and_only_reuse_intact_selections(
+    tmp_path, monkeypatch
+):
+    from dataclasses import replace
+
+    source = tmp_path / "many.metal"
+    source.write_text("// fixture")
+    unit = Unit(
+        "mlx",
+        "metal",
+        "compute",
+        source.name,
+        "a" * 64,
+        ("compute",),
+        source,
+        kernel_samples={"glsl": 2},
+    )
+    launches = []
+    status = "translated"
+    total = 8
+
+    def translate(self, request):
+        launches.append(request["kernelSample"])
+        if status != "translated":
+            return {"status": status}
+        outputs = []
+        for name in ("one", "last"):
+            path = tmp_path / f"{name}.comp"
+            path.write_text(COMPUTE_GLSL)
+            outputs.append({"entry": name, "artifact": str(path), "stage": "compute"})
+        return {
+            "status": "translated",
+            **({"kernels": total} if total > len(outputs) else {}),
+            "entryArtifacts": outputs,
+            "markers": 0,
+        }
+
+    monkeypatch.setattr(run.Worker, "translate", translate)
+    monkeypatch.setattr(
+        checks, "check", lambda *_: {"verdict": "accepted", "commands": [], "log": ""}
+    )
+
+    def measure(u):
+        (row,) = run.measure([u], ["glsl"], tmp_path, 1, 120, resume=True)
+        return row
+
+    first = measure(unit)
+    assert first["outcome"] == "sampled"
+    assert first["sample"] == {
+        "count": 2,
+        "sha256": unit.sha256,
+        "entries": ["one", "last"],
+    }
+    assert measure(unit) == first
+    assert launches == [2]
+    journal = tmp_path / "translations.jsonl"
+    recorded = json.loads(journal.read_text())
+    entries = recorded["entryArtifacts"]
+    damaged = [
+        {"entryArtifacts": entries[:1]},
+        {"entryArtifacts": [entries[0], entries[0]]},
+        {"entryArtifacts": [entries[0], dict(entries[1], entry="unselected")]},
+        {
+            "entryArtifacts": [
+                entries[0],
+                dict(entries[1], artifact=entries[0]["artifact"]),
+            ]
+        },
+        {"kernels": None},
+        {"kernels": 7},
+    ]
+    for n, change in enumerate(damaged, start=2):
+        journal.write_text(json.dumps({**recorded, **change}) + "\n")
+        assert measure(unit) == first
+        assert launches == [2] * n
+    (tmp_path / "last.comp").unlink()
+    assert measure(unit) == first
+    assert launches == [2] * (len(damaged) + 2)
+    changed = replace(unit, sha256="b" * 64)
+    status = "translator-error"
+    failed = measure(changed)
+    assert failed["outcome"] == status
+    assert failed["sample"] == {"count": 2, "sha256": changed.sha256, "entries": []}
+    assert measure(changed) == failed
+    assert launches == [2] * (len(damaged) + 3)
+    whole = replace(changed, kernel_samples={})
+    assert measure(whole)["sample"] is None
+    assert launches == [2] * (len(damaged) + 3) + [None]
+
+    # A request covering every kernel still measures a full file.
+    status = "translated"
+    total = 2
+    complete = measure(changed)
+    assert complete["sample"] is None and complete["outcome"] == "usable"
+    assert measure(changed) == complete
+    assert launches[-2:] == [None, 2]
 
 
 def test_interrupted_translation_resumes_from_its_journal(tmp_path):
@@ -904,3 +1192,106 @@ def test_mlx_nax_units_declare_the_layout_they_assume(tmp_path):
     )
     assert result["status"] == "translated"
     assert seen["source_options"] == {"cooperative_tensor_layout": "fragments_16x16"}
+
+
+@pytest.mark.parametrize("returned", [(), ("k0",), ("k0", "k1"), ("k0", "k2", "k1")])
+def test_a_sample_requires_the_exact_selected_entries(monkeypatch, returned):
+    import crosstl
+    from crosstl import translation_artifacts
+
+    from .corpus.kernel_samples import translate_sample
+
+    def discover(*args, **kwargs):
+        return [("compute", name) for name in ("k0", "k1", "k2")]
+
+    def translate(source, backend, names, **kwargs):
+        assert names == ["k0", "k2"]
+        return dict.fromkeys(returned, "void main() {}")
+
+    monkeypatch.setattr(
+        translation_artifacts, "discovered_repeated_stage_entries", discover
+    )
+    monkeypatch.setattr(crosstl, "translate_entries", translate)
+    with pytest.raises(ValueError, match="selected kernels"):
+        translate_sample("many.metal", "opengl", 2)
+
+
+def test_msaa_callers_link_the_pinned_tonemap_source(tmp_path):
+    data = load()
+    entry = data["slices"]["apple-metal"]
+    names = {"AAPLIMResolve.metal", "AAPLShaders.metal", "AAPLTileBasedResolve.metal"}
+    library = next(
+        row["path"]
+        for row in entry["units"]
+        if row["path"].endswith("/AAPLShaderCommon.metal")
+        and "ImprovingEdgeRenderingQualityWithMultisampleAntialiasingMSAA" in row[
+            "path"
+        ]
+    )
+    assert project_files(data, entry["project"])[library]
+    found = set()
+    for row in entry["units"]:
+        path = Path(row["path"])
+        if path.parent != Path(library).parent:
+            continue
+        unit = manifest._unit("apple-metal", entry, row, tmp_path)
+        if row["path"] == library:
+            assert "linked_sources" not in unit.source_options
+            continue
+        found.add(path.name)
+        assert row["sourceOptions"]["linked_sources"] == library
+        job = run.translation_job(unit, "hlsl", tmp_path)
+        assert job["sourceOptions"]["linked_sources"] == str(tmp_path / library)
+    assert found == names
+
+
+@pytest.mark.parametrize("link", ["missing.metal", "self"])
+def test_linked_sources_must_name_another_pinned_unit(tmp_path, link):
+    data = load()
+    row = data["slices"]["apple-metal"]["units"][0]
+    row["sourceOptions"] = {"linked_sources": row["path"] if link == "self" else link}
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="linked_sources"):
+        load(path)
+
+
+def test_resume_distinguishes_linked_and_unlinked_translations(tmp_path):
+    source = tmp_path / "resolve.metal"
+    library = tmp_path / "common.metal"
+    source.write_text("""
+        float adjust(float x);
+        kernel void resolve(device float* output [[buffer(0)]]) {
+            output[0] = adjust(0.5f);
+        }
+    """)
+    library.write_text("float adjust(float x) { return x * 0.75f; }")
+    unit = Unit(
+        "s",
+        "metal",
+        "held-out",
+        source.name,
+        manifest.sha256(source),
+        ("compute",),
+        source,
+    )
+    job = run.translation_job(unit, "hlsl", tmp_path)
+    journal = tmp_path / "translations.jsonl"
+
+    def translate(options):
+        request = dict(job, sourceOptions=options)
+        return run.translate_all([request], 1, 120, journal=journal)[job["id"]]
+
+    linked = {"linked_sources": str(library)}
+    assert (
+        translate({})["diagnosticCode"]
+        == "project.translate.external-function-unsupported"
+    )
+    result = translate(linked)
+    assert result["status"] == "translated"
+    assert "0.75" in Path(job["artifact"]).read_text()
+    # On resume the journal uses the worker's id as its dictionary key.
+    assert result.pop("id") == job["id"]
+    assert translate(linked) == result
+    assert translate({})["status"] == "refused"
+    assert len(journal.read_text().splitlines()) == 3

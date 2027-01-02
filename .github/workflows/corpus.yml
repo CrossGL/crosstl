@@ -141,7 +141,7 @@ jobs:
           python -m tests.conformance.corpus.run --output "$CORPUS_OUT" --targets "$TARGETS"
           ${SLICES:+--slices "$SLICES"} --workers "$(python -c 'import os; print(os.cpu_count() or 2)')"
           --entry-workers "$(python -c 'import os; print(min(4, os.cpu_count() or 1))')"
-          --scoreboard "$CORPUS_SCOREBOARD"
+          --scoreboard "$CORPUS_SCOREBOARD" --repeat-until-seconds 18000
 
       - name: Require complete scheduled measurements
         if: ${{ success() && github.event_name == 'schedule' }}

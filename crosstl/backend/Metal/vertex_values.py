@@ -75,7 +75,9 @@ def _declare_array(node: Any) -> bool:
 
 def _read_function(function: Any, members: dict[str, str]) -> None:
     values, numbers = {}, False
-    for node in iterate_nodes([function.params or [], function.body or []]):
+    for node in iterate_nodes(
+        [function.params or [], function.body or []], stable_lists=True
+    ):
         if not isinstance(node, VariableNode):
             continue
         if not node.vtype:

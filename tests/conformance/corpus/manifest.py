@@ -1,8 +1,8 @@
 """Rebuild the third-party corpus at the commits pinned in ``manifest.json`` and verify every file.
 
 The manifest lists, per project, the repository, the pinned commit and the licence; per slice, the source
-language and every translation unit with its SHA-256, stages, entry point, include directories, defines and
-source options, plus the support files its include closure reaches. Units are kept only when the project's own toolchain accepts them
+language and every translation unit with its SHA-256, stages, entry point, include directories, defines, source
+options and kernel samples (:mod:`.kernel_samples`), plus the support files its include closure reaches. Units are kept only when the project's own toolchain accepts them
 in this layout (for CUDA, nvcc compiling the unit for the device). A project is fetched as a shallow, blob-filtered,
 sparse checkout of exactly the listed files, so the include closure is the recorded one and nothing else. The SPIR-V
 slice is derived from the GLSL slice with glslang and spirv-dis and checked against its recorded hashes as well.
@@ -76,6 +76,7 @@ class Unit:
     include_dirs: tuple = ()
     defines: dict = field(default_factory=dict, hash=False, compare=False)
     source_options: dict = field(default_factory=dict, hash=False, compare=False)
+    kernel_samples: dict = field(default_factory=dict, hash=False, compare=False)
 
     @property
     def id(self):
@@ -91,6 +92,7 @@ def load(path=MANIFEST):
             raise ValueError(f"Slice {name} has unknown language {entry['language']!r}")
         if entry["project"] not in manifest["projects"]:
             raise ValueError(f"Slice {name} names unknown project {entry['project']!r}")
+        paths = {unit["path"] for unit in entry["units"]}
         for unit in entry["units"]:
             unknown = set(unit["stages"]) - set(STAGES)
             if not unit["stages"] or unknown:
@@ -104,6 +106,19 @@ def load(path=MANIFEST):
             ):
                 raise ValueError(
                     f"{name}:{unit['path']} has invalid sourceOptions {options!r}"
+                )
+            linked = options.get("linked_sources")
+            if linked is not None and (linked == unit["path"] or linked not in paths):
+                raise ValueError(
+                    f"{name}:{unit['path']} linked_sources must name another pinned unit in this slice"
+                )
+            samples = unit.get("kernelSamples", {})
+            if not isinstance(samples, dict) or not all(
+                isinstance(target, str) and type(count) is int and count > 0
+                for target, count in samples.items()
+            ):
+                raise ValueError(
+                    f"{name}:{unit['path']} has invalid kernelSamples {samples!r}"
                 )
     return manifest
 
@@ -225,6 +240,11 @@ def derive_spirv(source, stage, include_dirs, destination):
 
 
 def _unit(name, entry, row, root):
+    options = dict(row.get("sourceOptions", {}))
+    # The translator resolves linked files against its working directory.
+    # The manifest names them from the root of the pinned project checkout.
+    if "linked_sources" in options:
+        options["linked_sources"] = str(root / options["linked_sources"])
     return Unit(
         slice=name,
         language=entry["language"],
@@ -236,7 +256,8 @@ def _unit(name, entry, row, root):
         entry=row.get("entry"),
         include_dirs=tuple(str(root / d) for d in row.get("includeDirs", ())),
         defines=dict(row.get("defines", {})),
-        source_options=dict(row.get("sourceOptions", {})),
+        source_options=options,
+        kernel_samples=dict(row.get("kernelSamples", {})),
     )
 
 
