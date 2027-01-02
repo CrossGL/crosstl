@@ -894,6 +894,8 @@ def execute_d3d12(job):
     )
     if result.status == "timeout" or "GPU fence timeout" in log:
         raise ExecutionTimeout(f"The D3D12 dispatch exceeded {timeout} s")
+    if result.returncode == 3 and log.startswith("unavailable D3D12 multisample UAV: "):
+        raise RuntimeUnavailable(log.removeprefix("unavailable "))
     if "CreateComputePipelineState failed" in log:
         raise DriverRejected(log[-1500:])
     if result.status != "accepted" or not output.is_file():

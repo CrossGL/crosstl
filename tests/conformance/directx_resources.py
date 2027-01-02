@@ -272,31 +272,35 @@ def queue_record(buffers: dict, extras: list[dict], owner: str, slot: int) -> di
 
 
 def sample_query_record(extras, texture, method, register):
-    """Bind a four-sample SRV. Only Load requests the worker's sample-frequency draw."""
-    array = texture == "Texture2DMSArray"
+    """Bind a four-sample view. Only Load requests the worker's sample-frequency draw."""
+    uav = texture in {"RWTexture2DMS", "RWTexture2DMSArray"}
+    array = texture in {"Texture2DMSArray", "RWTexture2DMSArray"}
+    kind = "u" if uav else "t"
     if (
-        texture not in {"Texture2DMS", "Texture2DMSArray"}
+        (not uav and texture not in {"Texture2DMS", "Texture2DMSArray"})
+        or (uav and register != "u8")
         or method not in {"GetDimensions", "GetSamplePosition", "Load"}
         or len(extras) != 1
         or extras[0]["type"] != texture
         or extras[0]["element"] != "float4"
         or extras[0]["count"] is not None
-        or extras[0]["register"] != "t"
-        or f"t{extras[0]['slot']}" != register
+        or extras[0]["register"] != kind
+        or f"{kind}{extras[0]['slot']}" != register
     ):
         raise InterfaceChanged(f"Expected one {texture}<float4> at {register}")
+    base = 12 if uav else 8
     if method == "Load":
         return {
             "kind": "sample-load",
             "register": register,
-            "dimension": 11 if array else 10,
+            "dimension": base + (3 if array else 2),
             "extent": (4, 4, 4 if array else 1),
             "levels": 1,
         }
     return {
         "kind": "sample-query",
         "register": register,
-        "dimension": 9 if array else 8,
+        "dimension": base + int(array),
         "extent": (7, 3, 2 if array else 1),
         "levels": 1,
     }
@@ -361,20 +365,26 @@ def _sample_load(listing, handle, array):
 
 
 def reflected_sample_query(listing: str):
-    """Require a live operation on the signed module's single multisample SRV.
+    """Require a live read on the signed module's single multisample SRV or UAV.
 
     A metadata query never has permission to read texels. Loads get a separately
     initialized view and must use only in-bounds coordinates and sample indices.
     """
     bindings = re.findall(
-        r"^;\s+\S+\s+texture\s+f32\s+(2dMS|2darrayMS)\s+T\d+\s+(t\d+)\s+1\s*$",
+        r"^;\s+\S+\s+(texture|UAV)\s+f32\s+(2dMS|2darrayMS)\s+([TU])\d+\s+([tu]\d+)\s+1\s*$",
         listing,
         re.M,
     )
     if len(bindings) != 1:
         return None
-    shape, register = bindings[0]
+    kind, shape, resource, register = bindings[0]
+    if (kind, resource, register[0]) not in {("texture", "T", "t"), ("UAV", "U", "u")}:
+        return None
     texture = "Texture2DMSArray" if shape == "2darrayMS" else "Texture2DMS"
+    if kind == "UAV":
+        if register != "u8" or "Writeable MSAA Textures" not in listing:
+            return None
+        texture = "RW" + texture
     calls = set(re.findall(r"\bcall\s+\S+\s+@dx\.op\.(\w+)", listing))
     queries = calls - {
         "createHandleFromBinding",
@@ -606,14 +616,12 @@ def views(
                 (0, 0, 0, 0),
                 (record["comparison"], 0, 0, 0, 0, 0, 0),
             )
-        elif record["kind"] == "sample-query":
-            # DXGI_FORMAT_R8G8B8A8_UNORM. The view has no upload allocation.
-            kind, fields = _SRV | _EXTENDED, (0, 0, 0, 0)
-            trailer = (28, 4, record["dimension"], *record["extent"], 0)
-        elif record["kind"] == "sample-load":
-            # DXGI_FORMAT_R16G16B16A16_FLOAT. The worker renders into every sample.
-            kind, fields = _SRV | _EXTENDED, (0, 0, 0, 0)
-            trailer = (10, 8, record["dimension"], *record["extent"], 0)
+        elif record["kind"] in {"sample-query", "sample-load"}:
+            # Metadata uses RGBA8 UNORM. Only a Load needs the worker's RGBA16F draw.
+            layout = (10, 8) if record["kind"] == "sample-load" else (28, 4)
+            kind = (_UAV if register[0] == "u" else _SRV) | _EXTENDED
+            fields = (0, 0, 0, 0)
+            trailer = (*layout, record["dimension"], *record["extent"], 0)
         else:
             data = queue[0] if queue else contents(record)
             allocation = first_allocation + len(allocations)

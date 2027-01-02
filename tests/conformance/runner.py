@@ -298,6 +298,15 @@ def prepare(
             base["message"] = "DXIL barrier checks require a direct HLSL reference."
             return cell
         guard["dxil_barrier"] = case.dxil_barrier
+    if (
+        target == "hlsl"
+        and case.d3d12_sample_query is not None
+        and case.d3d12_sample_query[0] in {"RWTexture2DMS", "RWTexture2DMSArray"}
+        and profile == HLSL_PROFILE
+    ):
+        # Only the original UAV needs 6.7. DXC's 6.6 rejection names no
+        # required profile, so the ordinary diagnostic fallback cannot infer it.
+        profile = "cs_6_7"
     validations, reflection = validate(
         artifact,
         target,
