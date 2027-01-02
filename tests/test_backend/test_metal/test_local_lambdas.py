@@ -270,6 +270,58 @@ def test_an_absolute_type_keeps_its_scope_and_return_does_not_declare_a_name():
     assert there["a"].type_text == "::Box"
 
 
+def test_later_declarators_hide_outer_names_only_from_their_own_position():
+    text = (
+        "ushort x; { constexpr uint first = pick(x, 2), x = 1, last = x; "
+        "use(last); } after(x);"
+    )
+    earlier = visible_declarations(text, 0, text.index("pick"))
+    later = visible_declarations(text, 0, text.index("last ="))
+    assert earlier["x"].type_text == "ushort"
+    assert "last" not in earlier
+    assert later["x"].type_text == "constexpr uint"
+    assert later["x"].position == earlier["first"].position
+    assert later["x"].end == earlier["first"].end
+    assert visible_declarations(text, 0, text.index("after"))["x"].type_text == "ushort"
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_later_declarators_keep_outer_types_in_decltype_and_lambda_captures(
+    tmp_path, target
+):
+    source = """
+#include <metal_stdlib>
+using namespace metal;
+inline uint narrow(uint x) {
+    ushort old = ushort(x);
+    uint result = 0u;
+    {
+        uint first = uint(decltype(old)(x)), old = 1u;
+        result = first + old;
+    }
+    return result + uint(old);
+}
+inline uint wide(uint x) {
+    uint old = x;
+    uint result = 0u;
+    {
+        ushort first = ushort(([=]() { return old; }()) >> 1u), old = ushort(1);
+        result = uint(first) + uint(old);
+    }
+    return result + old;
+}
+kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    out[0] = narrow(in[0]);
+    out[1] = wide(in[0]);
+}
+"""
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [42] * 3), ("I", [70003])], 1
+    )
+    assert result == [8935, 105005, 42]
+    assert inputs == [70003]
+
+
 @pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
 def test_a_lambda_captures_a_variable_with_an_absolute_type(tmp_path, target):
     source = """
