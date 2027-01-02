@@ -176,6 +176,29 @@ static void *read_file(const char *p, size_t *n) {
   return d;
 }
 
+// OpCapability and OpExtension precede the rest of the SPIR-V module.
+// Even a core vote instruction can appear in a module that declares the extension.
+static int needs_subgroup_vote(const uint32_t *code, size_t size) {
+  static const char extension[] = "SPV_KHR_subgroup_vote";
+  const size_t count = size / sizeof *code;
+  if (size % sizeof *code || count < 5 || code[0] != 0x07230203u) return 0;
+  for (size_t i = 5; i < count;) {
+    const size_t words = code[i] >> 16;
+    const uint32_t op = code[i] & 0xffffu;
+    if (!words || words > count - i) return 0;
+    if (op == 17) { // OpCapability
+      if (words == 2 && code[i + 1] == 4431) return 1; // SubgroupVoteKHR
+    } else if (op == 10) { // OpExtension
+      if ((words - 1) * sizeof *code >= sizeof extension &&
+          !memcmp(code + i + 1, extension, sizeof extension)) return 1;
+    } else {
+      break;
+    }
+    i += words;
+  }
+  return 0;
+}
+
 static uint32_t find_mem(VkPhysicalDevice pd, uint32_t bits, VkMemoryPropertyFlags want) {
   VkPhysicalDeviceMemoryProperties mp;
   vkGetPhysicalDeviceMemoryProperties(pd, &mp);
@@ -2046,10 +2069,11 @@ int main(int argc, char **argv) {
   vkEnumerateDeviceExtensionProperties(pd, NULL, &n_dext, dprops);
   int transform_feedback = 0;
   int has_subset = 0, stencil_export = 0, mesh_shader = 0, atomic_float = 0, atomic_float2 = 0;
-  int derivatives = 0;
+  int derivatives = 0, subgroup_vote = 0;
   for (uint32_t i = 0; i < n_dext; i++) {
     if (!strcmp(dprops[i].extensionName, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) transform_feedback = 1;
     if (!strcmp(dprops[i].extensionName, "VK_KHR_compute_shader_derivatives")) derivatives = 1;
+    if (!strcmp(dprops[i].extensionName, VK_EXT_SHADER_SUBGROUP_VOTE_EXTENSION_NAME)) subgroup_vote = 1;
     if (!strcmp(dprops[i].extensionName, "VK_KHR_portability_subset")) has_subset = 1;
     if (!strcmp(dprops[i].extensionName, "VK_EXT_shader_stencil_export")) stencil_export = 1;
     if (!strcmp(dprops[i].extensionName, VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)) atomic_float = 1;
@@ -2058,8 +2082,8 @@ int main(int argc, char **argv) {
     if (!strcmp(dprops[i].extensionName, VK_EXT_MESH_SHADER_EXTENSION_NAME)) mesh_shader = 1;
 #endif
   }
-  // Portability, two atomic extensions and either compute derivatives or one draw extension.
-  const char *dexts[4];
+  // Compute can use portability, both atomic extensions, derivatives and subgroup votes.
+  const char *dexts[5];
   uint32_t enabled = 0;
   if (has_subset) dexts[enabled++] = "VK_KHR_portability_subset";
   if (ray) {
@@ -2314,6 +2338,23 @@ int main(int argc, char **argv) {
       }
     }
   }
+  size_t spv_n = 0;
+  uint32_t *spv = NULL;
+  if (!graphics) {
+    spv = read_file(spv_path, &spv_n);
+    if (!spv) {
+      printf("error cannot read %s\n", spv_path);
+      return 1;
+    }
+    if (needs_subgroup_vote(spv, spv_n)) {
+      if (!subgroup_vote) {
+        free(spv);
+        printf("unavailable the device does not expose VK_EXT_shader_subgroup_vote\n");
+        return VKRUN_UNAVAILABLE;
+      }
+      dexts[enabled++] = VK_EXT_SHADER_SUBGROUP_VOTE_EXTENSION_NAME;
+    }
+  }
   VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dci.pNext = props.apiVersion >= VK_API_VERSION_1_1 ? &features : NULL;
   dci.queueCreateInfoCount = 1;
@@ -2332,13 +2373,7 @@ int main(int argc, char **argv) {
     return finish(pd, props, 0);
   }
   VkShaderModule sm = VK_NULL_HANDLE;
-  if (!texture) {
-    size_t spv_n = 0;
-    uint32_t *spv = read_file(spv_path, &spv_n);
-    if (!spv) {
-      printf("error cannot read %s\n", spv_path);
-      return 1;
-    }
+  if (spv) {
     VkShaderModuleCreateInfo smci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, spv_n, spv};
     CHECK(vkCreateShaderModule(dev, &smci, NULL, &sm));
     free(spv);

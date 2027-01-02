@@ -350,6 +350,46 @@ def test_each_vote_encoding_has_a_probe_of_its_own():
         spirv_input.build(dataclasses.replace(VOTE, spelling="allInvocations"))
 
 
+@needs_glslang
+def test_lavapipe_checks_both_subgroup_vote_encodings():
+    from tests.conformance import runtimes
+    from tools.coverage import execution
+
+    runtime = "vulkan-lavapipe"
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+
+    legacy, core = (runner.run_input(feature, "spirv") for feature in (VOTE_KHR, VOTE))
+    assert legacy.outcome == core.outcome == "supported"
+    assert "OpCapability SubgroupVoteKHR" in legacy.sources[0]
+    native, translated = core.sources
+    # Even a module using only the core opcode can declare the KHR extension.
+    capability = "OpCapability GroupNonUniformVote"
+    declared = translated.replace(
+        capability, capability + '\nOpExtension "SPV_KHR_subgroup_vote"', 1
+    )
+    wrong = translated.replace(" OpGroupNonUniformAll ", " OpGroupNonUniformAny ")
+    assert len({translated, declared, wrong}) == 3
+    assert "OpCapability SubgroupVoteKHR" not in declared
+    assert all(
+        validators.validate("spirv", text).accepted for text in (declared, wrong)
+    )
+    cases = [
+        legacy,
+        core,
+        dataclasses.replace(core, sources=(native, declared)),
+        dataclasses.replace(core, sources=(native, wrong)),
+    ]
+    checked, devices = execution.run(cases, runtime, workers=1)
+    assert devices == [runtime]
+    assert len(checked) == 4
+    for row in checked[:3]:
+        assert row.outcome == "supported" and row.runtime == runtime, row.unrun
+    assert checked[-1].outcome == "wrong" and checked[-1].runtime == runtime
+    assert execution.DIVERGED in checked[-1].detail
+
+
 def test_a_round_trip_may_write_a_vote_in_the_other_encoding():
     body = (
         "%main = OpFunction %void None %3\n"
