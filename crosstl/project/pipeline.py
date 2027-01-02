@@ -20504,17 +20504,17 @@ def _metal_template_alias_declarations(
     preprocessor: Any,
     source: str,
 ) -> list[_MetalTemplateAliasDeclaration]:
+    if "using" not in source or "template" not in source:
+        return []
     masked = _masked_metal_non_code_text(source)
-    namespace_spans = preprocessor._find_namespace_spans(source)
-    concrete_structs = preprocessor._find_concrete_struct_definitions(source)
+    opening = re.compile(r"\btemplate\s*<")
+    alias = re.compile(r"\s*using\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=")
+    concrete_structs = None
     declarations: list[_MetalTemplateAliasDeclaration] = []
     position = 0
-    while True:
-        match = re.search(r"\btemplate\s*<", masked[position:])
-        if match is None:
-            break
-        start = position + match.start()
-        angle_start = masked.find("<", start)
+    while (match := opening.search(masked, position)) is not None:
+        start = match.start()
+        angle_start = match.end() - 1
         angle_end = preprocessor._find_matching_angle(
             source,
             angle_start,
@@ -20524,15 +20524,11 @@ def _metal_template_alias_declarations(
             continue
 
         declaration_start = angle_end + 1
-        declaration_match = re.match(
-            r"\s*using\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=",
-            masked[declaration_start:],
-            re.DOTALL,
-        )
+        declaration_match = alias.match(masked, declaration_start)
         if declaration_match is None:
             position = declaration_start
             continue
-        equals = declaration_start + declaration_match.end() - 1
+        equals = declaration_match.end() - 1
         semicolon = _metal_statement_semicolon(preprocessor, source, equals + 1)
         if semicolon is None:
             position = declaration_start
@@ -20544,15 +20540,18 @@ def _metal_template_alias_declarations(
         if not parameters or variadic:
             position = semicolon + 1
             continue
+        if concrete_structs is None:
+            namespace_spans = preprocessor._find_namespace_spans(source)
+            concrete_structs = sorted(
+                preprocessor._find_concrete_struct_definitions(source),
+                key=lambda item: item.span[1] - item.span[0],
+            )
         name = declaration_match.group("name")
         namespace = preprocessor._namespace_at(namespace_spans, start)
         owner = next(
             (
                 struct
-                for struct in sorted(
-                    concrete_structs,
-                    key=lambda item: item.span[1] - item.span[0],
-                )
+                for struct in concrete_structs
                 if struct.span[0] <= start < struct.span[1]
             ),
             None,
@@ -21113,24 +21112,20 @@ def _canonicalize_metal_struct_template_aliases(
     preprocessor: Any,
     source: str,
 ) -> str:
-    declarations = [
-        declaration
-        for declaration in _metal_template_alias_declarations(preprocessor, source)
-        if declaration.owner_name is not None
-    ]
-    if not declarations:
-        return source
-
-    working = source
-    for _ in range(len(declarations) + 1):
-        current_declarations = [
+    def member_aliases(text):
+        return [
             declaration
-            for declaration in _metal_template_alias_declarations(
-                preprocessor,
-                working,
-            )
+            for declaration in _metal_template_alias_declarations(preprocessor, text)
             if declaration.owner_name is not None
         ]
+
+    working = source
+    current_declarations = member_aliases(source)
+    if not current_declarations:
+        return source
+    for iteration in range(len(current_declarations) + 1):
+        if iteration:
+            current_declarations = member_aliases(working)
         replacements: list[tuple[int, int, str]] = []
         for reference in _metal_template_alias_reference_matches(
             preprocessor,
@@ -21156,26 +21151,24 @@ def _canonicalize_metal_template_aliases(
     preprocessor: Any,
     source: str,
 ) -> str:
-    declarations = _metal_template_alias_declarations(preprocessor, source)
-    if not declarations:
+    current_declarations = _metal_template_alias_declarations(preprocessor, source)
+    if not current_declarations:
         return source
 
     working = source
     seen_sources: set[str] = set()
-    for _ in range(len(declarations) + 1):
-        if working in seen_sources:
+    limit = len(current_declarations) + 1
+    while True:
+        # The last version of the source determines which aliases are
+        # still live, even if expansion stopped at a cycle or the limit.
+        references = _metal_template_alias_reference_matches(
+            preprocessor, working, current_declarations
+        )
+        if working in seen_sources or len(seen_sources) >= limit:
             break
         seen_sources.add(working)
-        current_declarations = _metal_template_alias_declarations(
-            preprocessor,
-            working,
-        )
         replacements: list[tuple[int, int, str]] = []
-        for reference in _metal_template_alias_reference_matches(
-            preprocessor,
-            working,
-            current_declarations,
-        ):
+        for reference in references:
             if not reference.target_is_visible:
                 continue
             replacement = _metal_template_alias_reference_replacement(
@@ -21189,20 +21182,14 @@ def _canonicalize_metal_template_aliases(
             break
         working = preprocessor._apply_text_replacements(working, replacements)
 
-    current_declarations = _metal_template_alias_declarations(preprocessor, working)
+        current_declarations = _metal_template_alias_declarations(preprocessor, working)
+
     declaration_counts = Counter(
         declaration.qualified_name for declaration in current_declarations
     )
     live_aliases = {name for name, count in declaration_counts.items() if count > 1}
     live_aliases.update(
-        {
-            reference.declaration.qualified_name
-            for reference in _metal_template_alias_reference_matches(
-                preprocessor,
-                working,
-                current_declarations,
-            )
-        }
+        reference.declaration.qualified_name for reference in references
     )
     if live_aliases:
         changed = True
