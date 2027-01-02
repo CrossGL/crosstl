@@ -881,6 +881,16 @@ depths are 14/64 and 7/64 for divisors one and two. The reference 14/64 must pas
 at both, and the next binary32 value must fail. Repeat with a varying to test mip
 selection after projection and bias.
 
+For Rust `Image::query_lod`, require a single `OpImageQueryLod`, both original
+coordinate axes and ordered stores of its two result components. An axis swap can
+leave both values unchanged on a square image. With a two-level view, slopes of
+0.5, 1, 2 and 4 texels per pixel must return the [selected level and raw LOD](https://docs.vulkan.org/spec/latest/chapters/textures.html#textures-lod-query)
+pairs (0, −1), (0, 0), (1, 1) and (1, 2). For uniform coordinates the device may
+limit the raw LOD. Obtain that finite lower bound from an independent GLSL query on
+the same device. Require all three uniform draws to agree below −1 and check every
+varying pair, storage guard and color before using the reference. A missing or
+inconsistent reference leaves the Rust rows unmeasured.
+
 GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
 samples separately. Check two explicit sample indices or two signed offsets per fragment,
 including the conversion from Slang's sixteenths of a pixel. Reject dynamic or out-of-range

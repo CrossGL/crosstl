@@ -169,9 +169,8 @@ def test_requires_the_original_descriptor_layout_and_requested_fragment_inputs()
             sampling.entry(_MODULE, *args[:3], varying=args[3])
 
 
-@pytest.mark.parametrize("image,sampler", [(8, 9), (8, 2), (2, 3)])
-def test_accept_only_the_separate_descriptors_for_this_role(image, sampler):
-    split = (
+def _separate(image, sampler):
+    return (
         _MODULE.replace(
             "%tex Binding 8",
             f"%tex Binding {image}\nOpDecorate %sample DescriptorSet 0\nOpDecorate %sample Binding {sampler}",
@@ -187,6 +186,11 @@ def test_accept_only_the_separate_descriptors_for_this_role(image, sampler):
             "%sampler = OpSampledImage %combined %src %sm",
         )
     )
+
+
+@pytest.mark.parametrize("image,sampler", [(8, 9), (8, 2), (2, 3)])
+def test_accept_only_the_separate_descriptors_for_this_role(image, sampler):
+    split = _separate(image, sampler)
     records = sampling.entry(split, "probe", image, sampler, varying=False)
     assert {r["type"]: r["binding"] for r in records} == {
         vulkan_resources.SAMPLED: image,
@@ -202,6 +206,92 @@ def test_accept_only_the_separate_descriptors_for_this_role(image, sampler):
             sampler,
             varying=False,
         )
+
+
+def _query_module(varying):
+    source = (
+        _separate(8, 9)
+        .replace("OpCapability Shader", "OpCapability Shader\nOpCapability ImageQuery")
+        .replace("%y ArrayStride 16", "%y ArrayStride 8")
+        .replace("%y = OpTypeRuntimeArray %v", "%y = OpTypeRuntimeArray %v2")
+        .replace(
+            "%o = OpInBoundsAccessChain %pv %b %zero",
+            "%ox = OpInBoundsAccessChain %pf %b %zero %zero\n"
+            "%oy = OpInBoundsAccessChain %pf %b %zero %one",
+        )
+        .replace("OpImageSampleImplicitLod %v", "OpImageQueryLod %v2")
+        .replace(
+            "OpStore %o %r",
+            "%xval = OpCompositeExtract %float %r 0\n"
+            "%yval = OpCompositeExtract %float %r 1\n"
+            "OpStore %ox %xval\nOpStore %oy %yval",
+        )
+    )
+    if not varying:
+        return source
+    return (
+        source.replace('"probe" %color', '"probe" %color %uv')
+        .replace("%color Location 0", "%color Location 0\nOpDecorate %uv Location 0")
+        .replace(
+            "%color = OpVariable",
+            "%pu = OpTypePointer Input %v2\n%pc = OpTypePointer Input %float\n"
+            "%uv = OpVariable %pu Input\n%color = OpVariable",
+        )
+        .replace(
+            "%coord = OpCompositeConstruct %v2 %s %t",
+            "%cx = OpInBoundsAccessChain %pc %uv %zero\n"
+            "%cy = OpInBoundsAccessChain %pc %uv %one\n"
+            "%ux = OpLoad %float %cx\n%uy = OpLoad %float %cy\n"
+            "%sx = OpFAdd %float %s %ux\n%ty = OpFAdd %float %t %uy\n"
+            "%coord = OpCompositeConstruct %v2 %sx %ty",
+        )
+    )
+
+
+@pytest.mark.parametrize("varying", [False, True])
+def test_query_preserves_coordinate_axes_and_both_result_components(varying):
+    source = _query_module(varying)
+
+    def validate(text, **options):
+        return sampling.entry(
+            text, "probe", 8, 9, varying=varying, query=True, **options
+        )
+
+    assert validate(source)
+    for option in ("biased", "projected", "shadow"):
+        with pytest.raises(InterfaceChanged):
+            validate(source, **{option: True})
+    with pytest.raises(InterfaceChanged):
+        sampling.entry(source, "probe", 8, 9, varying=varying)
+
+    changes = [
+        ("OpCapability ImageQuery", ""),
+        ("OriginUpperLeft", "EarlyFragmentTests"),
+        ("%y ArrayStride 8", "%y ArrayStride 16"),
+        ("%float 2D 2 0 0", "%float 2D 1 0 0"),
+        ("%pf %b %zero %one", "%pf %b %one %zero"),
+        ("OpCompositeExtract %float %r 1", "OpCompositeExtract %float %r 0"),
+        ("OpStore %ox %xval", "OpStore %ox %yval"),
+        ("OpStore %oy %yval", "OpStore %oy %s"),
+        ("OpStore %oy %yval", "OpStore %oy %yval\nOpStore %i %s"),
+        (
+            "%r = OpImageQueryLod",
+            "%other = OpImageQueryLod %v2 %sampler %coord\n%r = OpImageQueryLod",
+        ),
+        (
+            "%r = OpImageQueryLod",
+            "%other = OpImageSampleImplicitLod %v %sampler %coord\n%r = OpImageQueryLod",
+        ),
+    ]
+    if varying:
+        assert validate(source.replace("%s %ux", "%ux %s"))
+        changes += [("%sx %ty", "%ty %sx"), ("%s %ux", "%s %uy"), ("%s %ux", "%t %ux")]
+    else:
+        changes.append(("%v2 %s %t", "%v2 %t %s"))
+    for original, changed in changes:
+        assert source.count(original) == 1
+        with pytest.raises(InterfaceChanged):
+            validate(source.replace(original, changed))
 
 
 @pytest.mark.parametrize(

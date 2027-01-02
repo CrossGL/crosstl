@@ -1,5 +1,6 @@
-"""Compare Rust color and shadow samples at both mip levels."""
+"""Compare Rust color samples, shadow comparisons and LOD queries on Vulkan."""
 
+import math
 import struct
 from functools import cache
 from typing import NamedTuple, Optional
@@ -30,6 +31,11 @@ class _Method(NamedTuple):
     projected: bool = False
     combined: bool = False
     shadow: bool = False
+    query: bool = False
+
+    @property
+    def profile(self):
+        return rustgpu.FRAGMENT_QUERY if self.query else rustgpu.FRAGMENT_CORE
 
     @property
     def resources(self):
@@ -39,6 +45,8 @@ class _Method(NamedTuple):
 
     @property
     def texture(self):
+        if self.query:
+            return "textureQueryLod"
         return "textureProj" if self.projected else "texture"
 
     @property
@@ -58,7 +66,7 @@ class _Method(NamedTuple):
                 inputs = (*self.resources, _UV, _FLOAT)
                 counterpart = (_SHADOW, _XYZ)
         else:
-            result = _RGBA
+            result = _UV.type if self.query else _RGBA
             position = _XYZ if self.projected else _UV
             inputs = (*self.resources, position)
             counterpart = (_SAMPLER, position)
@@ -74,6 +82,7 @@ class _Method(NamedTuple):
 
 
 _METHODS = {
+    "Image::query_lod": _Method(".query_lod", query=True),
     "Image::sample": _Method(".sample"),
     "SampledImage::sample": _Method(".sample", combined=True),
     "Image::sample_bias": _Method(".sample_bias", _FLOAT),
@@ -100,6 +109,11 @@ _METHODS = {
 }
 
 
+def profile(name):
+    """The only device profile valid for both sides of this method."""
+    return _METHODS[name].profile
+
+
 def supports(feature, *, draw=False):
     return (
         feature.language == "rust"
@@ -110,7 +124,7 @@ def supports(feature, *, draw=False):
         and _METHODS[feature.name].matches(feature)
         and not feature.extension
         and not feature.note
-        and feature.target == (rustgpu.FRAGMENT_CORE if draw else "")
+        and feature.target == (profile(feature.name) if draw else "")
     )
 
 
@@ -125,7 +139,7 @@ def gradient(dialects, feature, *, crossgl=False):
         dialect = dialects["crossgl"]
         extra = "".join(f", fin[i + {i}u]" for i in range(2, width))
         bias = f", fin[i + {width}u]" if method.bias else ""
-        result = "float" if method.shadow else "vec4"
+        result = "float" if method.shadow else "vec2" if method.query else "vec4"
         sampler = "sampler2DShadow" if method.shadow else "sampler2D"
         return dialect.fragment(
             [("float", "fin"), (result, "outp")],
@@ -139,7 +153,7 @@ def gradient(dialects, feature, *, crossgl=False):
         )
     dialect = dialects["rust"]
     coord = "Vec3" if method.projected else "Vec2"
-    result = "f32" if method.shadow else "Vec4"
+    result = "f32" if method.shadow else "Vec2" if method.query else "Vec4"
     divisor = f", fin[i + {width - 1}]" if method.projected else ""
     arguments = ["coord"] if method.combined else ["*u1", "coord"]
     if method.shadow:
@@ -192,6 +206,22 @@ class _Draw(NamedTuple):
         return _FRAMES if self.divisor is None else _PROJECTED_FRAMES
 
 
+class _Lod(NamedTuple):
+    texels_per_pixel: float
+    relative: int
+    raw: Optional[int] = None
+    bias = divisor = None
+    shadow = False
+
+    @property
+    def frames(self):
+        return _FRAMES
+
+
+# A two-level view clamps only the first component. The raw LOD is
+# log2(texels per pixel), except for the implementation's lower bound
+# on uniform coordinates. Measure that with a separate GLSL fragment.
+_LODS = (_Lod(0, 0), _Lod(0.5, 0, -1), _Lod(1, 0, 0), _Lod(2, 1, 1), _Lod(4, 1, 2))
 _DRAWS = (_Draw(0), _Draw(2))
 # For each slope, change only the loaded bias to cross the mip boundary.
 _BIASED_DRAWS = (_Draw(0, 1), _Draw(1, 0), _Draw(1, 1), _Draw(2, 0), _Draw(2, -1))
@@ -213,6 +243,8 @@ _PROJECTED_BIAS = (
 
 
 def _schedule(method):
+    if method.query:
+        return _LODS
     if method.projected:
         schedule = _PROJECTED_BIAS if method.bias else _PROJECTED_DRAWS
     else:
@@ -223,12 +255,14 @@ def _schedule(method):
 
 
 def vertex(texels_per_pixel):
-    # Both gradients add (+1, -1) base texels at the covered pixel.
+    # Every nonzero gradient adds (+1, -1) base texels at the covered pixel.
     output = "layout(location = 0) out vec2 uv;" if texels_per_pixel else ""
     uv = {
         0: "",
+        0.5: "uv = p * 0.5 + vec2(0.1875, -0.3125);",
         1: "uv = p + vec2(0.125, -0.375);",
         2: "uv = p * 2.0 - vec2(0.0, 0.5);",
+        4: "uv = p * 4.0 - vec2(0.25, 0.75);",
     }[texels_per_pixel]
     return f"""#version 450
 {output}
@@ -323,9 +357,12 @@ def _texel(frame, draw):
     return (x % 4) >> draw.level, (y % 4) >> draw.level
 
 
-def _value(frame, draw):
+def _value(frame, draw, reference=None):
     from tests.conformance import glsl_resources
 
+    if isinstance(draw, _Lod):
+        raw = reference[1] if draw.raw is None else draw.raw
+        return struct.pack("<2f", draw.relative, raw) + b"\xa5" * 8
     x, y = _texel(frame, draw)
     level = draw.level
     index = y * (4 >> level) + x
@@ -354,7 +391,7 @@ def _failure(message):
     return {"outcome": "unavailable", "message": message}
 
 
-def _compile(folder, source, bindings, varying, biased, projected, shadow):
+def _compile(folder, source, bindings, varying, method):
     from tests.conformance.interface import InterfaceChanged
 
     from . import vulkan_sample_interface
@@ -368,7 +405,7 @@ def _compile(folder, source, bindings, varying, biased, projected, shadow):
     binary, assembly = folder / "probe.spv", folder / "probe.spvasm"
     (folder / "probe.rs").write_text(source)
     compiled = validators.compile_rust(
-        "fragment", rustgpu.FRAGMENT_CORE, ["probe.rs", "--out-dir", "."], str(folder)
+        "fragment", method.profile, ["probe.rs", "--out-dir", "."], str(folder)
     )
     if not compiled.accepted or not binary.is_file():
         return None, _failure(
@@ -382,9 +419,10 @@ def _compile(folder, source, bindings, varying, biased, projected, shadow):
             assembly.read_text(),
             *bindings,
             varying=varying,
-            biased=biased,
-            projected=projected,
-            shadow=shadow,
+            biased=bool(method.bias),
+            projected=method.projected,
+            shadow=method.shadow,
+            query=method.query,
         )
     except InterfaceChanged as error:
         return None, _failure(str(error))
@@ -393,15 +431,22 @@ def _compile(folder, source, bindings, varying, biased, projected, shadow):
 
 def _difference(draw, frame, name, expected, actual):
     # Prioritize a guard violation even when the texel itself also diverged.
-    size = 4 if draw.shadow else 16
+    size = 8 if isinstance(draw, _Lod) else 4 if draw.shadow else 16
     guard = name == "output.bin" and actual[size:] != expected[size:]
     start = size if guard else 0
     offset = next(i for i in range(start, len(actual)) if actual[i] != expected[i]) // 4
     word = slice(4 * offset, 4 * offset + 4)
-    reference = f"reference {frame[3]}, " if draw.shadow else ""
+    if isinstance(draw, _Lod):
+        context = f"LOD query, slope {draw.texels_per_pixel}, seed {frame[2]}, "
+    else:
+        context = (
+            f"Mip {draw.level}, texel {_texel(frame, draw)}, seed {frame[2]}, "
+            f"slope {draw.texels_per_pixel}, bias {draw.bias}, divisor {draw.divisor}, "
+        )
+        if draw.shadow:
+            context += f"reference {frame[3]}, "
     reason = (
-        f"Mip {draw.level}, texel {_texel(frame, draw)}, seed {frame[2]}, "
-        f"slope {draw.texels_per_pixel}, bias {draw.bias}, divisor {draw.divisor}, {reference}"
+        f"{context}"
         f"{name} word {offset} expected {int.from_bytes(expected[word], 'little'):#010x}, "
         f"observed {int.from_bytes(actual[word], 'little'):#010x}"
     )
@@ -416,7 +461,7 @@ def _difference(draw, frame, name, expected, actual):
     )
 
 
-def _readback(runtime, launches, results, *, schedule=_DRAWS):
+def _readback(runtime, launches, results, *, schedule=_DRAWS, reference=None):
     """Require all storage and color readbacks on one device before judging a mismatch."""
     import numpy as np
 
@@ -450,12 +495,16 @@ def _readback(runtime, launches, results, *, schedule=_DRAWS):
         ):
             return None, _failure("Unexpected sampling device")
         identity = result["device"], result["api"]
+        if isinstance(draw, _Lod) and (not reference or identity != reference[0]):
+            return None, _failure(
+                "Missing a verified GLSL LOD query on the same device"
+            )
         if device is not None and device != identity:
             return None, _failure("The sampling draws used different Vulkan devices")
         device = identity
         for name, expected in (
             ("input.bin", _coordinates(frame, draw)),
-            ("output.bin", _value(frame, draw) + _GUARD),
+            ("output.bin", _value(frame, draw, reference) + _GUARD),
             ("pixels.bin", _PIXELS),
         ):
             path = job.parent / name
@@ -474,6 +523,74 @@ def _readback(runtime, launches, results, *, schedule=_DRAWS):
     )
 
 
+def _query_fixture(root, fixture, varying):
+    """Compile a separate implementation of the LOD query for this device."""
+    from tests.conformance import vulkan_resources as resources
+    from tests.conformance.interface import InterfaceChanged
+
+    path = root / ("lod-varying.frag" if varying else "lod-fixed.frag")
+    source = f"""#version 450
+layout(set = 0, binding = 0, std430) readonly buffer Input {{ float fin[]; }};
+layout(set = 0, binding = 1, std430) buffer Output {{ vec2 outp[]; }};
+layout(set = 0, binding = 8) uniform texture2D t;
+layout(set = 0, binding = 9) uniform sampler s;
+layout(location = 0) out vec4 color;
+{"layout(location = 0) in vec2 uv;" if varying else ""}
+void main() {{
+    vec2 p = vec2(fin[0], fin[1]){" + uv" if varying else ""};
+    outp[0] = textureQueryLod(sampler2D(t, s), p);
+    color = vec4(0.0);
+}}
+"""
+    binary, reason = fixture(path, source)
+    if not binary:
+        return None, _failure(reason)
+    command = validators.command("spirv-dis")
+    if not command:
+        return None, _failure("The LOD reference requires spirv-dis")
+    assembly = path.with_suffix(".spvasm")
+    result = validators.run([*command, "--raw-id", binary, "-o", assembly], str(root))
+    if not result.accepted or not assembly.is_file():
+        return None, _failure(f"Cannot inspect GLSL LOD reference\n{result.log[:400]}")
+    text = assembly.read_text()
+    try:
+        records = resources.declarations(text)
+    except InterfaceChanged as error:
+        return None, _failure(str(error))
+    images = [word for word in text.split() if word.startswith("OpImage")]
+    layout = [(r["set"], r["binding"], r["type"], r["count"]) for r in records]
+    if (
+        images != ["OpImageQueryLod"]
+        or layout != [(0, 8, resources.SAMPLED, 1), (0, 9, resources.SAMPLER, 1)]
+        or records[0]["dimension"] != "2D"
+        or records[0]["format"] != "rgba32f"
+        or any(r.get("compares") for r in records)
+    ):
+        return None, _failure("Expected one GLSL LOD query on a sampled 2D image")
+    return (binary, "main", records), {}
+
+
+def _query_reference(runtime, draws, results):
+    """Accept a finite lower bound only after every GLSL draw passes."""
+    if not draws:
+        return None
+    job = draws[0][2]
+    result = results.get(job)
+    path = job.parent / "output.bin"
+    if (
+        not isinstance(result, dict)
+        or not path.is_file()
+        or path.stat().st_size != 16 + len(_GUARD)
+    ):
+        return None
+    relative, raw = struct.unpack_from("<If", path.read_bytes())
+    if relative != 0 or not math.isfinite(raw) or raw >= -1:
+        return None
+    reference = ((result.get("device"), result.get("api")), raw)
+    words, _ = _readback(runtime, draws, results, schedule=_LODS, reference=reference)
+    return reference if words is not None else None
+
+
 def run(items, runtime, device, root, fixture):
     """Reuse immutable binaries only. Each frame gets fresh texture and storage data."""
     from tests.conformance import runtimes, vulkan_draw
@@ -485,34 +602,14 @@ def run(items, runtime, device, root, fixture):
 
     @cache
     def triangle(rate):
-        return fixture(
-            root / ("base.vert", "unit.vert", "gradient.vert")[rate], vertex(rate)
-        )
+        name = {0: "base", 0.5: "half", 1: "unit", 2: "gradient", 4: "four"}[rate]
+        return fixture(root / f"{name}.vert", vertex(rate))
 
-    def stage(row, side, label):
-        pairs = (row.sources, row.companion_sources)
-        if not supports(row.feature, draw=True) or any(
-            not pair or len(pair) != 2 or not all(pair) for pair in pairs
-        ):
-            return _failure("Missing a validated original or gradient program")
-        bindings = layout(row.feature.name, row.direction if side else "native")
+    def enqueue(label, method, program):
         draws = []
-        method = _METHODS[row.feature.name]
         schedule = _schedule(method)
         for draw in schedule:
-            varying = bool(draw.texels_per_pixel)
-            source = row.companion_sources if varying else row.sources
-            key = (
-                source[side],
-                bindings,
-                varying,
-                bool(method.bias),
-                method.projected,
-                method.shadow,
-            )
-            if key not in modules:
-                modules[key] = _compile(root / f"module-{len(modules)}", *key)
-            assembled, problem = modules[key]
+            assembled, problem = program(bool(draw.texels_per_pixel))
             if not assembled:
                 return problem
             fixed, reason = triangle(draw.texels_per_pixel)
@@ -536,6 +633,36 @@ def run(items, runtime, device, root, fixture):
         launches[label] = schedule, draws
         return {}
 
+    @cache
+    def stage_reference():
+        @cache
+        def program(varying):
+            return _query_fixture(root, fixture, varying)
+
+        return enqueue("lod-reference", _METHODS["Image::query_lod"], program)
+
+    def stage(row, side, label):
+        pairs = (row.sources, row.companion_sources)
+        if not supports(row.feature, draw=True) or any(
+            not pair or len(pair) != 2 or not all(pair) for pair in pairs
+        ):
+            return _failure("Missing a validated original or gradient program")
+        bindings = layout(row.feature.name, row.direction if side else "native")
+        method = _METHODS[row.feature.name]
+        if method.query:
+            problem = stage_reference()
+            if problem:
+                return problem
+
+        def program(varying):
+            source = row.companion_sources if varying else row.sources
+            key = source[side], bindings, varying, method
+            if key not in modules:
+                modules[key] = _compile(root / f"module-{len(modules)}", *key)
+            return modules[key]
+
+        return enqueue(label, method, program)
+
     for index, row in items:
         for side, role in enumerate(("native", "translated")):
             label = f"{index:05d}-{role}"
@@ -544,9 +671,13 @@ def run(items, runtime, device, root, fixture):
         jobs = [path for _, draws in launches.values() for _, _, path in draws]
         replies = runtimes.execute(device, jobs, root)
         results = dict(zip(jobs, replies)) if len(replies) == len(jobs) else {}
+        reference = None
+        if "lod-reference" in launches:
+            _, controls = launches.pop("lod-reference")
+            reference = _query_reference(runtime, controls, results)
         for label, (schedule, draws) in launches.items():
             outputs[label], records[label] = _readback(
-                runtime, draws, results, schedule=schedule
+                runtime, draws, results, schedule=schedule, reference=reference
             )
     found = {}
     for index, _ in items:

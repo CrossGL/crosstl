@@ -664,7 +664,7 @@ def _graphics_sources(result: Result, native: str, translated: str) -> Result:
 
 def _sample_sources(row, native, translated):
     """Preserve both ordinary Rust checks before selecting the device profile."""
-    profile = rustgpu.FRAGMENT_CORE
+    profile = vulkan_sampling.profile(row.feature.name)
     for role, source in (("native", native), ("translated", translated)):
         checked = _validated("rust", source, "fragment", "", profile)
         if not checked.accepted:
