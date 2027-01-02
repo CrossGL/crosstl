@@ -17,6 +17,7 @@ from . import (
     entries,
     execution,
     gles_extensions,
+    gles_opencl_calls,
     glsl_fences,
     linking,
     lowering,
@@ -43,7 +44,7 @@ from . import (
     wgsl_samples,
 )
 from .features.spirv import is_core
-from .model import PAIR, Feature, Result, kept_folder
+from .model import PAIR, DirectCompute, Feature, Result, kept_folder
 from .opencl_compute import output_difference as opencl_output_difference
 from .semantic import identify, instructions, lower
 
@@ -609,6 +610,14 @@ def _with_sources(
                 result, unrun="Sampling requires both original Rust compiler checks"
             )
         return _sample_sources(result, native, translated)
+    if gles_opencl_calls.direct(result.feature):
+        if not original or not original.accepted or not generated.accepted:
+            return result
+        return replace(
+            result,
+            sources=(native, translated),
+            direct=DirectCompute(result.feature, native),
+        )
     row = _graphics_sources(result, native, translated)
     if execution.opengl_sampler_pairs.direct(row):
         return _sampler_draw(row)
@@ -919,7 +928,9 @@ def run_output(feature: Feature, language: str) -> Result:
             if language == "spirv":
                 native = spirv_input.build(feature)
             elif reference and (
-                glsl_fences.applies(feature) or vulkan_sampling.supports(feature)
+                glsl_fences.applies(feature)
+                or vulkan_sampling.supports(feature)
+                or gles_opencl_calls.direct(feature)
             ):
                 # Use exactly the program that supplied the successful compiler verdict.
                 native = reference

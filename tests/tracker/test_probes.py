@@ -687,6 +687,61 @@ def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, 
     assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
 
 
+@pytest.mark.parametrize(
+    "name,category,group",
+    [
+        (
+            "invocation-id-in-helper",
+            "compute",
+            "OpFunctionCall BuiltIn.GlobalInvocationId",
+        ),
+        ("buffer-in-helper", "resource", "OpFunctionCall StorageClass.StorageBuffer"),
+        (
+            "buffer-element-argument",
+            "resource",
+            "OpFunctionCall OpAccessChain StorageClass.StorageBuffer",
+        ),
+    ],
+)
+def test_pocl_helper_mismatch_requires_the_direct_profile_and_device(
+    name, category, group
+):
+    device = "opencl-pocl"
+    reason = f"on {device}, native OpenCL helper result differs from the expected output\nNative word 1 is 0x00000000, expected 0x41400000."
+    failed = _supported(name, category=category, group=group, unrun=[reason])
+
+    def scan(**changes):
+        return _rows(
+            *(
+                _row(failed | changes, language="opencl", direction=d)
+                for d in ("input", "output")
+            )
+        )
+
+    (finding,) = scan().findings
+    assert finding.key == "probe/opencl/runtime/opencl-pocl" and finding.weight == 2
+    assert reason in finding.body
+    issue = _issue(finding)
+    assert not _plan(scan(), issue)
+    assert not _matrix(_runtime_cell("opencl", failed)).findings
+    assert not scan(category="function").findings
+    assert not scan(group="other").findings
+    assert not scan(unrun=[reason.replace(device, "vulkan-lavapipe")]).findings
+    assert not scan(runtime=device).findings
+    assert not _plan(scan(unrun=[]), issue)
+    assert not _plan(scan(unrun=[], runtime="vulkan-lavapipe"), issue)
+    partial = _rows(
+        _row(
+            failed | {"runtime": device, "unrun": []},
+            language="opencl",
+            direction="input",
+        ),
+        _row(failed | {"unrun": []}, language="opencl", direction="output"),
+    )
+    assert all(action.kind != "close" for action in _plan(partial, issue))
+    assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
+
+
 def _matrix(*cells):
     return probes.matrix(
         coverage_report() | {"matrix": {"commit": "m"}, "pairs": cells}, "o/r"

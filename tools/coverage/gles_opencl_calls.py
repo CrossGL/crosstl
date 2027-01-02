@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import re
 
+from .model import DirectCompute, Feature
+
+MISMATCH = "native OpenCL helper result differs from the expected output"
+
 GROUPS = {
     "compute": "ExecutionModel.GLCompute",
     "invocation-id-in-helper": "OpFunctionCall BuiltIn.GlobalInvocationId",
@@ -12,6 +16,7 @@ GROUPS = {
         "OpFunctionCall OpAccessChain StorageClass.StorageBuffer"
     ),
 }
+_HELPERS = {"invocation-id-in-helper", "buffer-in-helper", "buffer-element-argument"}
 
 
 def category(name):
@@ -20,6 +25,52 @@ def category(name):
     if name == "invocation-id-in-helper":
         return "compute"
     return "resource"
+
+
+def direct(feature):
+    """The copy already has a direct host. Only the helpers need this layout."""
+    return feature.language == "opencl" and feature.name in _HELPERS
+
+
+def checked(name, group):
+    return isinstance(name, str) and name in _HELPERS and group == GROUPS[name]
+
+
+def accepts(row, _kernel):
+    from .execution import THREADS
+
+    f = row.feature
+    if (
+        THREADS != 64
+        or not checked(f.name, f.group)
+        or f != Feature("opencl", category(f.name), f.name, None, group=f.group)
+        or row.direction not in ("input", "output")
+        or row.validator != "clang"
+        or row.validation_timeout
+        or row.into
+        or row.reference
+        or row.partner_target
+        or row.storage_offset
+        or row.storage_format
+        or len(row.sources) != 2
+    ):
+        return False
+    native, translated = row.sources
+    # The runner retains the exact native kernel accepted by Clang.
+    if row.direct != DirectCompute(f, native):
+        return False
+    if f.name == "buffer-element-argument":
+        # Direct kernels take an explicit global pointer. Inspect redundant
+        # grouping around &outp[i] without admitting (&outp)[i].
+        if "void grow(__global float* x," not in translated:
+            return False
+        translated = translated.replace("grow((&outp[i]), ", "grow(&outp[i], ")
+    return safe(translated, f.name, "opencl", native)
+
+
+def prepare(name):
+    operand, expected = samples(name)
+    return [operand], expected
 
 
 def input_name(name):
