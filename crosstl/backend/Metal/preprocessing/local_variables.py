@@ -4,6 +4,7 @@ import re
 from typing import (
     Any,
     Dict,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -37,12 +38,7 @@ class MetalLocalVariableMixin:
     ) -> Dict[str, List[Tuple[int, int, int]]]:
         shadows: Dict[str, List[Tuple[int, int, int]]] = {}
         lexical_scopes = self._find_lexical_brace_scopes(body)
-        search_start = 0
-        for statement in self._iter_simple_declarations(body):
-            statement_start = body.find(statement, search_start)
-            if statement_start == -1:
-                continue
-            search_start = statement_start + len(statement)
+        for statement_start, statement in self._positioned_simple_declarations(body):
             name = self._declared_local_name(statement)
             if name is None:
                 continue
@@ -96,10 +92,14 @@ class MetalLocalVariableMixin:
         return names
 
     def _iter_simple_declarations(self, body: str) -> List[str]:
+        return [text for _, text in self._positioned_simple_declarations(body)]
+
+    def _positioned_simple_declarations(self, body: str) -> Iterator[Tuple[int, str]]:
+        # Carry the exact start. Looking up the text later can find a copy
+        # inside a comment or a loop condition before the real declaration.
         # Yield candidate declaration statements: the text since the previous
         # statement/scope boundary up to each top-level (relative) `;` or the
         # initializer clauses of `for (...)` headers.
-        statements: List[str] = []
         i = 0
         n = len(body)
         segment_start = 0
@@ -132,9 +132,8 @@ class MetalLocalVariableMixin:
                 if _keyword_before(body, segment_start, i, "for") is not None:
                     close = self._find_matching_delimiter(body, i, "(", ")")
                     if close is not None:
-                        header = body[i + 1 : close]
-                        first_clause = header.split(";", 1)[0]
-                        statements.append(first_clause)
+                        end = body.find(";", i + 1, close)
+                        yield i + 1, body[i + 1 : close if end < 0 else end]
                         i = close + 1
                         segment_start = i
                         continue
@@ -155,14 +154,13 @@ class MetalLocalVariableMixin:
                         i = close + 1
                         continue
             if paren_depth == 0 and ch in ";{}":
-                statements.append(body[segment_start:i])
+                yield segment_start, body[segment_start:i]
                 i += 1
                 segment_start = i
                 continue
             i += 1
         if segment_start < n:
-            statements.append(body[segment_start:n])
-        return statements
+            yield segment_start, body[segment_start:n]
 
     def _declared_local_name(self, statement: str) -> Optional[str]:
         # Recognize `Type name`, `Type name = ...`, `Type name(...)` where the

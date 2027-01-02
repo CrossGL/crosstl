@@ -437,12 +437,9 @@ class MetalLocalDeclarationMixin:
         self, code: str, owner_start: int, owner_end: int
     ) -> Iterator[Tuple[int, str, _MetalDataMember]]:
         owner_text = code[owner_start:owner_end]
-        search_start = 0
-        for statement in self._iter_simple_declarations(owner_text):
-            relative_start = owner_text.find(statement, search_start)
-            if relative_start == -1:
-                continue
-            search_start = relative_start + len(statement)
+        for relative_start, statement in self._positioned_simple_declarations(
+            owner_text
+        ):
             declaration_offset = 0
             # Preserved ``#include``/``#pragma`` lines do not end in a
             # semicolon, so the simple-declaration iterator can return them
@@ -511,12 +508,9 @@ class MetalLocalDeclarationMixin:
         replacements: List[Tuple[int, int, str]] = []
         for owner_start, owner_end in sorted(owner_spans):
             owner_text = code[owner_start:owner_end]
-            search_start = 0
-            for statement in self._iter_simple_declarations(owner_text):
-                relative_start = owner_text.find(statement, search_start)
-                if relative_start == -1:
-                    continue
-                search_start = relative_start + len(statement)
+            for relative_start, statement in self._positioned_simple_declarations(
+                owner_text
+            ):
                 stripped = statement.strip()
                 if not stripped:
                     continue
@@ -745,12 +739,7 @@ class MetalLocalDeclarationMixin:
     ) -> str:
         replacements: List[Tuple[int, int, str]] = []
         local_aliases = self._local_type_alias_shadow_scopes(body)
-        search_start = 0
-        for statement in self._iter_simple_declarations(body):
-            statement_start = body.find(statement, search_start)
-            if statement_start == -1:
-                continue
-            search_start = statement_start + len(statement)
+        for statement_start, statement in self._positioned_simple_declarations(body):
             if self._declaration_is_type_alias(statement):
                 continue
             name = self._declared_local_name(statement)
