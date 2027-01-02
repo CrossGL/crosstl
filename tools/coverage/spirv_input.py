@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from . import constructs, lanes, lowering, probes, semantic, validators
 from .dialect import ProbeError
@@ -121,6 +123,21 @@ def source_language(feature: Feature) -> str:
     return "glsl"
 
 
+# Only the generated GLSL input is common across targets. Every translation
+# still checks its own spelling, required instruction and target compiler.
+_ASSEMBLIES = ContextVar("glsl_assemblies", default=None)
+
+
+@contextmanager
+def reuse_glsl():
+    """Keep successful assemblies local to one serial run or one worker batch."""
+    token = _ASSEMBLIES.set({})
+    try:
+        yield
+    finally:
+        _ASSEMBLIES.reset(token)
+
+
 def _lowered(
     feature: Feature, language: str, uniforms: bool = False
 ) -> tuple[str, probes.Probe]:
@@ -128,6 +145,13 @@ def _lowered(
     (:mod:`.uniform_probes`), and the probe; raises :class:`ProbeError` when the reference compiler rejects it.
     """
     probe = probes.build(feature, language, uniforms=uniforms)
+    assemblies = _ASSEMBLIES.get() if language == "glsl" else None
+    if assemblies is not None:
+        # The stage also fixes glslang's target environment. Keep the exact
+        # input text, entry and storage shape, even for equally named probes.
+        key = (feature.stage, probe.entry, uniforms, probe.source)
+        if key in assemblies:
+            return assemblies[key], probe
     # DXC and slangc drop the resources a shader never reads unless told to keep them, as the execution harness has
     # them do. slangc's debug instructions are no part of the SPIR-V a project ships.
     assembly, log = lowering.lower(
@@ -144,6 +168,8 @@ def _lowered(
         raise ProbeError(
             f"{compiler} rejects the {language.upper()} probe: {validators.first_error(log)}"
         )
+    if assemblies is not None:
+        assemblies[key] = assembly
     if language == FALLBACK:
         assembly = lowering.without_unused_counters(assembly)
     return assembly, probe
