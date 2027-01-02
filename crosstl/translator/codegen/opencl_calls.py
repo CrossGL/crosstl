@@ -67,7 +67,7 @@ class OpenCLCallMixin:
                     pointer = self._pointer_reference(argument, pointer, t, before)
                 texts.append(pointer)
             elif mode in ("in", "copy"):
-                texts.append(self._value_argument(name, argument, t))
+                texts.append(self._value_argument(name, argument, parameter))
             else:
                 space = self.reference_spaces.get((name, source_name), "")
                 texts.append(
@@ -107,7 +107,8 @@ class OpenCLCallMixin:
         before.append(f"{copy} = {text}")
         return f"&{copy}"
 
-    def _value_argument(self, name, argument, t):
+    def _value_argument(self, name, argument, parameter):
+        source_name, _, t, mode = parameter
         if t.kind != "array":
             return self.typed(argument, t)
         text, source = self.expression(argument)
@@ -122,16 +123,49 @@ class OpenCLCallMixin:
             )
         symbol = self.lookup(root.name) if isinstance(root, A.IdentifierNode) else None
         if symbol is not None and symbol.kind in ("constant", "uniform"):
-            # An array parameter is a pointer to private memory, which __constant memory is not.
+            # Neither local nor generic pointers can address __constant memory.
             refuse(
                 f"function: an array in __constant memory is passed to '{name}' by value"
             )
+        key = name, source_name
+        if symbol is not None and symbol.kind == "array_input":
+            self.forwarded_references.setdefault(self.current_function, set()).add(
+                (root.name, key)
+            )
+        else:
+            shared = symbol is not None and symbol.kind == "shared"
+            if shared and mode == "in" and root.name in self.captures[name]:
+                # Captures include those of callees. A separate reference to the
+                # same storage could change the value before the helper reads it.
+                refuse(
+                    f"function: shared array '{source_name}' of '{name}' may alias a write"
+                )
+            self._record_reference_space(key, "__local" if shared else "")
         return text
 
+    def _array_parameter_space(self, name, source, mode):
+        """An unqualified array formal decays to a private pointer, even with generic addresses enabled."""
+        space = self.reference_spaces.get((name, source), "")
+        if space == "":
+            return ""
+        if mode == "in":
+            # Direct writes use the existing private copy. Do not lend a shared array
+            # when the callee might also write through another path to its storage.
+            if self.pointer_writes is None:
+                self.pointer_writes = written_pointer_parameters(self.functions)
+            if any(
+                other_mode != "copy" and (name, index) in self.pointer_writes
+                for index, (_, _, _, other_mode) in enumerate(self.signatures[name][1])
+            ):
+                refuse(
+                    f"function: shared array '{source}' of '{name}' may alias a write"
+                )
+        return space or "__generic"
+
     def _record_reference_space(self, key, actual):
-        """A parameter keeps its space only if all calls agree."""
+        """An empty space denotes private storage. Conflicting calls require a generic address."""
         if self.inferred_reference_spaces.setdefault(key, actual) != actual:
-            self.inferred_reference_spaces[key] = ""
+            self.inferred_reference_spaces[key] = None
 
     def _finish_reference_spaces(self, callee_order):
         # The callers of a helper must agree before it can forward an address.
