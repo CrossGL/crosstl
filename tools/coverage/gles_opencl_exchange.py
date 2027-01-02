@@ -1,11 +1,11 @@
-"""Generate the two-invocation ES and OpenCL C shared-memory companions."""
+"""Generate two-invocation shared-memory companions for ES, CrossGL and OpenCL C."""
 
 from . import gles_shared
 
 
 def companion(name, dialect):
     """Each lane writes its own tile element and waits before reading the other."""
-    if dialect.language == "gles":
+    if dialect.language in ("gles", "crossgl"):
         return gles_shared.source(name, dialect)
 
     from .templates.statements import c_text

@@ -17,13 +17,15 @@ from . import (
     entries,
     execution,
     gles_extensions,
-    gles_opencl_calls,
+    gles_opencl_exchange,
     gles_opencl_ids,
+    gles_opencl_shared,
     glsl_fences,
     linking,
     lowering,
     metal_reflection,
     opencl_atomics,
+    opencl_compute,
     opencl_fp64,
     opencl_image_queries,
     opencl_image_texels,
@@ -46,7 +48,6 @@ from . import (
 )
 from .features.spirv import is_core
 from .model import PAIR, DirectCompute, Feature, Result, kept_folder
-from .opencl_compute import output_difference as opencl_output_difference
 from .semantic import identify, instructions, lower
 
 OUTPUT_BACKENDS = {
@@ -582,9 +583,14 @@ def _check_glsl_fence(result: Result, text: str, *, native: bool) -> Result | No
 
 
 def _opencl_workgroup(direct: DirectCompute, direction: str) -> DirectCompute:
-    """Keep the original checked row and independently port the 4 by 2 program."""
+    """Keep the original checked row and independently port the second workgroup program."""
     f = direct.feature
-    native = gles_opencl_ids.larger_group(direct, "opencl")
+    exchange = f.name in gles_opencl_shared.GROUPS
+    native = (
+        gles_opencl_exchange.companion(f.name, probes.DIALECTS["opencl"])
+        if exchange
+        else gles_opencl_ids.larger_group(direct, "opencl")
+    )
     if not native:
         return replace(direct, error="missing workgroup layout or address")
     _keep(f, direction, "opencl", "workgroup.cl", native)
@@ -598,7 +604,11 @@ def _opencl_workgroup(direct: DirectCompute, direction: str) -> DirectCompute:
             translated = translate(source, ".cgl", "opencl", "cgl")
         else:
             probe = _row_probe(f, "crossgl")
-            source = gles_opencl_ids.larger_group(probe, "crossgl")
+            source = (
+                gles_opencl_exchange.companion(f.name, probes.DIALECTS["crossgl"])
+                if exchange
+                else gles_opencl_ids.larger_group(probe, "crossgl")
+            )
             if not source:
                 return replace(
                     direct, error="missing CrossGL workgroup layout or address"
@@ -611,7 +621,9 @@ def _opencl_workgroup(direct: DirectCompute, direction: str) -> DirectCompute:
     check = _validated("opencl", translated, "compute")
     if not check.accepted:
         return replace(direct, error=f"target compiler: {check.log}")
-    return replace(direct, companion=(native, translated))
+    # The two reference sources also bound the translated memory accesses.
+    templates = (direct.source, native) if exchange else ()
+    return replace(direct, companion=(native, translated), target_templates=templates)
 
 
 def _with_sources(
@@ -632,7 +644,7 @@ def _with_sources(
         if result.feature.language == "gles":
             return _es_fence_exchange(replace(result, sources=(native, translated)))
     if result.feature.language == "opencl" and (
-        detail := opencl_output_difference(native, translated, result.feature)
+        detail := opencl_compute.output_difference(native, translated, result.feature)
     ):
         prefix = "after the round trip: " if result.direction == "input" else ""
         return replace(
@@ -644,11 +656,11 @@ def _with_sources(
                 result, unrun="Sampling requires both original Rust compiler checks"
             )
         return _sample_sources(result, native, translated)
-    if gles_opencl_calls.direct(result.feature):
+    if opencl_compute.retain_source(result.feature):
         if not original or not original.accepted or not generated.accepted:
             return result
         direct = DirectCompute(result.feature, native)
-        if result.feature.name in gles_opencl_calls.WORKGROUPS:
+        if opencl_compute.companion_label(result.feature.name):
             direct = _opencl_workgroup(direct, result.direction)
         return replace(result, sources=(native, translated), direct=direct)
     row = _graphics_sources(result, native, translated)
@@ -963,7 +975,7 @@ def run_output(feature: Feature, language: str) -> Result:
             elif reference and (
                 glsl_fences.applies(feature)
                 or vulkan_sampling.supports(feature)
-                or gles_opencl_calls.direct(feature)
+                or opencl_compute.retain_source(feature)
             ):
                 # Use exactly the program that supplied the successful compiler verdict.
                 native = reference
