@@ -1573,6 +1573,13 @@ match independent host calculations. The original and the companion
 translation then run unchanged with fresh inputs and guards. A missing
 barrier or an unrecognized access schedule leaves the comparison unmeasured.
 
+Direct OpenCL C storage checks compare every word of each record against
+the native kernel after checking the native result against the host. Read-only
+scalars, four-lane vectors, paired scalars, copies, nested records and arrays
+inside records have no unspecified padding. A shifted store fits in the trailing
+guard and fails the comparison. Layouts with three-lane vector padding stay
+outside this check.
+
 Seven direct OpenCL C image queries take one read-only image after the output
 buffer. The host checks the dimensions and channel format of two distinct images
 before dispatch. The 1D array has an explicit layer count. No query reads a
