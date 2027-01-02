@@ -21,6 +21,7 @@ from . import (
     compute_words,
     gles_opencl_calls,
     gles_opencl_ids,
+    gles_opencl_shared,
     opencl_atomics,
     opencl_bitcasts,
     opencl_conversions,
@@ -181,9 +182,30 @@ def output_difference(
     return ""
 
 
+def retain_source(feature):
+    """Use the exact program already checked by Clang."""
+    return gles_opencl_calls.direct(feature) or (
+        feature.language == "opencl" and feature.name in gles_opencl_shared.GROUPS
+    )
+
+
+def companion_label(name):
+    if name in gles_opencl_calls.WORKGROUPS:
+        return "4 by 2 workgroup"
+    if name in gles_opencl_shared.GROUPS:
+        return "two-lane exchange"
+    return ""
+
+
 def exact_words(name, group):
     """A direct comparison against independent host output words."""
-    for check in (opencl_float_vectors, opencl_fp64, gles_opencl_calls, *_IMAGES):
+    for check in (
+        opencl_float_vectors,
+        opencl_fp64,
+        gles_opencl_calls,
+        gles_opencl_shared,
+        *_IMAGES,
+    ):
         if check.checked(name, group):
             return check
     return None
@@ -199,8 +221,8 @@ def accepts(result: Result) -> bool:
     f = result.feature
     if check := exact_words(f.name, f.group):
         return check.accepts(result, _KERNEL)
-    if f.name in gles_opencl_calls.WORKGROUPS:
-        # A mislabeled query cannot fall back to a single generic launch.
+    if companion_label(f.name):
+        # A mislabeled workgroup probe cannot fall back to a single generic launch.
         return False
     if opencl_groups.checked(f.name, f.group):
         from . import execution
@@ -386,7 +408,10 @@ def _compare(queue, name, group, sources, started, *, storage_format="", compani
     subgroup = grouped and group in opencl_subgroups.OPERATIONS
     local_size = 1
     exact = exact_words(name, group)
-    grids = exact is gles_opencl_calls and name in gles_opencl_calls.WORKGROUPS
+    exchange = exact is gles_opencl_shared
+    grids = exchange or (
+        exact is gles_opencl_calls and name in gles_opencl_calls.WORKGROUPS
+    )
     if exact in _IMAGES:
         try:
             if exact is opencl_image_texels:
@@ -408,11 +433,17 @@ def _compare(queue, name, group, sources, started, *, storage_format="", compani
     elif grids:
         if len(companion) != 2:
             return {"unrun": "missing OpenCL workgroup comparison"}
-        operand = (
-            _input(name, group, "fin") if name in gles_opencl_ids.STANDALONE else None
-        )
-        values, original = gles_opencl_ids.samples(name, False, values=operand)
-        repeat, larger = gles_opencl_ids.samples(name, True, values=operand)
+        if exchange:
+            values, original = exact.samples(name, False)
+            repeat, larger = exact.samples(name, True)
+        else:
+            operand = (
+                _input(name, group, "fin")
+                if name in gles_opencl_ids.STANDALONE
+                else None
+            )
+            values, original = gles_opencl_ids.samples(name, False, values=operand)
+            repeat, larger = gles_opencl_ids.samples(name, True, values=operand)
         inputs, kind = [values], "uint"
         expected = np.concatenate((original, larger))
     elif exact:
@@ -495,7 +526,7 @@ def _compare(queue, name, group, sources, started, *, storage_format="", compani
                     companion[int(translation)],
                     [repeat],
                     initial,
-                    grid=gles_opencl_ids.GRID,
+                    grid=gles_opencl_ids.grid(name, True),
                 )
             else:
                 second = _dispatch(queue, source, [repeat], initial, local_size)
@@ -510,8 +541,8 @@ def _compare(queue, name, group, sources, started, *, storage_format="", compani
 
     def location(index):
         if grids:
-            shape = "1 by 1" if index < count else "4 by 2"
-            return f" {shape} workgroup, lane {index % count}."
+            shape = "1 by 1 workgroup" if index < count else companion_label(name)
+            return f" {shape}, lane {index % count}."
         if exact is opencl_image_texels:
             return exact.location(index, count, buffer_words)
         return ""
@@ -774,11 +805,7 @@ def run(items: list[tuple[int, Result]], root: Path, workers: int):
     jobs = []
     for i, row in items:
         sources = row.sources
-        if (
-            row.feature.name in gles_opencl_calls.WORKGROUPS
-            and row.direct
-            and row.direct.companion
-        ):
+        if companion_label(row.feature.name) and row.direct and row.direct.companion:
             sources = {"kernels": sources, "companion": row.direct.companion}
         elif row.storage_format:
             sources = {"kernels": sources, "storage_format": row.storage_format}

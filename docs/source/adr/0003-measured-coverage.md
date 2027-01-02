@@ -1554,6 +1554,14 @@ in the same direction. The second row of the grid distinguishes local X
 from the linear index. Both layouts need complete references and matching
 translations. They contribute one device comparison per feature.
 
+Six OpenCL C shared-memory profiles in both directions keep their original
+one-lane computation. In a second dispatch, each of two work-items writes
+its own element, waits at a local barrier and reads its peer's value. The
+loop adds a second barrier before reusing the tile. Both native grids must
+match independent host calculations. The original and the companion
+translation then run unchanged with fresh inputs and guards. A missing
+barrier or an unrecognized access schedule leaves the comparison unmeasured.
+
 Seven direct OpenCL C image queries take one read-only image after the output
 buffer. The host checks the dimensions and channel format of two distinct images
 before dispatch. The 1D array has an explicit layer count. No query reads a

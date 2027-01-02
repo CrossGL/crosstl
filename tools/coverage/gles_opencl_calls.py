@@ -46,24 +46,29 @@ def checked(name, group):
     )
 
 
-def accepts(row, kernel):
+def direct_profile(row, category):
+    """A checked direct OpenCL C launch with the original storage bindings."""
     from .execution import THREADS
 
     f = row.feature
-    if (
-        THREADS != 64
-        or not checked(f.name, f.group)
-        or f != Feature("opencl", category(f.name), f.name, None, group=f.group)
-        or row.direction not in ("input", "output")
-        or row.validator != "clang"
-        or row.validation_timeout
-        or row.into
-        or row.reference
-        or row.partner_target
-        or row.storage_offset
-        or row.storage_format
-        or len(row.sources) != 2
-    ):
+    return (
+        THREADS == 64
+        and f == Feature("opencl", category, f.name, None, group=f.group)
+        and row.direction in ("input", "output")
+        and row.validator == "clang"
+        and not row.validation_timeout
+        and not row.into
+        and not row.reference
+        and not row.partner_target
+        and not row.storage_offset
+        and not row.storage_format
+        and len(row.sources) == 2
+    )
+
+
+def accepts(row, kernel):
+    f = row.feature
+    if not checked(f.name, f.group) or not direct_profile(row, category(f.name)):
         return False
     native, translated = row.sources
     # The runner retains the exact native kernel accepted by Clang.

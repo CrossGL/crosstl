@@ -26,6 +26,7 @@ from tools.coverage import (
     gles_image_functions,
     gles_images,
     gles_opencl_calls,
+    gles_opencl_shared,
     gles_qualifiers,
     gles_samplers,
     gles_shared,
@@ -1297,6 +1298,8 @@ def _readback_failure(
         if exact and message == opencl_compute.native_mismatch(exact, probe.name):
             if exact is gles_opencl_calls:
                 return probe.category == exact.category(probe.name)
+            if exact is gles_opencl_shared:
+                return probe.category == "compute"
             return probe.category == "function"
         if message == "native atomic update did not produce the expected changes":
             from tools.coverage import opencl_atomics

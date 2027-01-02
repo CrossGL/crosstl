@@ -115,7 +115,6 @@ from . import (
     float_results,
     gles_compute,
     gles_from_opencl,
-    gles_opencl_calls,
     gles_shared,
     gles_vulkan,
     gles_vulkan_pairs,
@@ -3288,21 +3287,21 @@ def run(
             results[index] = result
         if result.outcome == "supported" and (
             hlsl_texels.accepts(result)
-            or (not result.into and gles_opencl_calls.direct(result.feature))
+            or (not result.into and opencl_compute.retain_source(result.feature))
         ):
             result = replace(
                 result, runtime="", withheld="", unrun="", runtime_failures={}
             )
             results[index] = result
             if (
-                result.feature.name in gles_opencl_calls.WORKGROUPS
+                (label := opencl_compute.companion_label(result.feature.name))
                 and "opencl" in direct
                 and result.direct
                 and result.direct.error
             ):
                 results[index] = replace(
                     result,
-                    unrun=f"on {opencl_compute.RUNTIME}, cannot verify 4 by 2 workgroup: {result.direct.error[:350]}",
+                    unrun=f"on {opencl_compute.RUNTIME}, cannot verify {label}: {result.direct.error[:350]}",
                 )
                 continue
         elif result.outcome == "supported" and rust_fences.direct(result):

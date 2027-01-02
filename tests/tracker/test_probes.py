@@ -719,6 +719,28 @@ def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, 
             "resource",
             "OpFunctionCall OpAccessChain StorageClass.StorageBuffer",
         ),
+        ("shared-memory", "compute", "StorageClass.Workgroup OpControlBarrier"),
+        (
+            "shared-memory-in-helper",
+            "compute",
+            "OpFunctionCall StorageClass.Workgroup OpControlBarrier",
+        ),
+        ("barrier-in-loop", "compute", "OpLoopMerge OpControlBarrier"),
+        (
+            "shared-vector-array",
+            "compute",
+            "StorageClass.Workgroup OpTypeVector OpControlBarrier",
+        ),
+        (
+            "shared-struct-array",
+            "compute",
+            "StorageClass.Workgroup OpTypeStruct OpControlBarrier",
+        ),
+        (
+            "shared-2d-array",
+            "compute",
+            "StorageClass.Workgroup OpTypeArray OpControlBarrier",
+        ),
     ],
 )
 def test_pocl_helper_mismatch_requires_the_direct_profile_and_device(
@@ -726,6 +748,8 @@ def test_pocl_helper_mismatch_requires_the_direct_profile_and_device(
 ):
     device = "opencl-pocl"
     label = "workgroup" if group.startswith("BuiltIn.") else "helper"
+    if group.endswith("OpControlBarrier"):
+        label = "shared-memory"
     reason = f"on {device}, native OpenCL {label} result differs from the expected output\nNative word 1 is 0x00000000, expected 0x41400000."
     failed = _supported(name, category=category, group=group, unrun=[reason])
 
@@ -743,10 +767,10 @@ def test_pocl_helper_mismatch_requires_the_direct_profile_and_device(
     issue = _issue(finding)
     assert not _plan(scan(), issue)
     assert not _matrix(_runtime_cell("opencl", failed)).findings
-    other = "helper" if label == "workgroup" else "workgroup"
-    assert not scan(
-        unrun=[reason.replace(f" {label} result", f" {other} result")]
-    ).findings
+    for other in {"helper", "workgroup", "shared-memory"} - {label}:
+        assert not scan(
+            unrun=[reason.replace(f" {label} result", f" {other} result")]
+        ).findings
     assert not scan(category="function").findings
     assert not scan(group="other").findings
     assert not scan(unrun=[reason.replace(device, "vulkan-lavapipe")]).findings
