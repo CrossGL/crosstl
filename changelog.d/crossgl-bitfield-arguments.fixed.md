@@ -1,0 +1,1 @@
+CrossGL now applies `bitfieldInsert` to every component when either data operand is a scalar. It diagnoses vector offsets and counts, matrix operands and mismatched vector widths in `bitfieldExtract` and `bitfieldInsert` before code generation.

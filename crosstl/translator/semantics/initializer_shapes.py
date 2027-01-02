@@ -98,6 +98,10 @@ def value_shape_walker(program, target):
 
 
 class ShapeWalker(ScopedWalker):
+    # Only the CrossGL checker knows which library overloads have a fixed
+    # result shape. Calls imported from other languages can be contextual.
+    fixed_vector_calls = {}
+
     def __init__(self, program, target):
         super().__init__(program)
         self.target = target
@@ -170,6 +174,16 @@ class ShapeWalker(ScopedWalker):
             if name in self.scope.functions:
                 returned = self.scope.functions[name]
                 return declared_shape(returned) if returned is not None else None
+            if (
+                name in self.fixed_vector_calls
+                and len(expr.arguments or ()) == self.fixed_vector_calls[name]
+                and name not in self.scope.structs
+                and not self.scope.is_declared(name)
+                and not expr.generic_args
+            ):
+                result = self.scope.infer(expr)
+                if result and result.lanes > 1:
+                    return _hub_shape(result)
             if (
                 name == "transpose"
                 and name not in self.defined
