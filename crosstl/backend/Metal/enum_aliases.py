@@ -73,12 +73,16 @@ def _without_alias(code, masked, scopes, enums, match):
     ):
         return None
     local = frame is not None and frame.namespace is None
-    if _is_declared(masked[frame.start : frame.end] if local else masked, name):
+    region = masked[frame.start : frame.end] if local else masked
+    if len(_declarations(region, name)) > 1:
         return None  # First comes the alias of a block in this one.
-    target = (
-        f"{owner}::{own}" if owner or separator or _is_declared(masked, own) else own
-    )
-    first = owner.partition("::")[0]
+    if separator or (owner and owner == origin and not local):
+        target = f"{owner}::{own}"
+    else:
+        target = _alias_target(masked, scopes, own, owner, origin, match.start())
+        if target is None:
+            return None
+    first = target.partition("::")[0] if "::" in target else ""
     edits = [(match.start(), match.end(), "")]
     end = frame.end if local else len(masked)
     for use in re.compile(rf"(?<![\w.]){name}\b").finditer(masked, match.end(), end):
@@ -120,15 +124,40 @@ def _path_start(masked, end):
     return end - len(path.group())
 
 
-def _is_declared(masked, name):
-    """Whether something else than the alias is called ``name``."""
+def _alias_target(masked, scopes, name, owner, origin, position):
+    """Use the type visible at the alias even if another type hides it at a later use."""
+    declarations = _declarations(masked, name)
+    if len(declarations) <= 1:
+        return f"{owner}::{name}" if owner else name
+    for declaration in declarations:
+        if declaration.start() >= position:
+            break
+        if declaration["type"] is not None:
+            continue  # A value, such as a parameter of another function.
+        frame = scopes.innermost(declaration.start())
+        if frame is None:
+            continue
+        if frame.namespace is None:
+            if frame.end > position:
+                return None  # A block-local type must stay in its block.
+        elif len(frame.namespace) > len(owner) and f"{origin}::".startswith(
+            f"{frame.namespace}::"
+        ):
+            owner = frame.namespace
+    return f"{owner}::{name}"
+
+
+def _declarations(masked, name):
+    """Declarations that can hide the alias or the enumeration it names."""
+    # Match the declaration first. Otherwise the typed-name branch
+    # consumes `class Word :` and then discards class as a qualifier.
     declared = re.compile(
-        rf"\b(?P<type>{_IDENT})[\s*&]+{name}\s*(?:[=;,)\[({{]|:(?!:))"
-        rf"|\b(?:struct|class|union|enum|typename|using|namespace)\s+{name}\b"
+        rf"\b(?:struct|class|union|enum|typename|using|namespace)\s+{name}\b"
+        rf"|\btypedef\b[^;{{}}]*\b{name}\s*(?=;|\[)"
+        rf"|\b(?P<type>{_IDENT})[\s*&]+{name}\s*(?:[=;,)\[({{]|:(?!:))"
     )
-    found = [
+    return [
         match
         for match in declared.finditer(masked)
         if match["type"] is None or match["type"] not in _BEFORE_TYPE
     ]
-    return len(found) > 1

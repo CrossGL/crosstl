@@ -111,6 +111,42 @@ def test_enumerations_from_function_constants(tmp_path, target):
             70003,
         ),
         (
+            "enum class Word : uint { item = 7 };"
+            "namespace a { using Selected = Word; }",
+            "using Word = ushort;",
+            4,
+            70003,
+        ),
+        (
+            "enum Word : ushort { item = 7 };"
+            "namespace a { typedef Word First; using Selected = First; }",
+            "typedef uint Word;",
+            2,
+            4467,
+        ),
+        (
+            "enum class Word : uint { item = 7 };"
+            "namespace a { using Word = ushort; using Selected = Word; }",
+            "using Word = uchar;",
+            2,
+            4467,
+        ),
+        (
+            "enum class Word : uint { item = 7 };"
+            "namespace a { using Selected = Word; using Word = ushort; }",
+            "using Word = uchar;",
+            4,
+            70003,
+        ),
+        (
+            "enum class Word : ushort { item = 7 };"
+            "namespace a { inline uint dummy(uint Word) { return 1u; }"
+            "using Selected = Word; }",
+            "using Word = uint;",
+            2,
+            4467,
+        ),
+        (
             "using Number = ushort;"
             "namespace a { using Number = uint; enum class Selected : Number { item = 7 }; }",
             "using Number = ushort;",
@@ -159,4 +195,25 @@ kernel void run(device uint* out [[buffer(0)]], const device uint* in [[buffer(1
         tmp_path, source, target, [("I", [9] * 5), ("I", [70003])], 1
     )
     assert result == [converted, converted, 11 * width, 7, 9]
+    assert inputs == [70003]
+
+
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx"])
+def test_a_local_type_hides_the_enum_only_while_in_scope(tmp_path, target):
+    source = HEADER + """
+enum class Word : uint { item = 7 };
+kernel void run(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    {
+        using Word = ushort;
+        using Narrow = Word;
+        out[0] = uint(Narrow(in[0]));
+    }
+    using Wide = Word;
+    out[1] = uint(Wide(in[0]));
+}
+"""
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [9] * 3), ("I", [70003])], 1
+    )
+    assert result == [4467, 70003, 9]
     assert inputs == [70003]
