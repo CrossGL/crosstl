@@ -451,3 +451,45 @@ def test_array_copy_types_respect_duplicate_names_and_stay_local_to_a_pass():
     assert copies("", rows, rows) == 0
     assert copies(rows, "", rows) == 0
     assert copies("", "", rows) == 1
+
+
+@pytest.mark.parametrize("target", ["metal", "cuda", "hip", "opencl"])
+@pytest.mark.parametrize(
+    "shared, local, index, expected",
+    [
+        ("", "uint j = 0xffffffffu;", "++j", "uint"),
+        ("", "uint j = 1u;", "j--", "uint"),
+        ("", "uint64_t j = 1u;", "--j", "uint64_t"),
+        ("uint j;", "j = 0u;", "j++", "uint"),
+        ("", "int j = 0;", "j++", "int"),
+        ("", "int j = 0;", "uint(j++)", "uint"),
+        ("uint j;", "int j = 0;", "j++", "int"),
+        ("", "int j = 0; if (i == 0u) { uint j = 1u; }", "j++", "int"),
+    ],
+)
+def test_array_copy_keeps_the_index_type_when_known(
+    target, shared, local, index, expected
+):
+    from crosstl.translator.semantics.aggregate_calls import store_aggregate_calls
+    from crosstl.translator.semantics.rewrite import iter_subtree_nodes
+
+    shader = parse(
+        program(
+            "struct Row { float cells[2]; }; Row rows[2];" + shared,
+            local + f" float values[2]; values = rows[{index}].cells;",
+        )
+    )
+    assert store_aggregate_calls(shader, target) == 1
+    nodes = list(iter_subtree_nodes(shader))
+    (saved,) = (
+        node
+        for node in nodes
+        if isinstance(node, A.VariableNode) and node.name.startswith("cgl_result_")
+    )
+    assert saved.var_type.name == expected
+    assert sum(isinstance(node, A.UnaryOpNode) for node in nodes) == 1
+    assert any(
+        isinstance(node, A.ArrayAccessNode)
+        and getattr(node.index_expr, "name", None) == saved.name
+        for node in nodes
+    )
