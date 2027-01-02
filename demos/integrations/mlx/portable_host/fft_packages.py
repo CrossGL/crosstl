@@ -155,14 +155,9 @@ class FftPackageCache(TranslatedEntryCache):
         return layout.workgroup_size(entry)
 
     def translated_workgroup_size(self, entry, artifact):
-        # The plain twiddle kernel records the project's workgroup size, and
-        # its Metal artifact none, since Metal takes the size from the
-        # dispatch.
-        execution = artifact.get("execution")
         if layout.signature(entry)["kind"] == "twiddles":
-            if execution is None:
-                return list(self.workgroup_size(entry))
-            if execution["sourceEntryPoints"] != [entry]:
+            execution = artifact.get("execution")
+            if not execution or execution.get("sourceEntryPoints") != [entry]:
                 raise ValueError("FFT twiddle translation selected another entry")
             return execution["workgroupSize"]
         return super().translated_workgroup_size(entry, artifact)

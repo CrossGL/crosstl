@@ -1222,3 +1222,17 @@ def test_fft_rejects_nan_in_either_table_component(entry, name, index, message, 
     memory[name][index] = _complex_word(*components)
     with pytest.raises(ValueError, match=message):
         fft_dispatch.check_tables(entry, supplied)
+
+
+def test_metal_twiddle_package_requires_the_configured_workgroup(tmp_path):
+    cache = fft_packages.FftPackageCache(tmp_path, tmp_path / "cache", "metal")
+    entry = fft_layout.TWIDDLE_ENTRY
+    size = list(fft_layout.workgroup_size(entry))
+    execution = {"sourceEntryPoints": [entry], "workgroupSize": size}
+    assert cache.translated_workgroup_size(entry, {"execution": execution}) == size
+    with pytest.raises(ValueError):
+        cache.translated_workgroup_size(entry, {})
+    with pytest.raises(ValueError):
+        cache.translated_workgroup_size(
+            entry, {"execution": {**execution, "sourceEntryPoints": ["other"]}}
+        )
