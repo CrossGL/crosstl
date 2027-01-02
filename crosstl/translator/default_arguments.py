@@ -27,22 +27,31 @@ def lower_default_arguments(ast, language=None):
         return ast
 
     functions_by_name, scopes = {}, {}
+    defaulted_names = set()
     for scope, function in _iter_functions(ast):
         if getattr(function, "template_parameters", None):
             # A default may name a template parameter that only the call binds; the importer adds overloads instead.
             continue
         functions_by_name.setdefault(function.name, []).append(function)
         scopes[id(function)] = scope
+        parameters = _function_parameters(function)
+        if parameters and _parameter_default_value(parameters[-1]) is not None:
+            defaulted_names.add(function.name)
+
+    # An omitted suffix must include the last parameter. Keep every overload
+    # of a matching name, including those that take the written arguments.
+    if not defaulted_names:
+        return ast
 
     chosen_by_types = {}
     for node in _walk_ast(ast):
         if _node_class_name(node) != "FunctionCallNode":
             continue
         function_name = _function_call_name(node)
-        if not function_name:
+        if not function_name or function_name not in defaulted_names:
             continue
         arguments = list(getattr(node, "arguments", getattr(node, "args", [])) or [])
-        functions = functions_by_name.get(function_name, [])
+        functions = functions_by_name[function_name]
         candidates = _default_argument_targets(functions, len(arguments))
         if not candidates:
             continue

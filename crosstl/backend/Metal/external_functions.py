@@ -39,8 +39,8 @@ def _short(name):
     return str(name).lstrip(":").rsplit("::", 1)[-1].split("<", 1)[0]
 
 
-def iterate_nodes(root):
-    return source_nodes(root)
+def iterate_nodes(root, *, stable_lists=False):
+    return source_nodes(root, stable_lists=stable_lists)
 
 
 def _is_linkable(function):
@@ -77,7 +77,7 @@ def declare_external_functions(ast):
         if _is_linkable(function):
             declarations.setdefault(function.name, []).append(function)
     called = []
-    for node in iterate_nodes(ast.functions):
+    for node in iterate_nodes(ast.functions, stable_lists=True):
         if type(node).__name__ != "FunctionCallNode":
             continue
         name = getattr(node, "name", None)
