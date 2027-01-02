@@ -552,6 +552,7 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "--next-group",
         "-q",
         "-rs",
+        "tests/coverage/test_vulkan_emissions.py::test_each_call_writes_both_its_own_pixels_and_feedback",
         "tests/conformance/test_vulkan_patches.py::test_each_patch_has_one_observable_triangle",
         "tests/coverage/test_vulkan_tessellation.py::test_compare_positions_before_clipping",
         "tests/conformance/test_vulkan_patches.py::test_full_input_patch_still_emits_three_points",

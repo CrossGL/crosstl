@@ -1,4 +1,4 @@
-"""Preflight two point streams before capturing either one on Vulkan."""
+"""Check position writes, stream IDs and primitive boundaries before Vulkan capture."""
 
 import re
 
@@ -8,7 +8,7 @@ from . import vulkan_geometry as geometry
 from . import vulkan_vertices as vertices
 
 
-def _annotations(text):
+def annotations(text):
     # Location or BuiltIn and Stream can decorate the same output. Keep
     # rejecting all other duplicate and indirect vertex decorations.
     streams = {}
@@ -24,8 +24,8 @@ def _annotations(text):
     return streams, *vertices._annotations("\n".join(rest))
 
 
-def _boundaries(text, definitions, source, position, block, extra):
-    """Every emit consumes fresh values. Neither a cut nor order is visible in point feedback."""
+def _events(text, definitions, source, position, block, extra=None):
+    """Record stores, emissions and cuts. Point feedback alone cannot reveal a cut."""
     from .vulkan_mesh_conversion import instructions
 
     bodies = re.findall(r"= OpFunction [^\n]*\n(.*?)OpFunctionEnd", text, re.S)
@@ -43,6 +43,7 @@ def _boundaries(text, definitions, source, position, block, extra):
         ):
             defined.add(key)
     sequence = []
+    arithmetic = {"OpFMul", "OpVectorTimesScalar"} if extra else {"OpFAdd"}
     for key, op, args in code[1:-1]:
         if op in ("OpLine", "OpNoLine"):
             continue
@@ -58,7 +59,7 @@ def _boundaries(text, definitions, source, position, block, extra):
             if args[1] in inputs:
                 defined.add(key)
                 continue
-        elif op in ("OpFMul", "OpVectorTimesScalar", "OpCompositeConstruct"):
+        elif op in arithmetic or op == "OpCompositeConstruct":
             if all(value in defined for value in args[1:]):
                 defined.add(key)
                 continue
@@ -66,13 +67,37 @@ def _boundaries(text, definitions, source, position, block, extra):
             if args[1] in defined and (args[0] in positions or args[0] == extra):
                 sequence.append((op, "1" if args[0] == extra else "0"))
                 continue
+        elif extra is None and op in ("OpEmitVertex", "OpEndPrimitive") and not args:
+            sequence.append((op, "0"))
+            continue
         elif op in ("OpEmitStreamVertex", "OpEndStreamPrimitive"):
             kind, words = definitions[args[0]]
             if kind == "OpConstant" and definitions[words[0]] in vertices._INT:
                 sequence.append((op, words[1]))
                 continue
         raise vertices.IndirectOutput(f"Unverified geometry stream instruction {op}")
-    if sequence != [
+    return sequence
+
+
+def emission(text, definitions, source, output, block, name):
+    """Check every write and the cut between segments, including explicit stream operands."""
+    from . import vulkan_emissions as emissions
+
+    stream = name in emissions.STREAMS
+    point = [
+        ("OpStore", "0"),
+        ("OpEmitStreamVertex" if stream else "OpEmitVertex", "0"),
+    ]
+    expected = 2 * point
+    if name in emissions.LINES:
+        cut = ("OpEndStreamPrimitive" if stream else "OpEndPrimitive", "0")
+        expected = expected + [cut] + expected
+    if _events(text, definitions, source, output, block) != expected:
+        raise InterfaceChanged(f"Unexpected {name} vertex or cut order")
+
+
+def _boundaries(text, definitions, source, position, block, extra):
+    if _events(text, definitions, source, position, block, extra) != [
         (op, index)
         for index in ("0", "1")
         for op in ("OpStore", "OpEmitStreamVertex", "OpEndStreamPrimitive")
@@ -82,8 +107,17 @@ def _boundaries(text, definitions, source, position, block, extra):
         )
 
 
+def inactive_outputs(streams, definitions, active):
+    # The importer can retain an inactive PointSize output from gl_PerVertex.
+    # interface_pointers has already verified its type and absence from code.
+    for key, index in streams.items():
+        op, args = definitions[key]
+        if index != "0" or op != "OpVariable" or args[1] != "Output" or key in active:
+            raise InterfaceChanged("Unexpected geometry stream decoration")
+
+
 def outputs(text, slots, language):
-    streams, decorations, members, definitions = _annotations(text)
+    streams, decorations, members, definitions = annotations(text)
     active = set(slots.split())
     variables = {}
     for key, storage, target in geometry.interface_pointers(
@@ -95,12 +129,7 @@ def outputs(text, slots, language):
         variables[role] = key, target
     if set(variables) != {"input", "0", "1"} or len(active) != 3:
         raise InterfaceChanged("Expected a single input and two stream outputs")
-    # The importer can retain an inactive PointSize output from gl_PerVertex.
-    # interface_pointers has already verified its type and absence from code.
-    for key, index in streams.items():
-        op, args = definitions[key]
-        if index != "0" or op != "OpVariable" or args[1] != "Output" or key in active:
-            raise InterfaceChanged("Unexpected geometry stream decoration")
+    inactive_outputs(streams, definitions, active)
     source, array = variables["input"]
     geometry.require_input(source, array, 1, decorations, definitions)
     position, target = variables["0"]
