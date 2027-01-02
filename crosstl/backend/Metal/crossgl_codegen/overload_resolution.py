@@ -61,7 +61,10 @@ class MetalOverloadResolutionMixin:
                     )
                 if collisions:
                     matches = collisions.lookup(
-                        signature_groups, visible_names, source_offset
+                        signature_groups,
+                        visible_names,
+                        source_offset,
+                        qualified=explicitly_global,
                     )
                     if matches is not None:
                         return matches or None
@@ -89,7 +92,7 @@ class MetalOverloadResolutionMixin:
         ):
             if collisions:
                 matches = collisions.lookup(
-                    unscoped_groups, (qualified_name,), source_offset
+                    unscoped_groups, (qualified_name,), source_offset, qualified=True
                 )
                 if matches is not None:
                     return matches or None
