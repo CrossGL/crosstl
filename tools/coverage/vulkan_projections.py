@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import vulkan_clip, vulkan_derivatives, vulkan_interpolants
+from . import vulkan_clip, vulkan_derivatives, vulkan_helper_lane, vulkan_interpolants
 from .model import DIRECTIONS, PAIR, Feature, Result
 
 
@@ -11,7 +11,8 @@ def supports(feature: Feature, *, draw=False, paired=False) -> bool:
     if feature.language == "gles" and not paired:
         return False
     return (
-        vulkan_clip.supports(feature)
+        (not paired and vulkan_helper_lane.supports(feature))
+        or vulkan_clip.supports(feature)
         or vulkan_derivatives.supports(feature, draw=draw)
         or vulkan_interpolants.supports(feature)
     )
@@ -56,6 +57,8 @@ def accepts(result: Result) -> bool:
 
 
 def family(feature: Feature):
+    if vulkan_helper_lane.supports(feature):
+        return vulkan_helper_lane
     if vulkan_clip.supports(feature):
         return vulkan_clip
     if vulkan_interpolants.opcode(feature.language, feature.name):

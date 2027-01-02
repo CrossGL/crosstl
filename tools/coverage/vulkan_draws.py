@@ -20,6 +20,7 @@ from . import (
     vulkan_control,
     vulkan_derivatives,
     vulkan_geometry,
+    vulkan_helper_lane,
     vulkan_hits,
     vulkan_interpolants,
     vulkan_mesh,
@@ -435,6 +436,8 @@ def expected(
     """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
 
+    if name == vulkan_helper_lane.LABEL:
+        return np.fromiter(vulkan_helper_lane.pixels(), dtype="<f4").view("<u4")
     if name == vulkan_clip.LABEL:
         return np.fromiter(vulkan_clip.pixels(), dtype="<f4").view("<u4")
     if vulkan_interpolants.opcode(language, name):
@@ -1740,7 +1743,7 @@ def _readback(
         operation = (
             "interpolation" if name in vulkan_interpolants.NAMES else "derivative"
         )
-        if name in (HELPER, _HELPER_LANES):
+        if name in (HELPER, _HELPER_LANES, vulkan_helper_lane.LABEL):
             operation = HELPER
         return dict(
             outcome="unavailable",
@@ -1981,6 +1984,11 @@ def run(items, selection, root: Path):
 
     for key_prefix, row, sources, visible in _draw_pairs(items):
         name = row.feature.name
+        # The direct function draw uses the graphics probe's helper strips,
+        # query and uniform derivative checks, with its own color readback.
+        helper_call = name == vulkan_helper_lane.LABEL
+        if helper_call:
+            name, visible = HELPER, True
         feedback = key_prefix.startswith("feedback-")
         capture = name in vulkan_vertices.PROBES
         topology = vulkan_geometry.TOPOLOGIES.get(name)
@@ -2264,7 +2272,9 @@ def run(items, selection, root: Path):
             )
             # Both halves must retain the source overload's component count.
             image = name
-            if visible and not evaluation and name not in vulkan_geometry.STRIPS:
+            if helper_call:
+                image = row.feature.name
+            elif visible and not evaluation and name not in vulkan_geometry.STRIPS:
                 image = "mesh" if mesh else FRAGMENT_CONTROLS[name]
             jobs[job] = (
                 label,
