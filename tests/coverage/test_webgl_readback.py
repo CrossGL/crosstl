@@ -1149,7 +1149,10 @@ def test_webgl_texture_bindings_projections_mips_and_texels(isolated_webgl):
     assert not results[-1].runtime and "native probe diverged" in results[-1].unrun
 
 
-@pytest.mark.parametrize(("name", "tolerance"), [("cos", 2**-12), ("atan", 2**-19)])
+@pytest.mark.parametrize(
+    ("name", "tolerance"),
+    [("cos", 2**-12), ("asin", 2**-19), ("atan", 2**-19), ("exp", 2**-19)],
+)
 def test_webgl_math_requires_an_accurate_native_draw_and_exact_translation(
     name, tolerance
 ):

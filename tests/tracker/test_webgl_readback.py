@@ -216,6 +216,12 @@ def test_native_math_discrepancies_are_grouped_by_the_exact_comparison():
         }
         assert "unchanged WebGL" in finding.body and "host arithmetic" in finding.body
         assert f"--backend {target}" in finding.body
+        assert "asin` (1/524288)" in finding.body and "atan` (1/524288)" in finding.body
+        assert (
+            "python -m tools.coverage run --backend webgl --direction input "
+            "--feature asin --feature atan --execute --runtimes webgl2-swiftshader "
+            "--keep browser-probes --output browser-check.json"
+        ) in finding.body
         assert (
             f"--feature asin --feature atan --execute --runtimes {device}"
             in finding.body
@@ -231,11 +237,33 @@ def test_native_math_discrepancies_are_grouped_by_the_exact_comparison():
         assert not engine.plan([_matrix(good[0])], [issue])[0]
         (update,) = engine.plan([_matrix(good[0], _math(target, "atan"))], [issue])[0]
         assert update.kind == "edit" and update.key == issue.key
+        assert "--direction input --feature atan --execute" in update.body
+        assert "--feature asin" not in update.body
         assert items_of(update.body) == {
             f"runtime/{device}/webgl/{target}/function/atan"
         }
         (close,) = engine.plan([_matrix(*good)], [issue])[0]
         assert close.kind == "close" and close.key == issue.key
+
+
+def test_the_browser_control_uses_only_unverified_math_and_shows_each_limit():
+    target = "gles"
+    feature = Feature("webgl", "function", "cos", None, crossgl="cos", stage="fragment")
+    row = Result(feature, "pair", "supported", into=target)
+    expected = webgl_vectors.cases()["cos"][1]
+    native = expected.copy()
+    native[7] = 3.01
+    bad = webgl._judge(
+        row,
+        "browser and GL",
+        [{"values": expected}, {"original": native, "values": native}],
+        device=webgl_pairs.device(target),
+    )
+    (finding,) = _matrix(bad, _math(target), _math(target, "atan", valid=True)).findings
+    assert "cos` (1/4096)" in finding.body and "asin` (1/524288)" in finding.body
+    assert "fourth channel must match exactly" in finding.body
+    assert "--direction input --feature asin --feature cos --execute" in finding.body
+    assert "--feature atan" not in finding.body
 
 
 def test_native_math_requires_matching_reference_arithmetic_and_device():

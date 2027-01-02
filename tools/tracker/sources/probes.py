@@ -759,6 +759,31 @@ def _direction_commands(probes: list[_Probe]) -> list[str]:
     return commands
 
 
+def _webgl_math_control(names: list[str]) -> tuple[str, str]:
+    """Replay just the original WebGL input route, apart from the target device."""
+    limits = []
+    for name in names:
+        numerator, denominator = webgl_math.native_relative_tolerance(
+            name
+        ).as_integer_ratio()
+        limits.append(f"{text.code(name)} ({numerator}/{denominator})")
+    explanation = (
+        f"The relative error limits for the first three channels are {', '.join(limits)}. "
+        "The fourth channel must match exactly. "
+        "The WebGL input command checks these functions in Chromium on SwiftShader alone."
+    )
+    control = _Probe(
+        "webgl",
+        "input",
+        names[0],
+        "function",
+        "",
+        runtime=execution.webgl.RUNTIME,
+        check="runtime",
+    )
+    return explanation, control.command(prefix="browser-", others=tuple(names[1:]))
+
+
 def _listed_names(names: list[str], *, full: bool = False) -> str:
     if full or len(names) <= 10:
         return ", ".join(names)
@@ -986,6 +1011,10 @@ def _report(
             "This outage covers too many probes to list individually. Recovery requires a complete rerun "
             "of the same probe inventory for each affected route."
         )
+    if host_checks:
+        explanation, control = _webgl_math_control(host_checks)
+        intro.append(explanation)
+        extra.append(control)
     others = tuple(
         name for name in (*host_checks, *browser_checks) if name != first.name
     )

@@ -1031,6 +1031,15 @@ a loose float array on WebGL and a reflected uniform block on the translated
 program. The report records the browser, both drivers and how many native
 components differed.
 
+For example, the unchanged `asin` and two-argument `atan` draws pass
+the direct WebGL check in Chromium on SwiftShader. With llvmpipe on Mesa
+25.0.7 and 26.1.6, the same source on desktop GL and OpenGL ES exceeds
+the relative limit of 2⁻¹⁹. At the first failing `asin` sample the host
+expects about −1.215375 and GL returns about −1.215765. This leaves the
+pair unmeasured even if the translation produces the same pixels as the
+GL original. The tracker includes a separate WebGL input command so
+the browser result can be checked independently of the GL driver.
+
 For `dFdx`, `dFdy` and `fwidth`, the first draw retains the uniform argument.
 A second draw varies just that argument with both fragment coordinates.
 The host checks zero in each original lane and the exact nonzero slopes or

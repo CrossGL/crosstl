@@ -60,12 +60,14 @@ def values(k):
     return draws
 
 
+def native_relative_tolerance(name):
+    """Relative limit for RGB in the original highp draw. Alpha is exact."""
+    return 2**-12 if name in {"acos", "cos", "sin", "tan"} else 2**-19
+
+
 def native_difference(name, values, expected):
     """Locate the first component outside the native reference envelope."""
-    # All arithmetic references are finite and nonzero. The polynomial angle
-    # approximations need more headroom than the other builtins. Apply these
-    # bounds only to the native probe and keep the fourth channel exact.
-    tolerance = 2**-12 if name in {"acos", "cos", "sin", "tan"} else 2**-19
+    tolerance = native_relative_tolerance(name)
     for i, (value, reference) in enumerate(zip(values, expected)):
         bound = 0 if i % 4 == 3 else abs(reference) * tolerance
         if (
