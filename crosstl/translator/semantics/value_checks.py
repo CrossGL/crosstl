@@ -400,6 +400,10 @@ def check_values(program, report, entry_point=None, *, lowering=False):
                 )
             else:
                 rename_functions(program, names, by_arity=True)
+        if values.operator_relations:
+            from ..codegen.relational_builtins import lower_relational_builtins
+
+            lower_relational_builtins(program, selected=values.operator_relations)
 
 
 def _lower_four_lane_cross(products):
@@ -427,6 +431,7 @@ class _CheckedValues(ShapeWalker):
         self.lowering = lowering
         self.arithmetic = {}
         self.four_lane_products = {}
+        self.operator_relations = set()
         self.matrix_results = {}
         self.skip = entry_dropped_function_ids(program, entry_point)
         self.signatures = {}
@@ -735,6 +740,23 @@ class _CheckedValues(ShapeWalker):
                 )
             width = shape[1]
 
+    def _check_relation(self, node, name):
+        left, right = map(self._operand, node.arguments)
+        if not left or not right:
+            return
+        if left.lanes != right.lanes and min(left.lanes, right.lanes) > 1:
+            raise InvalidArgumentError(
+                node, name, right, 2, self.target, expected_lanes=left.lanes
+            )
+        # The named built-ins take matching vectors. The target's binary
+        # operators also handle scalar comparisons and numeric promotions.
+        if (
+            self.lowering
+            and self.target in {"opengl", "webgl", "rust"}
+            and (left.lanes == 1 or left != right)
+        ):
+            self.operator_relations.add(node)
+
     def _check_vector_widths(self, call, name):
         # Only constrain known vector widths. Scalar broadcasts and results
         # whose width is selected by the surrounding expression stay implicit.
@@ -846,6 +868,8 @@ class _CheckedValues(ShapeWalker):
                     self._check_cross(call)
                 elif name in _GEOMETRIC_ARITIES:
                     self._check_geometric_arguments(call, name)
+                elif count == 2 and name in VECTOR_RELATION_ARITIES:
+                    self._check_relation(call, name)
                 elif count == _MATCHED_VECTOR_ARITIES.get(name):
                     self._check_vector_widths(call, name)
                 elif name in _MATRIX_COUNTS:

@@ -363,6 +363,8 @@ def _scalar_call(name, shapes, values):
     if len(scalars) != 1:
         return None
     (scalar,) = scalars
+    if scalar == "bool" and name in {"any", "all"} and len(values) == 1:
+        return f"({values[0]})"
     receiver = typed_receiver(values[0], scalar)
     if scalar in _FLOATS:
         if len(values) == 1 and name in _FLOAT_UNARY:
