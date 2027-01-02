@@ -544,6 +544,8 @@ def _runs(feature: Feature, language: str) -> bool:
         execution.vulkan_draws.supports(feature) or vulkan_sampling.supports(feature)
     ):
         return True
+    if language == "metal" and execution.metal_draws.supports(feature):
+        return True
     return (feature.stage == "compute" and execution.runs(language)) or linking.links(
         feature, language
     )
@@ -693,6 +695,20 @@ def _with_sources(
         if opencl_compute.companion_label(result.feature.name):
             direct = _opencl_workgroup(direct, result.direction)
         return replace(result, sources=(native, translated), direct=direct)
+    if execution.metal_draws.accepts(result):
+        if not original or not original.accepted or not generated.accepted:
+            return replace(
+                result,
+                sources=(),
+                metal_draw=None,
+                unrun="Metal draws require both compiler checks",
+            )
+        sources = (native, translated)
+        return replace(
+            result,
+            sources=sources,
+            metal_draw=(result.feature, result.direction, sources),
+        )
     row = _graphics_sources(result, native, translated)
     if execution.opengl_sampler_pairs.direct(row):
         return _sampler_draw(row)
@@ -1006,6 +1022,7 @@ def run_output(feature: Feature, language: str) -> Result:
                 glsl_fences.applies(feature)
                 or vulkan_sampling.supports(feature)
                 or opencl_compute.retain_source(feature)
+                or execution.metal_draws.supports(feature)
             ):
                 # Use exactly the program that supplied the successful compiler verdict.
                 native = reference

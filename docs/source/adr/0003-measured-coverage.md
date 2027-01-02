@@ -1182,6 +1182,16 @@ context, and of each GLSL ES and WebGL 2 probe in an OpenGL ES 3.2 context, on l
 separable program; a translation the driver rejects or cannot link, where the native probe links, is wrong, and the
 row gives the number linked.
 
+The Metal host draws the original vertex functions for both directions of the vertex stage,
+vertex and instance indices, base vertex and instance, point size, clip distance and invariant
+position. Each draw binds the same indexed positions and a separate fragment function.
+Two nonzero base offsets, two instances and permuted indices distinguish the four index
+values. The fragment color records the reciprocal clip-space w so a missing scale is visible
+even if it leaves every screen coordinate unchanged. The host checks the native image against
+a CPU mask before comparing the translation, including the clear pixels outside the primitive.
+A failed native control cannot earn a readback. AIR reflection still checks the interface
+and position invariance independently of these images.
+
 For GLSL ES, the Linux job also dispatches eligible compute shaders in the same OpenGL ES
 3.2 context. The input row compares the native probe with its round trip through CrossGL. The output row
 compares the native probe with the GLSL ES generated from the corresponding CrossGL probe. Each shader

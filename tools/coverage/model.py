@@ -405,6 +405,11 @@ class Result:
     )
     # The native probe and the translation the validator accepted, which :mod:`.execution` runs; empty otherwise.
     sources: tuple[str, str] = field(default=(), compare=False, repr=False)
+    # Keep references to the precise Metal vertex pair accepted by both compiler
+    # checks. A replay with different sources or a different entry cannot reuse it.
+    metal_draw: tuple[Feature, str, tuple[str, str]] | None = field(
+        default=None, kw_only=True, compare=False, repr=False
+    )
     # For invisible mesh probes, keep the separately translated visible
     # triangle alongside the original pair, under the same feature key.
     visible_mesh: tuple[str, str] = field(
