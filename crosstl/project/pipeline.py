@@ -28519,8 +28519,10 @@ def _project_workgroup_execution_metadata(
     if (
         configured_size is not None
         and configured_provenance is not None
-        and selected_entry_point is None
-        and len(source_entry_points) > 1
+        and (
+            target == "metal"
+            or (selected_entry_point is None and len(source_entry_points) > 1)
+        )
     ):
         materialized_execution = _project_materialized_workgroup_execution_metadata(
             ast=ast,
@@ -29299,7 +29301,7 @@ def _validate_project_workgroup_target_output(
         for entry in _record_sequence(execution.get("entryPoints"))
         if isinstance(entry, Mapping) and "workgroupSize" in entry
     ]
-    if execution_entries:
+    if execution_entries or (target == "metal" and "workgroupSize" in execution):
         expected_by_target = {
             str(entry.get("targetEntryPoint")): tuple(
                 entry.get("targetWorkgroupSize", entry.get("workgroupSize", ()))
@@ -29316,9 +29318,15 @@ def _validate_project_workgroup_target_output(
                 and entry_point.get("stage") == "compute"
                 and _is_non_empty_string(entry_point.get("name"))
             ]
-            if len(reflected_names) != len(set(reflected_names)) or set(
-                reflected_names
-            ) != set(expected_by_target):
+            # For a shared size the host launches every emitted compute kernel
+            # with the same dimensions. Names can change (main -> kernel_main).
+            if execution_entries:
+                matches = len(expected_by_target) == len(execution_entries) and set(
+                    reflected_names
+                ) == set(expected_by_target)
+            else:
+                matches = len(reflected_names) == len(execution["sourceEntryPoints"])
+            if not matches or len(reflected_names) != len(set(reflected_names)):
                 raise ProjectWorkgroupSizeError(
                     "Generated Metal entries do not match the host-dispatch "
                     "workgroup contract.",
@@ -30888,6 +30896,11 @@ def _translate_project_impl(
                         or (
                             target in WORKGROUP_SIZE_RULE_TARGETS
                             and configured_workgroup_rule
+                        )
+                        or (
+                            target == "metal"
+                            and _configured_workgroup_size(config, variant)[0]
+                            is not None
                         )
                     )
                     configured_subgroup = translation_job.configured_subgroup
@@ -34529,14 +34542,33 @@ def _runtime_manifest_execution_host_interface(
     host_interface: Mapping[str, Any] | None,
 ) -> Mapping[str, Any] | None:
     target = artifact.get("target")
-    if target not in SUBGROUP_WIDTH_SPECIALIZATION_TARGETS or not isinstance(
-        host_interface, Mapping
-    ):
-        return host_interface
     execution = artifact.get("execution")
-    execution_entries = (
-        execution.get("entryPoints") if isinstance(execution, Mapping) else None
-    )
+    if not isinstance(host_interface, Mapping) or not isinstance(execution, Mapping):
+        return host_interface
+    execution_entries = execution.get("entryPoints")
+    if target == "metal":
+        # A Metal workgroup size is a host contract, absent from shader
+        # reflection. Attach it only to the corresponding compute kernels.
+        sizes = {
+            entry["targetEntryPoint"]: entry["workgroupSize"]
+            for entry in _record_sequence(execution_entries)
+            if isinstance(entry, Mapping)
+            and _is_non_empty_string(entry.get("targetEntryPoint"))
+            and "workgroupSize" in entry
+        }
+        entries = _runtime_manifest_entry_points(host_interface)
+        for entry in entries:
+            if entry.get("stage") != "compute":
+                continue
+            size = sizes.get(entry.get("name"), execution.get("workgroupSize"))
+            if isinstance(size, list):
+                entry["executionConfig"] = {
+                    **(entry.get("executionConfig") or {}),
+                    "workgroupSize": list(size),
+                }
+        return {**host_interface, "entryPoints": entries}
+    if target not in SUBGROUP_WIDTH_SPECIALIZATION_TARGETS:
+        return host_interface
     if not isinstance(execution_entries, list) or not execution_entries:
         return host_interface
 

@@ -626,14 +626,14 @@ def _translate(root, work, target, unit, record):
     check_generated_artifact(
         artifact, sha256=record["sha256"], size_bytes=record["sizeBytes"]
     )
-    execution = artifact.get("execution")
+    execution = artifact["execution"]
     if info["kind"] == "twiddles":
-        # Metal takes the plain kernel's threadgroup from the dispatch.
-        if target == "metal":
-            assert execution is None
-        else:
-            assert execution["sourceEntryPoints"] == [info["source"]]
-            assert execution["workgroupSize"] == list(info["workgroupSize"])
+        assert execution["sourceEntryPoints"] == [info["source"]]
+        assert execution["workgroupSize"] == list(info["workgroupSize"])
+        assert execution["provenance"] == {
+            "kind": "project-config",
+            "path": "project.workgroup_size",
+        }
     else:
         (point,) = execution["entryPoints"]
         assert point["workgroupSize"] == list(info["workgroupSize"])
@@ -643,7 +643,12 @@ def _translate(root, work, target, unit, record):
         _metal_library(generated, work / "translated.metallib", root)
     else:
         _validate_generated_artifact(generated, work, target)
-    return _prepare_native_package(translation, work)
+    descriptor, package = _prepare_native_package(translation, work)
+    if target == "metal" and info["kind"] == "twiddles":
+        assert descriptor["entryPoint"]["executionConfig"] == {
+            "workgroupSize": list(info["workgroupSize"])
+        }
+    return descriptor, package
 
 
 def _words(dtype, values):

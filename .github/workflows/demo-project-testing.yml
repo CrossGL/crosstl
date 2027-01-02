@@ -1673,6 +1673,7 @@ jobs:
               tests/test_translator/test_partial_static_owners.py \
               tests/test_translator/test_software_subgroup_workgroup_ranges.py \
               tests/test_translator/test_project_workgroup_rules.py::test_selected_entry_rules_execute \
+              tests/test_translator/test_configured_metal_dispatch.py::test_metal_configured_variants_execute \
               tests/test_translator/test_project_subgroup_applicability.py \
               2>&1 | tee .mlx-portable-host/resource-values.log
       - name: Compare WARP arithmetic across codegen revisions

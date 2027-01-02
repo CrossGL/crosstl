@@ -1264,7 +1264,16 @@ def test_corpus_retains_report_before_translation_assertions(
 
 
 @pytest.mark.parametrize(
-    "damage", (None, "translation", "manifest", "entry_point", "resources")
+    "damage",
+    (
+        None,
+        "translation",
+        "manifest",
+        "entry_point",
+        "missing_size",
+        "wrong_size",
+        "resources",
+    ),
 )
 @pytest.mark.parametrize("family", ("unary", "binary", "reduce", "copy", "quantized"))
 def test_metal_bundle_export_requires_translation_and_host_interface(
@@ -1312,7 +1321,7 @@ def test_metal_bundle_export_requires_translation_and_host_interface(
                         {
                             "name": workload.entry_point,
                             "stage": "compute",
-                            "executionConfig": {},
+                            "executionConfig": {"workgroupSize": [1, 1, 1]},
                         }
                     ],
                     "resources": [
@@ -1323,10 +1332,13 @@ def test_metal_bundle_export_requires_translation_and_host_interface(
             }
         ],
     }
+    entry = manifest["artifacts"][0]["hostInterface"]["entryPoints"][0]
     if damage == "entry_point":
-        manifest["artifacts"][0]["hostInterface"]["entryPoints"][0][
-            "name"
-        ] = "incorrect"
+        entry["name"] = "incorrect"
+    if damage == "missing_size":
+        entry["executionConfig"] = {}
+    if damage == "wrong_size":
+        entry["executionConfig"]["workgroupSize"] = [32, 1, 1]
     if damage == "resources":
         manifest["artifacts"][0]["hostInterface"]["resources"] = []
     calls = []

@@ -153,10 +153,10 @@ def gather_mm_config(root, output_dir, target, entry):
     )
 
 
-# How each target's package records gather_mm_offsets' one-thread workgroup;
-# Metal takes it from the dispatch.
+# Each package records gather_mm_offsets' one-thread workgroup. On Metal
+# the size comes from the host's project configuration.
 EXECUTION_CONFIGS = {
-    "metal": {},
+    "metal": {"workgroupSize": [1, 1, 1]},
     "directx": {"numthreads": [1, 1, 1]},
     "opengl": {"local_size_x": 1, "local_size_y": 1, "local_size_z": 1},
 }
@@ -241,13 +241,8 @@ class GatherOffsetsPackageCache(TranslatedEntryCache):
         return gather_offsets_config(self.root, output_dir, self.target, entry)
 
     def translated_workgroup_size(self, entry, artifact):
-        # A plain kernel records the project's workgroup size, and its Metal
-        # artifact none, since Metal takes the size from the dispatch; _load
-        # checks every target's packaged execution configuration.
         execution = artifact.get("execution")
-        if execution is None:
-            return list(self.workgroup_size(entry))
-        if execution["sourceEntryPoints"] != [entry]:
+        if not execution or execution.get("sourceEntryPoints") != [entry]:
             raise ValueError(
                 "Gathered group offsets translation selected another entry"
             )
