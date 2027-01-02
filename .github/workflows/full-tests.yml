@@ -632,9 +632,11 @@ jobs:
             echo "LD_LIBRARY_PATH=$slang_lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
           fi
 
+      # A stalled network install must leave time for the clean retry and the compiler checks.
       - name: Install CUDA compiler
         id: install_cuda
         continue-on-error: true
+        timeout-minutes: 10
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
           cuda: ${{ env.CUDA_VERSION }}
@@ -653,6 +655,7 @@ jobs:
 
       - name: Retry CUDA compiler install after repository sync
         if: steps.install_cuda.outcome == 'failure'
+        timeout-minutes: 10
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
           cuda: ${{ env.CUDA_VERSION }}
