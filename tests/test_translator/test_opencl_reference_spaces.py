@@ -142,6 +142,96 @@ def test_workgroup_capture_keeps_both_calls_private(tmp_path, reverse):
     _without_generic_addresses(code)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_buffer_capture_keeps_both_calls_private(tmp_path, reverse):
+    program = _PROGRAM.replace(
+        "void main()",
+        """
+        buffer uint* other;
+        void grow(inout uint x, uint i) { words[i] = 3u; x += 1u; }
+        void forward(inout uint y, uint i) { grow(y, i); }
+        void main()""",
+    )
+    calls = ["grow(words[i++], 0u);", "grow(other[0], 0u);", "forward(words[0], 0u);"]
+    if reverse:
+        calls.reverse()
+    code = _opencl(tmp_path, program % " ".join(calls))
+    assert code.count("grow(&cgl_argument") == 2
+    assert "forward(&cgl_argument" in code
+    assert code.count("i++") == 1
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize(
+    ("kind", "member"), [("vec2", ".x"), ("Pair", ".lo"), ("mat2", "[0][0]")]
+)
+def test_captured_buffer_keeps_composite_argument_private(tmp_path, kind, member):
+    code = _opencl(
+        tmp_path,
+        f"""#version 450
+        layout(local_size_x=1) in;
+        struct Pair {{ float lo; float hi; }};
+        layout(std430, binding=0) buffer Output {{ {kind} v[]; }};
+        void grow(inout {kind} p, uint i) {{
+            v[i]{member} = 3.0;
+            p{member} += 1.0;
+        }}
+        void main() {{
+            uint i = gl_GlobalInvocationID.x;
+            grow(v[i], i);
+        }}""",
+        "opengl",
+    )
+    assert "grow(&cgl_argument" in code
+    assert "*cgl_address0 = cgl_argument" in code
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("qualifier", ["device", "storage", "buffer"])
+def test_explicit_buffer_reference_keeps_its_address(tmp_path, qualifier):
+    program = _PROGRAM.replace(
+        "void main()",
+        f"""
+        void grow(inout {qualifier} uint x) {{ words[0] = 3u; x += 1u; }}
+        void main()""",
+    )
+    code = _opencl(tmp_path, program % "grow(words[0]);")
+    assert code.count("void grow(__global uint* x, __global uint* words)") == 2
+    assert "grow(&words[0], words);" in code
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize(
+    ("kind", "member", "initial"),
+    [("Pair", ".value", "Pair(3.0)"), ("mat2", "[0][0]", "mat2(3.0)")],
+)
+def test_aggregate_values_and_explicit_shared_references_keep_their_modes(
+    tmp_path, kind, member, initial
+):
+    code = _opencl(
+        tmp_path,
+        f"""shader Probe {{
+            struct Pair {{ float value; }};
+            compute {{
+                layout(local_size_x=1, local_size_y=1, local_size_z=1) in;
+                buffer float* result;
+                shared {kind} cells[1];
+                float readBefore({kind} p) {{ cells[0]{member} = 5.0; return p{member}; }}
+                void direct(inout shared {kind} p) {{ cells[0]{member} = 7.0; p{member} += 1.0; }}
+                void main() {{
+                    cells[0] = {initial};
+                    result[0] = readBefore(cells[0]);
+                    direct(cells[0]);
+                    result[1] = cells[0]{member};
+                }}
+            }}
+        }}""",
+    )
+    assert "readBefore(cells[0], cells)" in code
+    assert "direct(&cells[0], cells)" in code
+    _without_generic_addresses(code)
+
+
 def test_a_library_keeps_its_external_reference_contract(tmp_path):
     source = """shader Library {
         void grow(inout uint x) { x += 1u; }
@@ -368,4 +458,247 @@ def test_two_shared_array_arguments_change_only_the_private_copy(tmp_path):
         == 2
     )
     assert "a[cgl_i0] = a_value[cgl_i0];" in code
+    _without_generic_addresses(code)
+
+
+def test_private_captured_array_reads_and_writes_only_its_parameter_mode(tmp_path):
+    code = _opencl(
+        tmp_path,
+        """#version 450
+        layout(local_size_x=1) in;
+        layout(std430, binding=0) buffer Output { int result[]; };
+        int slots[2];
+        void reset() { slots[0] = 3; }
+        int readFirst(int p[2]) { reset(); return p[0]; }
+        void writeBoth(out int p[2]) { p[1] = 5; p[0] = slots[1]; }
+        int change(inout int p[2]) { reset(); p[0] += 1; return slots[0]; }
+        void nested() { result[1] = change(slots); }
+        void main() {
+            slots[0] = 1; slots[1] = 2;
+            result[0] = readFirst(slots);
+            writeBoth(slots);
+            nested();
+            result[2] = slots[0];
+        }""",
+        "opengl",
+    )
+    copy = "cgl_copy_argument_2_int"
+    assert code.count("void " + copy + "(") == 1
+    assert code.count(copy + "(cgl_argument") == 2  # in and inout
+    assert code.count(copy + "(cgl_address") == 2  # out and inout
+    assert "readFirst(cgl_argument" in code
+    assert "writeBoth(cgl_argument" in code
+    assert " = change(cgl_argument" in code
+    assert "= &slots" not in code
+    _without_generic_addresses(code)
+
+
+def test_captured_subarray_uses_one_index_and_preserves_the_row_type(tmp_path):
+    code = _opencl(
+        tmp_path,
+        """#version 450
+        layout(local_size_x=1) in;
+        layout(std430, binding=0) buffer Output { int result[]; };
+        int slots[2][2];
+        void change(inout int p[2]) { slots[0][0] = 3; p[0] += 1; }
+        void grid(inout int p[2][2]) { slots[0][0] = 5; p[1][1] += 2; }
+        void main() {
+            slots[0][0] = 1; slots[0][1] = 2;
+            slots[1][0] = 3; slots[1][1] = 4;
+            int k = 0;
+            change(slots[k++]);
+            grid(slots);
+            result[0] = slots[0][0] + slots[1][1] + k;
+        }""",
+        "opengl",
+    )
+    assert code.count("= slots[cgl_result") == 1
+    assert code.count("postinc(&k)") == 1
+    assert "grid(cgl_argument" in code
+    assert "dst[cgl_i0][cgl_i1] = src[cgl_i0][cgl_i1]" in code
+    assert "int __private (*cgl_address" in code
+    _without_generic_addresses(code)
+
+
+def test_explicit_shared_array_reference_keeps_the_actual_address(tmp_path):
+    program = _PROGRAM.replace(
+        "    void bump",
+        "    void direct(inout shared uint p[4]) { localWords[0] = 7u; p[0] += 1u; }\n    void bump",
+    )
+    code = _opencl(
+        tmp_path,
+        program % "localWords[0] = s; direct(localWords); words[i] = localWords[0];",
+    )
+    assert "direct(localWords, localWords)" in code
+    assert "cgl_copy_argument" not in code
+    _without_generic_addresses(code)
+
+
+def test_array_capture_does_not_change_the_pointee_address_space(tmp_path):
+    code = _opencl(
+        tmp_path,
+        """shader Probe {
+            ptr<int> slots[2];
+            compute {
+                layout(local_size_x=1, local_size_y=1, local_size_z=1) in;
+                buffer uint* words;
+                void swapPair(inout ptr<int> p[2]) { slots[0] = p[1]; p[1] = p[0]; }
+                void main() { swapPair(slots); words[0] = 1u; }
+            }
+        }""",
+    )
+    assert "int* __private (*cgl_address" in code
+    assert "swapPair(cgl_argument" in code
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize(
+    ("argument", "copy_input"),
+    [("slots[0]", True), ("slots[1]", False), ("slots[k]", True)],
+)
+def test_private_array_input_is_separate_only_for_a_possible_overlapping_row(
+    tmp_path, saved, argument, copy_input
+):
+    code = _opencl(
+        tmp_path,
+        f"""#version 450
+        layout(local_size_x=1) in;
+        layout(std430, binding=0) buffer Output {{ int result[]; }};
+        int update(int p[2], inout int q[2]) {{ q[0] = 5; return p[0]; }}
+        void main() {{
+            int slots[2][2];
+            slots[0][0] = 1; slots[0][1] = 2;
+            slots[1][0] = 3; slots[1][1] = 4;
+            uint k = gl_GlobalInvocationID.x & 1u;
+            result[0] = update(slots[0], {argument});
+        }}""",
+        "opengl",
+        saved=saved,
+    )
+    if copy_input:
+        assert "update(cgl_argument" in code
+        assert "= slots[" not in code
+    else:
+        assert "update(slots[0], slots[1])" in code
+        assert "cgl_copy_argument" not in code
+    _without_generic_addresses(code)
+
+
+def test_read_only_arrays_and_unrelated_outputs_stay_direct(tmp_path):
+    program = _PROGRAM.replace(
+        "    void bump",
+        """
+        uint readBoth(uint p[2], uint q[2]) { return p[0] + q[1]; }
+        uint update(uint p[2], out uint q) { q = 5u; return p[0]; }
+        void bump""",
+    )
+    code = _opencl(
+        tmp_path,
+        program % """uint arr[2]; arr[0] = i; arr[1] = i + 1u;
+        words[i] = readBoth(arr, arr) + update(arr, s);""",
+    )
+    assert "readBoth(arr, arr)" in code
+    assert "update(arr, &s)" in code
+    assert "cgl_copy_argument" not in code
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_forwarded_array_is_copied_before_the_first_read(tmp_path, saved):
+    code = _opencl(
+        tmp_path,
+        """#version 450
+        layout(local_size_x=1) in;
+        layout(std430, binding=0) buffer Output { int result[]; };
+        void writeOne(out int q) { q = 7; }
+        int readBoth(int p[2], int p_value) {
+            int before = p[0];
+            writeOne(p[0]);
+            return before + p[0] + p_value;
+        }
+        void main() {
+            int row[2]; row[0] = 1; row[1] = 2;
+            result[0] = readBoth(row, 3);
+            result[1] = row[0];
+        }""",
+        "opengl",
+        saved=saved,
+    )
+    assert code.count("int readBoth(int p_value_[2], int p_value)") == 2
+    assert code.index("p[cgl_i0] = p_value_[cgl_i0]") < code.index("before = p[0]")
+    assert "writeOne(&p[0])" in code
+    _without_generic_addresses(code)
+
+
+def test_nested_write_uses_the_inner_binding_only(tmp_path):
+    code = _opencl(
+        tmp_path,
+        """#version 450
+        layout(local_size_x=1) in;
+        layout(std430, binding=0) buffer Output { int result[]; };
+        void writeOne(out int q) { q = 7; }
+        int readOuter(int p[2]) {
+            int value = p[0];
+            { int p[2]; writeOne(p[0]); value += p[0]; }
+            return value + p[1];
+        }
+        void main() {
+            int row[2]; row[0] = 1; row[1] = 2;
+            result[0] = readOuter(row);
+        }""",
+        "opengl",
+    )
+    assert code.count("int readOuter(int p[2])") == 2
+    assert "cgl_i0" not in code
+    _without_generic_addresses(code)
+
+
+def test_forwarded_input_and_output_keep_their_own_values(tmp_path):
+    program = _PROGRAM.replace(
+        "    void bump",
+        """
+        uint change(uint p[2], inout uint q[2]) { q[0] = 7u; return p[0]; }
+        uint wrapper(uint data[2]) {
+            uint before = change(data, data);
+            return before + data[0];
+        }
+        void bump""",
+    )
+    code = _opencl(
+        tmp_path,
+        program
+        % "uint arr[2]; arr[0] = i; arr[1] = 0u; words[i] = wrapper(arr) + arr[0];",
+    )
+    assert code.count("uint wrapper(uint data_value[2])") == 2
+    assert "data[cgl_i0] = data_value[cgl_i0];" in code
+    assert "change(cgl_argument" in code
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "read"),
+    [
+        ("int p_value(int n) { return n; }", "return p_value(p[0]);"),
+        ("struct p_value { int n; };", "p_value v = p_value(p[0]); return v.n;"),
+    ],
+)
+def test_hidden_array_parameter_keeps_function_and_type_visible(
+    tmp_path, declaration, read
+):
+    code = _opencl(
+        tmp_path,
+        f"""#version 450
+        layout(local_size_x=1) in;
+        layout(std430, binding=0) buffer Output {{ int result[]; }};
+        {declaration}
+        void writeOne(out int q) {{ q = 7; }}
+        int reader(int p[2]) {{ writeOne(p[0]); {read} }}
+        void main() {{
+            int row[2]; row[0] = 1; row[1] = 2;
+            result[0] = reader(row);
+        }}""",
+        "opengl",
+    )
+    assert code.count("int reader(int p_value_[2])") == 2
     _without_generic_addresses(code)

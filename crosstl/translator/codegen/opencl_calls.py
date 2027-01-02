@@ -15,6 +15,7 @@ from .opencl_names import cl_name
 from .opencl_pointer_writes import written_pointer_parameters
 from .opencl_refusals import refuse
 from .opencl_types import CLType, declaration
+from .wgsl_parameter_lowering import disjoint_lvalues
 
 __all__ = ["OpenCLCallMixin"]
 
@@ -22,20 +23,24 @@ __all__ = ["OpenCLCallMixin"]
 class OpenCLCallMixin:
     """Renders calls of program functions and the variables they need."""
 
-    def temporary(self, node, role, t):
+    def temporary(self, node, role, t, *, private_array_address=False):
         """A variable of the function being written that serves ``node`` alone."""
         key = (id(node), role)
         if key not in self.temporaries:
             # The node is kept so that no later one has its identity.
             name = f"cgl_{role}{len(self.temporaries)}"
-            self.temporaries[key] = (name, t, node)
+            # An array parameter already decays to a pointer to its first
+            # element. Parentheses keep the inner dimensions of a row.
+            if private_array_address:
+                # Qualify the array storage, even when each element is itself a pointer.
+                decl = declaration(t.element, f"__private (*{name})")
+            else:
+                decl = declaration(t, name)
+            self.temporaries[key] = (name, decl, node)
         return self.temporaries[key][0]
 
     def temporary_lines(self, indent):
-        return [
-            f"{indent}{declaration(t, name)};"
-            for name, t, _node in self.temporaries.values()
-        ]
+        return [f"{indent}{decl};" for _name, decl, _node in self.temporaries.values()]
 
     def user_call(self, name, arguments, node=None):
         """The text and type of a call of the program function ``name``."""
@@ -67,22 +72,32 @@ class OpenCLCallMixin:
                 if mode == "inout":
                     pointer = self._pointer_reference(argument, pointer, t, before)
                 texts.append(pointer)
-            elif mode in ("in", "copy"):
-                texts.append(self._value_argument(name, argument, parameter))
             else:
-                space = self.reference_spaces.get((name, source_name), "")
-                texts.append(
-                    self._reference_argument(
+                if mode in ("in", "copy"):
+                    text = self._value_argument(name, argument, parameter)
+                else:
+                    text = self._reference_argument(
                         name,
                         argument,
                         t,
                         mode,
-                        space,
+                        self.reference_spaces.get((name, source_name), ""),
                         before,
                         after,
                         parameter=source_name,
                     )
-                )
+                # A written value parameter already has a copy in the callee.
+                # Explicit pointers and shared storage retain their own rules.
+                if t.kind == "array" and mode != "copy":
+                    captured = self._captures_private(name, argument)
+                    if captured or (
+                        mode == "in"
+                        and self._overlaps_output(name, argument, arguments)
+                    ):
+                        text = self._array_argument(
+                            argument, text, t, mode, before, after
+                        )
+                texts.append(text)
         for resource in self.captures[name]:
             texts.append(self._captured_argument(name, resource))
         if result is not None:
@@ -95,6 +110,43 @@ class OpenCLCallMixin:
         returned = self.temporary(node, "result", return_type)
         steps = [*before, f"{returned} = {text}", *after, returned]
         return f"({', '.join(steps)})"
+
+    def _overlaps_output(self, name, argument, arguments):
+        """Can a value-result parameter change this private array during the call?"""
+        root = root_name(argument)
+        symbol = self.lookup(root) if root is not None else None
+        if (
+            symbol is None
+            or symbol.kind not in ("local", "private", "param", "array_input")
+            or symbol.space
+            or symbol.type.kind not in ("array", "struct")
+        ):
+            return False
+        # Distinct constant indices and fields can stay direct. Union views
+        # can share bytes even when reached through different members.
+        parameters = self.signatures[name][1]
+        return any(
+            mode in ("inout", "out")
+            and t.kind != "pointer"
+            and not self.reference_spaces.get((name, source))
+            and root_name(other) == root
+            and (self.union_layouts or not disjoint_lvalues(argument, other))
+            for (source, _, t, mode), other in zip(parameters, arguments)
+        )
+
+    def _array_argument(self, argument, text, t, mode, before, after):
+        """Snapshot a private array that the callee can access through another path."""
+        helper = self.array_copy_helper(t)
+        copy = self.temporary(argument, "argument", t)
+        if mode != "in":
+            # Locate the destination once, even for an indexed subarray.
+            saved = self.temporary(argument, "address", t, private_array_address=True)
+            before.append(f"{saved} = {text}")
+            after.append(f"{helper}({saved}, {copy})")
+            text = saved
+        if mode != "out":
+            before.append(f"{helper}({copy}, {text})")
+        return copy
 
     def _pointer_reference(self, argument, text, t, before):
         """The address of the pointer ``argument``, which the called function may move."""
@@ -182,13 +234,17 @@ class OpenCLCallMixin:
     def _captured_value(self, name, argument, own_space):
         """Keep a value-result parameter separate from the helper's captures."""
         captures = self.captures[name]
-        if own_space == "__local":
-            # A helper can also take a different shared array at another
-            # call site. Use a private copy for both so its parameter never
-            # needs generic pointers just to accept those two arrays.
-            return any(self.resources[key].kind == "shared" for key in captures)
+        if own_space in ("__local", "__global"):
+            # The same helper can receive different buffers or shared arrays.
+            # Keep the formal private across calls to avoid requiring generic
+            # pointers when one of those arguments aliases a capture.
+            kind = "shared" if own_space == "__local" else "buffer"
+            return any(self.resources[key].kind == kind for key in captures)
+        return self._captures_private(name, argument)
+
+    def _captures_private(self, name, argument):
         root = root_name(argument)
-        return root in captures and self.resources[root].kind == "private"
+        return root in self.captures[name] and self.resources[root].kind == "private"
 
     def _reference_argument(
         self, name, argument, t, mode, space, before, after, *, parameter=None
@@ -202,12 +258,23 @@ class OpenCLCallMixin:
             refuse(f"function: a constant passed to the {mode} parameter of '{name}'")
         lane = self._is_vector_lane(argument)
         volatile = bool(qualifiers.get("volatile"))
-        captured = False
-        if parameter is not None and not space and t.kind == "value":
-            # A helper can access the same variable through an implicit capture,
-            # including in a nested call. Its value-result parameter must stay
-            # independent until copy-out (GLSL 4.60 section 6.1.1).
-            captured = self._captured_value(name, argument, own_space)
+        # A helper can access the same variable through an implicit capture,
+        # including in a nested call. Its value-result parameter must stay
+        # independent until copy-out (GLSL 4.60 section 6.1.1).
+        value_result = parameter is not None and not space
+        if value_result:
+            # A helper can write its own input array through an output
+            # parameter without assigning to it directly in its body.
+            root = root_name(argument)
+            symbol = self.lookup(root) if root is not None else None
+            if symbol is not None and symbol.kind == "array_input":
+                self.forwarded_array_writes.add(root)
+        captured = (
+            value_result
+            and t.kind in ("value", "struct", "matrix")
+            and self._captured_value(name, argument, own_space)
+        )
+        if value_result and t.kind == "value":
             # The callee sees the address of a private temporary for a value
             # copied in or out, even if the actual argument is a buffer member.
             copied = source.packed or lane or volatile or captured

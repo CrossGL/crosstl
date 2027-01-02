@@ -14,22 +14,123 @@ layout(std430, binding=0) buffer Inp { int a[]; };
 layout(std430, binding=1) buffer Outp { int o[]; };
 int state;
 shared int tile[64];
+struct Pair { int lo; int hi; };
+Pair pairValue;
+shared Pair pairs[64];
+mat2 frame;
+shared mat2 frames[64];
+int slots[2];
 void update(inout int p) { state = 5; p += 1; }
 void reset() { state = 6; }
 void forwarded(inout int p) { reset(); p += 2; }
 void store(out int p) { p = 7; p = state + 3; }
 void grow(inout int p, uint l) { tile[l] = 8; p += 4; }
 void put(out int p, uint l) { p = 9; p = tile[l] + 5; }
+void updatePair(inout Pair p) {
+    pairValue = Pair(5, 6);
+    p.lo += 7; p.hi += 9;
+}
+void storePair(out Pair p, uint l) {
+    p = Pair(7, 8);
+    p.lo = pairs[l].lo + 9; p.hi = pairs[l].hi + 11;
+}
+void updateFrame(inout mat2 p) {
+    frame = mat2(5.0);
+    p[0] += vec2(11, 13); p[1] += vec2(15, 17);
+}
+void storeFrame(out mat2 p, uint l) {
+    p = mat2(7.0);
+    p[0] = frames[l][0] + vec2(15, 17);
+    p[1] = frames[l][1] + vec2(19, 21);
+}
+void updateSlots(inout int p[2]) {
+    slots[0] = 5; slots[1] = 6;
+    p[0] += 19; p[1] += 21;
+}
+void storeSlots(out int p[2]) {
+    p[1] = 7;
+    p[0] = slots[1] + 22; p[1] = slots[0] + 22;
+}
+ivec2 readSlots(int p[2]) {
+    slots[0] = 8; slots[1] = 9;
+    return ivec2(p[0] + 23, p[1] + 25);
+}
+int arrayUpdate(int p[2], inout int q[2]) {
+    q[0] = 6;
+    return p[0] + 24;
+}
+int arrayStore(out int q[2], int p[2]) {
+    q[0] = 6; q[1] = 7;
+    return p[0] + 26;
+}
+int elementUpdate(int p[2], inout int q) {
+    q = 8;
+    return p[0] + 29;
+}
+void overwrite(inout int q[2]) { q[0] = 11; q[1] = 12; }
+void setElement(out int q) { q = 13; }
+void forwardElement(inout int q[2]) { setElement(q[0]); }
+int readUpdated(int p[2]) { overwrite(p); return p[0] + 20; }
+int readStored(int p[2]) { setElement(p[1]); return p[1] + 21; }
+int readForwarded(int p[2]) { forwardElement(p); return p[0] + 23; }
+void resetBuffer(uint k) { o[k] = 5; }
+void growBuffer(inout int p, uint k) { resetBuffer(k); p += 38; }
+void storeBuffer(out int p, uint k) { p = 7; p = o[k] + 39; }
+int swapBuffer(inout int p, uint k) { p = 40; return o[k]; }
 void main() {
     uint i = gl_GlobalInvocationID.x;
     uint l = gl_LocalInvocationIndex;
-    uint b = 5u * i;
+    uint b = 40u * i;
     int x = a[i];
     state = x; update(state); o[b] = state;
     state = x; forwarded(state); o[b + 1u] = state;
     state = x; store(state); o[b + 2u] = state;
     tile[l] = x; grow(tile[l], l); o[b + 3u] = tile[l];
     tile[l] = x; put(tile[l], l); o[b + 4u] = tile[l];
+    pairValue = Pair(x - 1, x - 2); updatePair(pairValue);
+    o[b + 5u] = pairValue.lo; o[b + 6u] = pairValue.hi;
+    pairs[l] = Pair(x - 1, x - 2); storePair(pairs[l], l);
+    o[b + 7u] = pairs[l].lo; o[b + 8u] = pairs[l].hi;
+    mat2 m = mat2(x - 1, x - 2, x - 3, x - 4);
+    frame = m; updateFrame(frame);
+    o[b + 9u] = int(frame[0][0]); o[b + 10u] = int(frame[0][1]);
+    o[b + 11u] = int(frame[1][0]); o[b + 12u] = int(frame[1][1]);
+    frames[l] = m; storeFrame(frames[l], l);
+    o[b + 13u] = int(frames[l][0][0]); o[b + 14u] = int(frames[l][0][1]);
+    o[b + 15u] = int(frames[l][1][0]); o[b + 16u] = int(frames[l][1][1]);
+    slots[0] = x - 1; slots[1] = x - 2; updateSlots(slots);
+    o[b + 17u] = slots[0]; o[b + 18u] = slots[1];
+    slots[0] = x - 1; slots[1] = x - 2; storeSlots(slots);
+    o[b + 19u] = slots[0]; o[b + 20u] = slots[1];
+    slots[0] = x - 1; slots[1] = x - 2;
+    ivec2 v = readSlots(slots);
+    o[b + 21u] = v.x; o[b + 22u] = v.y;
+    int localSlots[2];
+    localSlots[0] = x; localSlots[1] = x - 1;
+    o[b + 23u] = arrayUpdate(localSlots, localSlots);
+    o[b + 24u] = x + 19 + localSlots[0];
+    localSlots[0] = x; localSlots[1] = x - 1;
+    o[b + 25u] = arrayStore(localSlots, localSlots);
+    o[b + 26u] = x + 21 + localSlots[0];
+    o[b + 27u] = x + 21 + localSlots[1];
+    localSlots[0] = x; localSlots[1] = x - 1;
+    o[b + 28u] = elementUpdate(localSlots, localSlots[0]);
+    o[b + 29u] = x + 22 + localSlots[0];
+    localSlots[0] = x; localSlots[1] = x - 1;
+    o[b + 30u] = x + readUpdated(localSlots);
+    o[b + 31u] = localSlots[0] + 32;
+    o[b + 32u] = localSlots[1] + 34;
+    localSlots[0] = x; localSlots[1] = x - 1;
+    o[b + 33u] = x + readStored(localSlots);
+    o[b + 34u] = localSlots[1] + 36;
+    localSlots[0] = x; localSlots[1] = x - 1;
+    o[b + 35u] = x + readForwarded(localSlots);
+    o[b + 36u] = localSlots[0] + 37;
+    o[b + 37u] = x; growBuffer(o[b + 37u], b + 37u);
+    o[b + 38u] = x; storeBuffer(o[b + 38u], b + 38u);
+    o[b + 39u] = x;
+    int previous = swapBuffer(o[b + 39u], b + 39u);
+    o[b + 39u] += previous;
 }
 """
 
@@ -37,7 +138,16 @@ void main() {
 def test_saved_crossgl_keeps_the_private_argument_separate():
     hub = runner.translate(_SOURCE, ".comp", "cgl", "opengl")
     code = runner.translate(hub, ".cgl", "opencl", "cgl")
-    for name in ("update", "forwarded", "store"):
+    for name in ("update", "forwarded", "store", "updatePair", "updateFrame"):
+        assert f"{name}(&cgl_argument" in code
+    for name in ("updateSlots", "storeSlots", "readSlots"):
+        assert f"{name}(cgl_argument" in code
+    assert "arrayUpdate(cgl_argument" in code
+    assert "arrayStore(localSlots, cgl_argument" in code
+    assert "elementUpdate(cgl_argument" in code
+    for name in ("readUpdated", "readStored", "readForwarded"):
+        assert f"{name}(int p_value[2])" in code
+    for name in ("growBuffer", "storeBuffer", "swapBuffer"):
         assert f"{name}(&cgl_argument" in code
     assert code.count("= &state,") == 3
 
@@ -67,7 +177,7 @@ def _run():
     # Each invocation owns one shared slot. No input equals any of the
     # intermediate writes, so even a single leaked write changes the result.
     words = np.arange(-64, 64, dtype=np.int32) * 128 + 23
-    expected = (words[:, None] + np.arange(1, 6, dtype=np.int32)).ravel()
+    expected = (words[:, None] + np.arange(1, 41, dtype=np.int32)).ravel()
     initial = np.full(expected.size + opencl_compute._GUARD_WORDS, 0x5873CAB1, np.int32)
 
     api, major, minor = linking.CONTEXTS["glsl"]

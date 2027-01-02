@@ -85,6 +85,26 @@ class OpenCLAggregateMixin:
         return f"(({spell(t)}){number})", t
 
     # Arrays -------------------------------------------------------------------------------------------------------
+    def array_copy_helper(self, t):
+        """Copy a whole array inside a call expression with one loop per dimension."""
+
+        def build():
+            item, sizes = t, []
+            while item.kind == "array":
+                sizes.append(str(item.size))
+                item = item.element
+            base = spell(item)
+            if item.kind == "pointer":
+                # Keep pointer qualifiers separate from the pointee's name.
+                *qualifiers, base = base.removesuffix("*").split()
+                sizes[:0] = ["ptr", *qualifiers]
+            name = f"cgl_copy_argument_{'_'.join(sizes)}_{base}"
+            dst, src = declaration(t, "dst"), declaration(t, "src")
+            body = copy_lines("dst", "src", t, _INDENT)
+            return name, "\n".join([f"void {name}({dst}, {src}) {{", *body, "}"])
+
+        return self.require_built_helper(("copy_argument", declaration(t, "")), build)
+
     def is_array_constructor(self, node):
         name = getattr(getattr(node, "function", None), "name", None)
         return isinstance(node, A.ArrayLiteralNode) or (
