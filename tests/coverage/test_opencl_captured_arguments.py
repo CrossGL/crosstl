@@ -55,10 +55,22 @@ ivec2 readSlots(int p[2]) {
     slots[0] = 8; slots[1] = 9;
     return ivec2(p[0] + 23, p[1] + 25);
 }
+int arrayUpdate(int p[2], inout int q[2]) {
+    q[0] = 6;
+    return p[0] + 24;
+}
+int arrayStore(out int q[2], int p[2]) {
+    q[0] = 6; q[1] = 7;
+    return p[0] + 26;
+}
+int elementUpdate(int p[2], inout int q) {
+    q = 8;
+    return p[0] + 29;
+}
 void main() {
     uint i = gl_GlobalInvocationID.x;
     uint l = gl_LocalInvocationIndex;
-    uint b = 23u * i;
+    uint b = 30u * i;
     int x = a[i];
     state = x; update(state); o[b] = state;
     state = x; forwarded(state); o[b + 1u] = state;
@@ -83,6 +95,17 @@ void main() {
     slots[0] = x - 1; slots[1] = x - 2;
     ivec2 v = readSlots(slots);
     o[b + 21u] = v.x; o[b + 22u] = v.y;
+    int localSlots[2];
+    localSlots[0] = x; localSlots[1] = x - 1;
+    o[b + 23u] = arrayUpdate(localSlots, localSlots);
+    o[b + 24u] = x + 19 + localSlots[0];
+    localSlots[0] = x; localSlots[1] = x - 1;
+    o[b + 25u] = arrayStore(localSlots, localSlots);
+    o[b + 26u] = x + 21 + localSlots[0];
+    o[b + 27u] = x + 21 + localSlots[1];
+    localSlots[0] = x; localSlots[1] = x - 1;
+    o[b + 28u] = elementUpdate(localSlots, localSlots[0]);
+    o[b + 29u] = x + 22 + localSlots[0];
 }
 """
 
@@ -94,6 +117,9 @@ def test_saved_crossgl_keeps_the_private_argument_separate():
         assert f"{name}(&cgl_argument" in code
     for name in ("updateSlots", "storeSlots", "readSlots"):
         assert f"{name}(cgl_argument" in code
+    assert "arrayUpdate(cgl_argument" in code
+    assert "arrayStore(localSlots, cgl_argument" in code
+    assert "elementUpdate(cgl_argument" in code
     assert code.count("= &state,") == 3
 
 
@@ -122,7 +148,7 @@ def _run():
     # Each invocation owns one shared slot. No input equals any of the
     # intermediate writes, so even a single leaked write changes the result.
     words = np.arange(-64, 64, dtype=np.int32) * 128 + 23
-    expected = (words[:, None] + np.arange(1, 24, dtype=np.int32)).ravel()
+    expected = (words[:, None] + np.arange(1, 31, dtype=np.int32)).ravel()
     initial = np.full(expected.size + opencl_compute._GUARD_WORDS, 0x5873CAB1, np.int32)
 
     api, major, minor = linking.CONTEXTS["glsl"]

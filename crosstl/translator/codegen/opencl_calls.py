@@ -15,6 +15,7 @@ from .opencl_names import cl_name
 from .opencl_pointer_writes import written_pointer_parameters
 from .opencl_refusals import refuse
 from .opencl_types import CLType, declaration
+from .wgsl_parameter_lowering import disjoint_lvalues
 
 __all__ = ["OpenCLCallMixin"]
 
@@ -87,12 +88,15 @@ class OpenCLCallMixin:
                     )
                 # A written value parameter already has a copy in the callee.
                 # Explicit pointers and shared storage retain their own rules.
-                if (
-                    t.kind == "array"
-                    and mode != "copy"
-                    and self._captures_private(name, argument)
-                ):
-                    text = self._array_argument(argument, text, t, mode, before, after)
+                if t.kind == "array" and mode != "copy":
+                    captured = self._captures_private(name, argument)
+                    if captured or (
+                        mode == "in"
+                        and self._overlaps_output(name, argument, arguments)
+                    ):
+                        text = self._array_argument(
+                            argument, text, t, mode, before, after
+                        )
                 texts.append(text)
         for resource in self.captures[name]:
             texts.append(self._captured_argument(name, resource))
@@ -107,8 +111,31 @@ class OpenCLCallMixin:
         steps = [*before, f"{returned} = {text}", *after, returned]
         return f"({', '.join(steps)})"
 
+    def _overlaps_output(self, name, argument, arguments):
+        """Can a value-result parameter change this private array during the call?"""
+        root = root_name(argument)
+        symbol = self.lookup(root) if root is not None else None
+        if (
+            symbol is None
+            or symbol.kind not in ("local", "private", "param")
+            or symbol.space
+            or symbol.type.kind not in ("array", "struct")
+        ):
+            return False
+        # Distinct constant indices and fields can stay direct. Union views
+        # can share bytes even when reached through different members.
+        parameters = self.signatures[name][1]
+        return any(
+            mode in ("inout", "out")
+            and t.kind != "pointer"
+            and not self.reference_spaces.get((name, source))
+            and root_name(other) == root
+            and (self.union_layouts or not disjoint_lvalues(argument, other))
+            for (source, _, t, mode), other in zip(parameters, arguments)
+        )
+
     def _array_argument(self, argument, text, t, mode, before, after):
-        """Snapshot a private array that the callee also sees through a capture."""
+        """Snapshot a private array that the callee can access through another path."""
         helper = self.array_copy_helper(t)
         copy = self.temporary(argument, "argument", t)
         if mode != "in":

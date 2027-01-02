@@ -491,3 +491,55 @@ def test_array_capture_does_not_change_the_pointee_address_space(tmp_path):
     assert "int* __private (*cgl_address" in code
     assert "swapPair(cgl_argument" in code
     _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize(
+    ("argument", "copy_input"),
+    [("slots[0]", True), ("slots[1]", False), ("slots[k]", True)],
+)
+def test_private_array_input_is_separate_only_for_a_possible_overlapping_row(
+    tmp_path, saved, argument, copy_input
+):
+    code = _opencl(
+        tmp_path,
+        f"""#version 450
+        layout(local_size_x=1) in;
+        layout(std430, binding=0) buffer Output {{ int result[]; }};
+        int update(int p[2], inout int q[2]) {{ q[0] = 5; return p[0]; }}
+        void main() {{
+            int slots[2][2];
+            slots[0][0] = 1; slots[0][1] = 2;
+            slots[1][0] = 3; slots[1][1] = 4;
+            uint k = gl_GlobalInvocationID.x & 1u;
+            result[0] = update(slots[0], {argument});
+        }}""",
+        "opengl",
+        saved=saved,
+    )
+    if copy_input:
+        assert "update(cgl_argument" in code
+        assert "= slots[" not in code
+    else:
+        assert "update(slots[0], slots[1])" in code
+        assert "cgl_copy_argument" not in code
+    _without_generic_addresses(code)
+
+
+def test_read_only_arrays_and_unrelated_outputs_stay_direct(tmp_path):
+    program = _PROGRAM.replace(
+        "    void bump",
+        """
+        uint readBoth(uint p[2], uint q[2]) { return p[0] + q[1]; }
+        uint update(uint p[2], out uint q) { q = 5u; return p[0]; }
+        void bump""",
+    )
+    code = _opencl(
+        tmp_path,
+        program % """uint arr[2]; arr[0] = i; arr[1] = i + 1u;
+        words[i] = readBoth(arr, arr) + update(arr, s);""",
+    )
+    assert "readBoth(arr, arr)" in code
+    assert "update(arr, &s)" in code
+    assert "cgl_copy_argument" not in code
+    _without_generic_addresses(code)
