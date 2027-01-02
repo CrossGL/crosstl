@@ -400,3 +400,94 @@ def test_two_shared_array_arguments_change_only_the_private_copy(tmp_path):
     )
     assert "a[cgl_i0] = a_value[cgl_i0];" in code
     _without_generic_addresses(code)
+
+
+def test_private_captured_array_reads_and_writes_only_its_parameter_mode(tmp_path):
+    code = _opencl(
+        tmp_path,
+        """#version 450
+        layout(local_size_x=1) in;
+        layout(std430, binding=0) buffer Output { int result[]; };
+        int slots[2];
+        void reset() { slots[0] = 3; }
+        int readFirst(int p[2]) { reset(); return p[0]; }
+        void writeBoth(out int p[2]) { p[1] = 5; p[0] = slots[1]; }
+        int change(inout int p[2]) { reset(); p[0] += 1; return slots[0]; }
+        void nested() { result[1] = change(slots); }
+        void main() {
+            slots[0] = 1; slots[1] = 2;
+            result[0] = readFirst(slots);
+            writeBoth(slots);
+            nested();
+            result[2] = slots[0];
+        }""",
+        "opengl",
+    )
+    copy = "cgl_copy_argument_2_int"
+    assert code.count("void " + copy + "(") == 1
+    assert code.count(copy + "(cgl_argument") == 2  # in and inout
+    assert code.count(copy + "(cgl_address") == 2  # out and inout
+    assert "readFirst(cgl_argument" in code
+    assert "writeBoth(cgl_argument" in code
+    assert " = change(cgl_argument" in code
+    assert "= &slots" not in code
+    _without_generic_addresses(code)
+
+
+def test_captured_subarray_uses_one_index_and_preserves_the_row_type(tmp_path):
+    code = _opencl(
+        tmp_path,
+        """#version 450
+        layout(local_size_x=1) in;
+        layout(std430, binding=0) buffer Output { int result[]; };
+        int slots[2][2];
+        void change(inout int p[2]) { slots[0][0] = 3; p[0] += 1; }
+        void grid(inout int p[2][2]) { slots[0][0] = 5; p[1][1] += 2; }
+        void main() {
+            slots[0][0] = 1; slots[0][1] = 2;
+            slots[1][0] = 3; slots[1][1] = 4;
+            int k = 0;
+            change(slots[k++]);
+            grid(slots);
+            result[0] = slots[0][0] + slots[1][1] + k;
+        }""",
+        "opengl",
+    )
+    assert code.count("= slots[cgl_result") == 1
+    assert code.count("postinc(&k)") == 1
+    assert "grid(cgl_argument" in code
+    assert "dst[cgl_i0][cgl_i1] = src[cgl_i0][cgl_i1]" in code
+    assert "int __private (*cgl_address" in code
+    _without_generic_addresses(code)
+
+
+def test_explicit_shared_array_reference_keeps_the_actual_address(tmp_path):
+    program = _PROGRAM.replace(
+        "    void bump",
+        "    void direct(inout shared uint p[4]) { localWords[0] = 7u; p[0] += 1u; }\n    void bump",
+    )
+    code = _opencl(
+        tmp_path,
+        program % "localWords[0] = s; direct(localWords); words[i] = localWords[0];",
+    )
+    assert "direct(localWords, localWords)" in code
+    assert "cgl_copy_argument" not in code
+    _without_generic_addresses(code)
+
+
+def test_array_capture_does_not_change_the_pointee_address_space(tmp_path):
+    code = _opencl(
+        tmp_path,
+        """shader Probe {
+            ptr<int> slots[2];
+            compute {
+                layout(local_size_x=1, local_size_y=1, local_size_z=1) in;
+                buffer uint* words;
+                void swapPair(inout ptr<int> p[2]) { slots[0] = p[1]; p[1] = p[0]; }
+                void main() { swapPair(slots); words[0] = 1u; }
+            }
+        }""",
+    )
+    assert "int* __private (*cgl_address" in code
+    assert "swapPair(cgl_argument" in code
+    _without_generic_addresses(code)

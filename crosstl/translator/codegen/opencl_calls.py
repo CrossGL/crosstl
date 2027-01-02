@@ -22,20 +22,24 @@ __all__ = ["OpenCLCallMixin"]
 class OpenCLCallMixin:
     """Renders calls of program functions and the variables they need."""
 
-    def temporary(self, node, role, t):
+    def temporary(self, node, role, t, *, private_array_address=False):
         """A variable of the function being written that serves ``node`` alone."""
         key = (id(node), role)
         if key not in self.temporaries:
             # The node is kept so that no later one has its identity.
             name = f"cgl_{role}{len(self.temporaries)}"
-            self.temporaries[key] = (name, t, node)
+            # An array parameter already decays to a pointer to its first
+            # element. Parentheses keep the inner dimensions of a row.
+            if private_array_address:
+                # Qualify the array storage, even when each element is itself a pointer.
+                decl = declaration(t.element, f"__private (*{name})")
+            else:
+                decl = declaration(t, name)
+            self.temporaries[key] = (name, decl, node)
         return self.temporaries[key][0]
 
     def temporary_lines(self, indent):
-        return [
-            f"{indent}{declaration(t, name)};"
-            for name, t, _node in self.temporaries.values()
-        ]
+        return [f"{indent}{decl};" for _name, decl, _node in self.temporaries.values()]
 
     def user_call(self, name, arguments, node=None):
         """The text and type of a call of the program function ``name``."""
@@ -67,22 +71,29 @@ class OpenCLCallMixin:
                 if mode == "inout":
                     pointer = self._pointer_reference(argument, pointer, t, before)
                 texts.append(pointer)
-            elif mode in ("in", "copy"):
-                texts.append(self._value_argument(name, argument, parameter))
             else:
-                space = self.reference_spaces.get((name, source_name), "")
-                texts.append(
-                    self._reference_argument(
+                if mode in ("in", "copy"):
+                    text = self._value_argument(name, argument, parameter)
+                else:
+                    text = self._reference_argument(
                         name,
                         argument,
                         t,
                         mode,
-                        space,
+                        self.reference_spaces.get((name, source_name), ""),
                         before,
                         after,
                         parameter=source_name,
                     )
-                )
+                # A written value parameter already has a copy in the callee.
+                # Explicit pointers and shared storage retain their own rules.
+                if (
+                    t.kind == "array"
+                    and mode != "copy"
+                    and self._captures_private(name, argument)
+                ):
+                    text = self._array_argument(argument, text, t, mode, before, after)
+                texts.append(text)
         for resource in self.captures[name]:
             texts.append(self._captured_argument(name, resource))
         if result is not None:
@@ -95,6 +106,20 @@ class OpenCLCallMixin:
         returned = self.temporary(node, "result", return_type)
         steps = [*before, f"{returned} = {text}", *after, returned]
         return f"({', '.join(steps)})"
+
+    def _array_argument(self, argument, text, t, mode, before, after):
+        """Snapshot a private array that the callee also sees through a capture."""
+        helper = self.array_copy_helper(t)
+        copy = self.temporary(argument, "argument", t)
+        if mode != "in":
+            # Locate the destination once, even for an indexed subarray.
+            saved = self.temporary(argument, "address", t, private_array_address=True)
+            before.append(f"{saved} = {text}")
+            after.append(f"{helper}({saved}, {copy})")
+            text = saved
+        if mode != "out":
+            before.append(f"{helper}({copy}, {text})")
+        return copy
 
     def _pointer_reference(self, argument, text, t, before):
         """The address of the pointer ``argument``, which the called function may move."""
@@ -187,8 +212,11 @@ class OpenCLCallMixin:
             # call site. Use a private copy for both so its parameter never
             # needs generic pointers just to accept those two arrays.
             return any(self.resources[key].kind == "shared" for key in captures)
+        return self._captures_private(name, argument)
+
+    def _captures_private(self, name, argument):
         root = root_name(argument)
-        return root in captures and self.resources[root].kind == "private"
+        return root in self.captures[name] and self.resources[root].kind == "private"
 
     def _reference_argument(
         self, name, argument, t, mode, space, before, after, *, parameter=None

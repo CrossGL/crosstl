@@ -19,6 +19,7 @@ Pair pairValue;
 shared Pair pairs[64];
 mat2 frame;
 shared mat2 frames[64];
+int slots[2];
 void update(inout int p) { state = 5; p += 1; }
 void reset() { state = 6; }
 void forwarded(inout int p) { reset(); p += 2; }
@@ -42,10 +43,22 @@ void storeFrame(out mat2 p, uint l) {
     p[0] = frames[l][0] + vec2(15, 17);
     p[1] = frames[l][1] + vec2(19, 21);
 }
+void updateSlots(inout int p[2]) {
+    slots[0] = 5; slots[1] = 6;
+    p[0] += 19; p[1] += 21;
+}
+void storeSlots(out int p[2]) {
+    p[1] = 7;
+    p[0] = slots[1] + 22; p[1] = slots[0] + 22;
+}
+ivec2 readSlots(int p[2]) {
+    slots[0] = 8; slots[1] = 9;
+    return ivec2(p[0] + 23, p[1] + 25);
+}
 void main() {
     uint i = gl_GlobalInvocationID.x;
     uint l = gl_LocalInvocationIndex;
-    uint b = 17u * i;
+    uint b = 23u * i;
     int x = a[i];
     state = x; update(state); o[b] = state;
     state = x; forwarded(state); o[b + 1u] = state;
@@ -63,6 +76,13 @@ void main() {
     frames[l] = m; storeFrame(frames[l], l);
     o[b + 13u] = int(frames[l][0][0]); o[b + 14u] = int(frames[l][0][1]);
     o[b + 15u] = int(frames[l][1][0]); o[b + 16u] = int(frames[l][1][1]);
+    slots[0] = x - 1; slots[1] = x - 2; updateSlots(slots);
+    o[b + 17u] = slots[0]; o[b + 18u] = slots[1];
+    slots[0] = x - 1; slots[1] = x - 2; storeSlots(slots);
+    o[b + 19u] = slots[0]; o[b + 20u] = slots[1];
+    slots[0] = x - 1; slots[1] = x - 2;
+    ivec2 v = readSlots(slots);
+    o[b + 21u] = v.x; o[b + 22u] = v.y;
 }
 """
 
@@ -72,6 +92,8 @@ def test_saved_crossgl_keeps_the_private_argument_separate():
     code = runner.translate(hub, ".cgl", "opencl", "cgl")
     for name in ("update", "forwarded", "store", "updatePair", "updateFrame"):
         assert f"{name}(&cgl_argument" in code
+    for name in ("updateSlots", "storeSlots", "readSlots"):
+        assert f"{name}(cgl_argument" in code
     assert code.count("= &state,") == 3
 
 
@@ -100,7 +122,7 @@ def _run():
     # Each invocation owns one shared slot. No input equals any of the
     # intermediate writes, so even a single leaked write changes the result.
     words = np.arange(-64, 64, dtype=np.int32) * 128 + 23
-    expected = (words[:, None] + np.arange(1, 18, dtype=np.int32)).ravel()
+    expected = (words[:, None] + np.arange(1, 24, dtype=np.int32)).ravel()
     initial = np.full(expected.size + opencl_compute._GUARD_WORDS, 0x5873CAB1, np.int32)
 
     api, major, minor = linking.CONTEXTS["glsl"]
