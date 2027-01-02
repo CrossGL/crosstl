@@ -18,6 +18,7 @@ from .function_name_collisions import positional_argument_counts, rename_functio
 from .hub_types import (
     BOOL,
     VECTOR_RELATION_ARITIES,
+    bitfield_broadcast_type,
     call_name,
     component_result,
     iter_functions,
@@ -69,6 +70,8 @@ _MATCHED_VECTOR_ARITIES = {
     "mad": 3,
 }
 
+_BITFIELD_ARITIES = {"bitfieldExtract": 3, "bitfieldInsert": 4}
+
 _MATRIX_COUNTS = {
     "determinant": (1,),
     "inverse": (1,),
@@ -84,8 +87,7 @@ _MATH_COUNTS = {
     "all": (1,),
     "any": (1,),
     **{name: (count,) for name, count in VECTOR_RELATION_ARITIES.items()},
-    "bitfieldExtract": (3,),
-    "bitfieldInsert": (4,),
+    **{name: (count,) for name, count in _BITFIELD_ARITIES.items()},
     "cross": (2,),
     **{name: (count,) for name, count in _GEOMETRIC_ARITIES.items()},
     **{name: (count,) for name, count in _MATCHED_VECTOR_ARITIES.items()},
@@ -424,6 +426,7 @@ def _lower_four_lane_cross(products):
 
 class _CheckedValues(ShapeWalker):
     infers_locals = True
+    fixed_vector_calls = _BITFIELD_ARITIES
 
     def __init__(self, program, target, entry_point, lowering):
         super().__init__(program, target)
@@ -757,6 +760,52 @@ class _CheckedValues(ShapeWalker):
         ):
             self.operator_relations.add(node)
 
+    def _check_bitfield(self, call, name):
+        # A single offset and size apply to every component of the field.
+        operands = len(call.arguments) - 2
+        values = []
+        for position, argument in enumerate(call.arguments, 1):
+            shape = self._known_shape(argument)
+            if position > operands:
+                if shape and shape[0] != "scalar":
+                    raise InvalidArgumentError(
+                        call, name, shape[-1], position, self.target, expected_lanes=1
+                    )
+                continue
+            if shape and shape[0] == "matrix":
+                raise InvalidArgumentError(
+                    call,
+                    name,
+                    shape[-1],
+                    position,
+                    self.target,
+                    expected="a scalar or vector",
+                )
+            values.append(shape[-1] if shape else None)
+        if len(values) != 2 or not all(values):
+            return
+        base, insert = values
+        if min(base.lanes, insert.lanes) > 1 and base.lanes != insert.lanes:
+            raise InvalidArgumentError(
+                call, name, insert, 2, self.target, expected_lanes=base.lanes
+            )
+        if not self.lowering:
+            return
+        vector = bitfield_broadcast_type(base, insert)
+        spelling = type_spelling(vector) if vector else None
+        if spelling is None:
+            return
+        # Casting both operands to the type of a scalar base can silently
+        # discard all but the first field. Convert once per operand.
+        for index, value in enumerate(values):
+            if value != vector:
+                arg = call.arguments[index]
+                call.arguments[index] = A.FunctionCallNode(
+                    A.IdentifierNode(spelling),
+                    [arg],
+                    source_location=arg.source_location,
+                )
+
     def _check_vector_widths(self, call, name):
         # Only constrain known vector widths. Scalar broadcasts and results
         # whose width is selected by the surrounding expression stay implicit.
@@ -866,6 +915,8 @@ class _CheckedValues(ShapeWalker):
                     raise _argument_count_error(call, name, accepted, self.target)
                 if name == "cross":
                     self._check_cross(call)
+                elif name in _BITFIELD_ARITIES:
+                    self._check_bitfield(call, name)
                 elif name in _GEOMETRIC_ARITIES:
                     self._check_geometric_arguments(call, name)
                 elif count == 2 and name in VECTOR_RELATION_ARITIES:

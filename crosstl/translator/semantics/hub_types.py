@@ -254,7 +254,8 @@ SAME_AS_ARGUMENTS = frozenset(
     }
 )
 # Calls whose result has the first operand's type: ldexp(x, exponent), frexp(x, out exponent), modf(x, out whole),
-# the vector functions, the bit fields, the derivatives and WGSL's read behind a barrier.
+# the vector functions, bit fields (after broadcasting the base, if needed), the derivatives
+# and WGSL's read behind a barrier.
 _SAME_AS_FIRST = frozenset(
     {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
     | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
@@ -862,6 +863,8 @@ class TypeScope:
                 return HubType(first.kind, 32)
             return first.scalar if first is not None else None
         if name in _SAME_AS_FIRST and name not in self.functions:
+            if name == "bitfieldInsert" and len(arguments) == 4:
+                return bitfield_broadcast_type(first, self.infer(arguments[1])) or first
             return first
         if name in VECTOR_RELATION_ARITIES and name not in self.functions:
             # A scalar on the left broadcasts across the right-hand vector.
@@ -1068,6 +1071,23 @@ def component_result(
         return _common_type(left, right)
     if op in ("+", "-", "*", "/", "%"):
         return arithmetic_result(left, right)
+    return None
+
+
+def bitfield_broadcast_type(base, insert):
+    """Common integer vector for a single scalar bitfieldInsert operand."""
+    if not base or not insert or base.lanes == insert.lanes:
+        return None
+    if min(base.lanes, insert.lanes) != 1:
+        return None
+    if base.kind not in {"i", "u"} or insert.kind not in {"i", "u"}:
+        return None
+    if base.scalar == insert.scalar:
+        return insert if base.lanes == 1 else base
+    if base.bits == insert.bits == 32:
+        # Use the same promotion as the component-wise library helpers,
+        # including for an unsuffixed zero beside an unsigned vector.
+        return arithmetic_result(base, insert)
     return None
 
 
