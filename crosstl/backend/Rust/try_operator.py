@@ -439,7 +439,7 @@ class RustTryOperatorMixin:
             )
             if associated_call is not None:
                 return args_code, associated_call
-            default_value = self.format_default_value_call(expression.name, args)
+            default_value = self.format_default_value_call(expression, args)
             if default_value is not None:
                 return args_code, default_value
             primitive_bitcast_call = (

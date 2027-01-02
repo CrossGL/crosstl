@@ -891,6 +891,9 @@ class RustCallMixin:
         return mapped != rust_type and mapped == self.map_type(crossgl_type)
 
     def lookup_impl_associated_function_match(self, function_name):
+        # Preserve the trait qualification instead of dispatching to an inherent T::default.
+        if self.qualified_default_type(function_name):
+            return None
         parsed = self.parse_associated_function_path(function_name)
         if parsed is None:
             return None

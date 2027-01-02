@@ -352,6 +352,8 @@ class RustToCrossGLConverter(
     VECTOR_AXIS_CONSTANT_INDICES = {"X": 0, "Y": 1, "Z": 2, "W": 3}
 
     def __init__(self):
+        self.default_method_names = {}
+        self.local_default_trait = False
         self.type_map = dict(RUST_TYPE_MAP)
 
         self.semantic_map = dict(RUST_SEMANTICS)
@@ -482,6 +484,7 @@ class RustToCrossGLConverter(
         self.current_impl_aliases = {}
         self.struct_member_types = self.collect_struct_member_types(ast)
         self.struct_generics = self.collect_struct_generics(ast)
+        self.collect_default_types(ast)
         self.labeled_control_counter = 0
         self.switch_break_counter = 0
         self.for_loop_index_counter = 0

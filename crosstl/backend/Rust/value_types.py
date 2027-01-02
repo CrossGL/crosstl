@@ -116,7 +116,9 @@ class RustValueTypeMixin:
             )
 
             for func in getattr(impl_block, "functions", []):
-                method_name = getattr(func, "name", None)
+                method_name = self.default_method_names.get(
+                    id(func), getattr(func, "name", None)
+                )
                 return_type = getattr(func, "return_type", None)
                 params = []
                 for param in getattr(func, "params", []):

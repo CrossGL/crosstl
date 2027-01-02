@@ -394,7 +394,7 @@ class RustExpressionMixin:
                 )
                 if associated_call is not None:
                     return associated_call
-                default_value = self.format_default_value_call(expr.name, expr.args)
+                default_value = self.format_default_value_call(expr, expr.args)
                 if default_value is not None:
                     return default_value
                 primitive_bitcast_call = (
