@@ -194,7 +194,7 @@ _KIND = (
 @pytest.mark.parametrize(
     "old,new",
     [
-        ("BuiltIn HitKindKHR", "BuiltIn PrimitiveId"),
+        ("BuiltIn HitKindKHR", "BuiltIn OtherIndex"),
         ("BuiltIn HitKindKHR", "BuiltIn HitKindKHR\nOpDecorate %kind Location 0"),
         ("%attributes %kind", "%attributes"),
         ("OpTypeInt 32 0", "OpTypeInt 32 1"),
@@ -208,20 +208,38 @@ _KIND = (
         ("OpStore %26 %24", "OpStore %attributes %24"),
     ],
 )
-def test_kind_requires_one_unsigned_builtin_that_reaches_the_payload(old, new):
-    assert vulkan_hits.entry(_KIND, "kind") == "main"
-    assert old in _KIND
+@pytest.mark.parametrize(
+    "stage,builtin",
+    [
+        ("kind", "HitKindKHR"),
+        ("flags", "IncomingRayFlagsKHR"),
+        ("custom-index", "InstanceCustomIndexKHR"),
+        ("instance-index", "InstanceId"),
+        ("geometry-index", "RayGeometryIndexKHR"),
+        ("primitive-index", "PrimitiveId"),
+    ],
+)
+def test_one_unsigned_builtin_must_reach_the_payload(stage, builtin, old, new):
+    shader = _KIND.replace("HitKindKHR", builtin)
+    old = old.replace("HitKindKHR", builtin)
+    new = new.replace("HitKindKHR", builtin)
+    other = "HitKindKHR" if builtin == "PrimitiveId" else "PrimitiveId"
+    new = new.replace("OtherIndex", other)
+    assert old != new
+    assert vulkan_hits.entry(shader, stage) == "main"
+    assert old in shader
     with pytest.raises(InterfaceChanged):
-        vulkan_hits.entry(_KIND.replace(old, new), "kind")
+        vulkan_hits.entry(shader.replace(old, new), stage)
     with pytest.raises(InterfaceChanged):
-        vulkan_hits.entry(_KIND, "attributes")
+        vulkan_hits.entry(shader, "attributes")
 
 
-def test_kind_seeds_agree_with_the_fixed_hit_and_miss_log():
-    for seed, kind in ((0x41140000, 29), (0xC0A00000, 98)):
-        reply = vulkan_hits.expected("kind", seed)
-        assert reply[3] == 0x3F800000 | kind
-        assert reply[12 + 15] == kind
+@pytest.mark.parametrize("stage,first,second", [("kind", 29, 98), ("flags", 17, 36)])
+def test_unsigned_replies_agree_with_the_fixed_hit_and_miss_log(stage, first, second):
+    for seed, value in ((0x41140000, first), (0xC0A00000, second)):
+        reply = vulkan_hits.expected(stage, seed)
+        assert reply[3] == 0x3F800000 | value
+        assert reply[12 + 15] == value
         control = vulkan_hits.expected("attributes", seed)
         assert control[3] == 0x3F800000 and control[12 + 15] == 29
         assert (
@@ -230,7 +248,39 @@ def test_kind_seeds_agree_with_the_fixed_hit_and_miss_log():
         )
 
 
-@pytest.mark.parametrize("stage", ("report", "attributes", "kind"))
+@pytest.mark.parametrize(
+    "seed,custom,instance,geometry,primitive",
+    [(0x41140000, 37, 1, 3, 5), (0xC0A00000, 82, 2, 4, 6)],
+)
+def test_hit_indices_select_different_fields_of_the_same_record(
+    seed, custom, instance, geometry, primitive
+):
+    baseline = list(vulkan_hits.expected("attributes", seed))
+    baseline[12 + 8 : 12 + 11] = custom, primitive, geometry
+    baseline[12 + 15] = instance
+    values = {
+        "custom-index": custom,
+        "instance-index": instance,
+        "geometry-index": geometry,
+        "primitive-index": primitive,
+    }
+    for stage, value in values.items():
+        baseline[3] = 0x3F800000 | value
+        assert list(vulkan_hits.expected(stage, seed)) == baseline
+
+
+@pytest.mark.parametrize(
+    "stage",
+    (
+        "report",
+        "attributes",
+        "kind",
+        "custom-index",
+        "instance-index",
+        "geometry-index",
+        "primitive-index",
+    ),
+)
 def test_fixed_modules_are_distinct_and_one_failure_withholds_the_group(
     tmp_path, stage
 ):
@@ -332,6 +382,50 @@ def test_ray_query_needs_the_matching_vector_in_the_returned_color(
             vulkan_hits.entry(shader.replace(old, new), stage)
 
 
+_GRID = (
+    _VECTOR.replace("WorldRayOriginKHR", "LaunchIdKHR")
+    .replace(
+        "%input = OpTypePointer Input %v3float",
+        "%uint = OpTypeInt 32 0\n%v3uint = OpTypeVector %uint 3\n"
+        "%base = OpConstant %uint 1065353216\n"
+        "%mask = OpConstantComposite %v3uint %base %base %base\n"
+        "%input = OpTypePointer Input %v3uint",
+    )
+    .replace(
+        "%read = OpLoad %v3float %distance",
+        "%point = OpLoad %v3uint %distance\n"
+        "%bits = OpBitwiseOr %v3uint %point %mask\n"
+        "%read = OpBitcast %v3float %bits",
+    )
+)
+
+
+@pytest.mark.parametrize(
+    "stage,builtin,other",
+    [
+        ("launch-index", "LaunchIdKHR", "LaunchSizeKHR"),
+        ("launch-size", "LaunchSizeKHR", "LaunchIdKHR"),
+    ],
+)
+def test_only_a_packed_unsigned_grid_triplet_can_reach_the_color(stage, builtin, other):
+    shader = _GRID.replace("LaunchIdKHR", builtin)
+    assert vulkan_hits.entry(shader, stage) == "main"
+    for old, new in (
+        (builtin, other),
+        ("OpTypeInt 32 0", "OpTypeInt 32 1"),
+        ("OpTypeVector %uint 3", "OpTypeVector %uint 2"),
+        ("%base %base %base", "%base %base %int_0"),
+        ("OpConstant %uint 1065353216", "OpConstant %uint 1065353217"),
+        ("%v3uint %point %mask", "%v3uint %mask %mask"),
+        ("OpBitcast %v3float %bits", "OpBitcast %v3float %point"),
+        ("OpBitcast %v3float", "OpBitcast %v4float"),
+        ("%read %21", "%19 %21"),
+    ):
+        assert shader.count(old) == 1
+        with pytest.raises(InterfaceChanged):
+            vulkan_hits.entry(shader.replace(old, new), stage)
+
+
 def test_only_an_attribute_copy_may_precede_the_vector_payload_write():
     shader = (
         _VECTOR.replace(
@@ -363,6 +457,23 @@ def test_only_an_attribute_copy_may_precede_the_vector_payload_write():
         assert shader.count(old) == 1
         with pytest.raises(InterfaceChanged):
             vulkan_hits.entry(shader.replace(old, new), "origin")
+
+
+def test_grid_dimensions_and_indices_are_independent_of_the_hit_normal():
+    scenes = [
+        (0x41140000, (2, 5, 1), (7, 9, 11)),
+        (0xC0A00000, (6, 3, 4), (12, 10, 8)),
+    ]
+    assert len({n for _, point, size in scenes for n in point + size}) == 12
+    for seed, point, size in scenes:
+        assert all(0 < p < s for p, s in zip(point, size))
+        expected = list(vulkan_hits.expected("attributes", seed))
+        expected[3] = seed
+        expected[12 + 2 : 12 + 8] = point + size
+        expected[12 + 26 : 12 + 29] = size
+        for stage, values in (("launch-index", point), ("launch-size", size)):
+            expected[:3] = [0x3F800000 | value for value in values]
+            assert list(vulkan_hits.expected(stage, seed)) == expected
 
 
 def test_world_vectors_have_distinct_lanes_and_hit_inside_the_fixture():
@@ -403,7 +514,17 @@ def test_object_origins_receive_the_translation_but_directions_do_not(
 
 @pytest.mark.parametrize(
     "stage",
-    ("current", "minimum", "origin", "direction", "object-origin", "object-direction"),
+    (
+        "current",
+        "minimum",
+        "origin",
+        "direction",
+        "object-origin",
+        "object-direction",
+        "launch-index",
+        "launch-size",
+        "flags",
+    ),
 )
 def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
     shaders = {}
@@ -428,6 +549,13 @@ def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
         "report",
         "attributes",
         "kind",
+        "flags",
+        "custom-index",
+        "instance-index",
+        "geometry-index",
+        "primitive-index",
+        "launch-index",
+        "launch-size",
         "current",
         "minimum",
         "origin",

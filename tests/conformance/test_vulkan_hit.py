@@ -33,7 +33,7 @@ void main() {
 """
 
 
-def _job(tmp_path, **options):
+def _job(tmp_path, stage="report", **options):
     job = vulkan_hit.launch(
         tmp_path / "run",
         runtimes.RUNTIMES["vulkan-lavapipe"],
@@ -43,7 +43,7 @@ def _job(tmp_path, **options):
         "closest",
         "custom",
         0xC0A00000,
-        stage="report",
+        stage=stage,
         **options,
     )
     return json.loads(job.read_text())
@@ -63,6 +63,13 @@ def _job(tmp_path, **options):
         {"scene_first": True},
         {"ray_query": 1},
         {"reflected": 1},
+        {"stage": "attributes", "indexed": 1},
+        {"indexed": True},
+        {"stage": "attributes", "grid": 1},
+        {"grid": True},
+        {"stage": "attributes", "grid": True, "indexed": True},
+        {"stage": "attributes", "grid": True, "reflected": True},
+        {"stage": "attributes", "indexed": True, "reflected": True},
         {"vulkan_memory_model": None},
     ],
 )
@@ -71,19 +78,31 @@ def test_procedural_launch_requires_four_modules_and_one_hit_entry(tmp_path, cha
         native.execute_vulkan_hit(_job(tmp_path) | change)
 
 
-@pytest.mark.parametrize("reflected", (False, True))
+@pytest.mark.parametrize(
+    "stage,options,extra",
+    [
+        ("report", {"reflected": False}, []),
+        ("report", {"reflected": True}, ["--reflect-instance"]),
+        ("attributes", {"indexed": True}, ["--indexed-hit"]),
+        ("attributes", {"grid": True}, ["--dispatch-grid"]),
+    ],
+)
 def test_missing_ray_support_cannot_fall_back_to_a_miss(
-    monkeypatch, tmp_path, reflected
+    monkeypatch, tmp_path, stage, options, extra
 ):
     def unavailable(command, **kwargs):
-        assert command[1:5] == ["--ray-report", "caller", "miss", "custom"]
-        assert command[7:] == [
-            "c0a00000",
-            "intersection",
-            "closest",
-            "--vulkan-memory-model",
-            "--ray-query",
-        ] + (["--reflect-instance"] if reflected else [])
+        assert command[1:5] == [f"--ray-{stage}", "caller", "miss", "custom"]
+        assert (
+            command[7:]
+            == [
+                "c0a00000",
+                "intersection",
+                "closest",
+                "--vulkan-memory-model",
+                "--ray-query",
+            ]
+            + extra
+        )
         return process.CommandResult(
             tuple(command),
             "rejected",
@@ -95,7 +114,11 @@ def test_missing_ray_support_cannot_fall_back_to_a_miss(
     with pytest.raises(native.RuntimeUnavailable, match="hit attribute"):
         native.execute_vulkan_hit(
             _job(
-                tmp_path, vulkan_memory_model=True, ray_query=True, reflected=reflected
+                tmp_path,
+                stage=stage,
+                vulkan_memory_model=True,
+                ray_query=True,
+                **options,
             )
         )
 

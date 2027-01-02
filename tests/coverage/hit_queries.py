@@ -1,9 +1,11 @@
 """Build the storage and payload variants for one or more hit queries."""
 
+from dataclasses import replace
+
 import pytest
 
 from tests.conformance import runtimes
-from tools.coverage import lowering, probes, runner, validators, vulkan_draws
+from tools.coverage import execution, lowering, probes, runner, validators, vulkan_draws
 from tools.coverage.model import PAIR, Feature, Signature, Type
 
 
@@ -15,8 +17,19 @@ def query_feature(name, language):
         "ObjectRayDirection",
     ):
         result = Type("float", (3,))
+    elif name in ("DispatchRaysIndex", "DispatchRaysDimensions"):
+        result = Type("uint", (3,))
+    elif name in (
+        "HitKind",
+        "RayFlags",
+        "InstanceID",
+        "InstanceIndex",
+        "GeometryIndex",
+        "PrimitiveIndex",
+    ):
+        result = Type("uint")
     else:
-        result = Type("uint" if name == "HitKind" else "float")
+        result = Type("float")
     return Feature(
         language,
         "function",
@@ -65,3 +78,44 @@ def query_rows(tmp_path, *names):
             folder / ("draw-translated." + (row.into or language))
         ).read_text() == translated
     return runtime, rows
+
+
+def check_packed_query(tmp_path, name, builtin, *, bits, substitute):
+    runtime, rows = query_rows(tmp_path, name)
+    assert len(rows) == 6
+
+    # A forced bit must fail on exactly one of the two launches.
+    def forced(row, bit, *, both=False):
+        native, translated = row.sources
+        old = str(0x3F800000)
+        new = str(0x3F800000 | bit)
+        assert old in translated
+        if both:
+            assert "0x3f800000u" in native
+            native = native.replace("0x3f800000u", new + "u")
+        return replace(row, sources=(native, translated.replace(old, new)))
+
+    native, translated = rows[1].sources
+    checks, used = execution.run(
+        [
+            *rows,
+            forced(rows[2], bits[0]),
+            forced(rows[5], bits[1]),
+            forced(rows[0], bits[1], both=True),
+            replace(
+                rows[1], sources=(native, translated.replace(name + "()", substitute))
+            ),
+        ],
+        runtime.id,
+        workers=1,
+    )
+    assert used == [runtime.id]
+    assert len(checks) == 10
+    for row in checks[:6]:
+        assert row.runtime == runtime.id and row.outcome == "supported"
+    for row, seed in zip(checks[6:8], ("9.25", "-5.0")):
+        assert row.runtime == runtime.id and row.outcome == "wrong"
+        assert execution.failure(row.detail) == execution.DIVERGED
+        assert f"Reply {seed}, caller word 3" in row.detail
+    assert not checks[8].runtime and "native probe diverged" in checks[8].unrun
+    assert not checks[9].runtime and builtin in checks[9].unrun

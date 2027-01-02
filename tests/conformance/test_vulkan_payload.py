@@ -52,6 +52,8 @@ def _job(tmp_path, **options):
         {"scene_first": 1},
         {"ray_query": None},
         {"reflected": True},
+        {"indexed": True},
+        {"grid": True},
         {"vulkan_memory_model": "yes"},
     ],
 )
