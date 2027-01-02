@@ -1,4 +1,4 @@
-"""Lane-local helper calls shared by the direct OpenCL C and ES probes."""
+"""Lane-local helpers and workgroup queries shared by OpenCL C and ES probes."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ GROUPS = {
         "OpFunctionCall OpAccessChain StorageClass.StorageBuffer"
     ),
 }
-WORKGROUPS = {name for name in ids.BUILTINS if name.endswith("-in-helper")}
-_HELPERS = {
+WORKGROUPS = set(ids.BUILTINS)
+_DIRECT = {
     "invocation-id-in-helper",
     "buffer-in-helper",
     "buffer-element-argument",
@@ -34,14 +34,14 @@ def category(name):
 
 
 def direct(feature):
-    """The copy already has a direct host. Only the helpers need this layout."""
-    return feature.language == "opencl" and feature.name in _HELPERS
+    """The copy already has a direct host. Keep these checked sources separately."""
+    return feature.language == "opencl" and feature.name in _DIRECT
 
 
 def checked(name, group):
     return (
         isinstance(name, str)
-        and name in _HELPERS
+        and name in _DIRECT
         and group == (ids.BUILTINS if name in WORKGROUPS else GROUPS)[name]
     )
 
@@ -81,9 +81,16 @@ def accepts(row, kernel):
             row.direct == DirectCompute(f, native, second)
             and second[0] == ids.larger_group(row.direct, "opencl")
             and all(
-                ids.bounded_helper(text, kernel, wide=wide, entry_name=entry)
+                ids.bounded_query(
+                    text,
+                    kernel,
+                    wide=wide,
+                    entry_name="probe" if i == 0 else target,
+                    standalone=f.name in ids.STANDALONE,
+                    native=i == 0,
+                )
                 for wide, pair in ((False, row.sources), (True, second))
-                for text, entry in zip(pair, ("probe", target))
+                for i, text in enumerate(pair)
             )
         )
     if row.direct != DirectCompute(f, native):

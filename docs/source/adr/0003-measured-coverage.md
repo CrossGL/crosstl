@@ -1519,8 +1519,10 @@ launch, including the explicit global pointer to the current work-item's
 output element. Each native float result must match the expected bits before
 PoCL runs the translation. A missing second update changes every output.
 
-Five other OpenCL C helpers return the local X coordinate, local linear index,
-group X coordinate, number of X groups or local width. One invocation per
+OpenCL C probes query the local X coordinate, local linear index,
+group X coordinate, number of X groups or local width both directly and
+through a helper. The direct queries keep the original input buffer,
+including the tail beyond the 64 active words. One invocation per
 group can hide a swap between two of these queries. Each direct row keeps
 the original pair and also translates a 32 by 2 grid of 4 by 2 workgroups
 in the same direction. The second row of the grid distinguishes local X

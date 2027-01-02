@@ -188,10 +188,19 @@ def exact_words(name, group):
     return None
 
 
+def native_mismatch(check, name):
+    if check is gles_opencl_calls and name in gles_opencl_ids.STANDALONE:
+        return "native OpenCL workgroup result differs from the expected output"
+    return check.MISMATCH
+
+
 def accepts(result: Result) -> bool:
     f = result.feature
     if check := exact_words(f.name, f.group):
         return check.accepts(result, _KERNEL)
+    if f.name in gles_opencl_calls.WORKGROUPS:
+        # A mislabeled query cannot fall back to a single generic launch.
+        return False
     if opencl_groups.checked(f.name, f.group):
         from . import execution
 
@@ -400,8 +409,11 @@ def _compare(queue, name, group, sources, started, *, storage_format="", compani
     elif grids:
         if len(companion) != 2:
             return {"unrun": "missing OpenCL workgroup comparison"}
-        values, original = gles_opencl_ids.samples(name, False)
-        repeat, larger = gles_opencl_ids.samples(name, True)
+        operand = (
+            _input(name, group, "fin") if name in gles_opencl_ids.STANDALONE else None
+        )
+        values, original = gles_opencl_ids.samples(name, False, values=operand)
+        repeat, larger = gles_opencl_ids.samples(name, True, values=operand)
         inputs, kind = [values], "uint"
         expected = np.concatenate((original, larger))
     elif exact:
@@ -521,7 +533,7 @@ def _compare(queue, name, group, sources, started, *, storage_format="", compani
             i = int(differences[0])
             return {
                 "unrun": (
-                    f"{exact.MISMATCH}\n"
+                    f"{native_mismatch(exact, name)}\n"
                     f"Native word {i} is 0x{reference[i]:08x}, expected 0x{expected[i]:08x}."
                     f"{location(i)}"
                 )
