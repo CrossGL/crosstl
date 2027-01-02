@@ -54,3 +54,30 @@ def expected(*, triangle, visible, feedback=False):
             else:
                 pixels.extend((-11.0, -12.0, -13.0, -14.0))
     return pixels
+
+
+def emissions(*, lines, feedback):
+    """Two distinct points or two disjoint lines per quadrant, including untouched words."""
+    if feedback:
+        positions = []
+        for index in range(4):
+            x, y = index % 2 - 1, index // 2 - 0.75
+            z = (index + 1) / 8
+            if lines:
+                positions.extend((x, y, z, 1.0, x + 1, y, z, 1.0))
+                positions.extend(
+                    (x + 0.5, y + 0.5, z + 0.25, 1.0, x + 1, y + 0.5, z + 0.25, 1.0)
+                )
+            else:
+                positions.extend((x + 0.25, y, z, 1.0, x + 0.75, y, z + 0.25, 1.0))
+        return positions + [-99.0] * (64 - len(positions))
+    pixels = []
+    for y in range(4):
+        for x in range(4):
+            if y % 2 and (not lines or x % 2 == 0):
+                pixels.extend((-11.0, -12.0, -13.0, -14.0))
+                continue
+            quadrant = 2 * (y // 2) + x // 2
+            second = y % 2 if lines else x % 2
+            pixels.extend((x + 0.5, y + 0.5, (quadrant + 1) / 8 + second / 4, 1.0))
+    return pixels

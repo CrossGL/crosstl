@@ -38,6 +38,7 @@ from . import (
     spirv_input,
     tint,
     validators,
+    vulkan_emissions,
     vulkan_geometry,
     vulkan_hits,
     vulkan_mesh,
@@ -701,6 +702,21 @@ def _with_sources(
 
 def _graphics_sources(result: Result, native: str, translated: str) -> Result:
     """Keep both original programs and require the visible companion when applicable."""
+    if (
+        result.feature.name in vulkan_emissions.FEATURES
+        and execution.vulkan_draws.accepts(result)
+    ):
+        from .templates.primitives import emission_source
+
+        # The ordinary validation probe calls the function without a position.
+        # Run both translations of a separate draw after those checks succeed.
+        draw = _draw_sources(
+            result, "geometry", "geometry emission", emission_source, "", ""
+        )
+        # Link the original GLSL probes, even if the draw is unavailable.
+        return replace(
+            draw, sources=(native, translated), companion_sources=draw.sources
+        )
     if result.feature.name in vulkan_hits.QUERIES and execution.vulkan_draws.accepts(
         result
     ):

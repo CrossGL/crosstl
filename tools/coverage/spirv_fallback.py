@@ -47,9 +47,15 @@ def _step(step: dict) -> dict:
     command = step.get("run", "")
     extra = _READBACKS.get(step.get("name"))
     if extra is not None and command.startswith(_PYTEST):
-        selectors = command[len(_PYTEST) :].split(" ")
-        if all(item in extra or _SELECTOR.fullmatch(item) for item in selectors):
-            return {**step, "run": [_PYTEST]}
+        separator = " --next-group -q -rs "
+        groups = command[len(_PYTEST) :].split(separator)
+        if all(
+            item in extra or _SELECTOR.fullmatch(item)
+            for group in groups
+            for item in group.split(" ")
+        ):
+            # Keep the number of invocations and every flag in the recipe.
+            return {**step, "run": [_PYTEST] + [separator] * (len(groups) - 1)}
     return step
 
 

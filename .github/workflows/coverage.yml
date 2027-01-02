@@ -409,12 +409,15 @@ jobs:
           tests/conformance/test_vulkan_draw.py::test_lavapipe_captures_vertex_positions
           tests/conformance/test_vulkan_geometry.py::test_observe_position_of_each_emitted_point
           tests/coverage/test_vulkan_geometry.py::test_geometry_positions_match_a_verified_reference
+          --next-group -q -rs
+          tests/coverage/test_vulkan_emissions.py::test_each_call_writes_both_its_own_pixels_and_feedback
           tests/conformance/test_vulkan_patches.py::test_each_patch_has_one_observable_triangle
           tests/coverage/test_vulkan_tessellation.py::test_compare_positions_before_clipping
           tests/conformance/test_vulkan_patches.py::test_full_input_patch_still_emits_three_points
           tests/coverage/test_vulkan_control.py::test_native_patch_values_are_the_first_gate
           tests/conformance/test_vulkan_mesh.py::test_mesh_triangle_observes_only_three_front_pixels
           tests/coverage/test_vulkan_mesh.py::test_mesh_triangle_requires_verified_pixels
+          --next-group -q -rs
           tests/coverage/test_vulkan_hit_kind.py::test_hit_kind_checks_both_reports_and_the_masked_miss
           tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts
@@ -425,6 +428,7 @@ jobs:
           tests/coverage/test_hlsl_byte_reads.py::test_hlsl_byte_loads_follow_the_supplied_address_on_lavapipe
           tests/coverage/test_hlsl_dimensions.py::test_hlsl_buffer_dimensions_on_lavapipe
           tests/coverage/test_wgsl_output.py::test_specialization_matches_the_wgsl_result_and_detects_a_changed_sum
+          --next-group -q -rs
           tests/coverage/test_wgsl_output.py::test_rust_barrier_rejects_a_wgsl_read_of_the_writers_own_word
           tests/test_translator/test_private_view_writes.py
           tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard

@@ -35,14 +35,28 @@ def test_other_draw_modes_cannot_use_a_geometry_probe(change):
 
 
 @pytest.mark.parametrize(
-    "topology", [*vulkan_geometry.TOPOLOGIES, "feedback", "streams", "streams-feedback"]
+    "topology",
+    [
+        *vulkan_geometry.TOPOLOGIES,
+        "feedback",
+        "stream-zero",
+        "stream-zero-feedback",
+        "streams",
+        "streams-feedback",
+    ],
 )
 def test_missing_geometry_support_never_falls_back_to_a_triangle(
     tmp_path, monkeypatch, topology
 ):
     reason = (
         "the device does not expose VK_EXT_transform_feedback"
-        if topology in {"feedback", "streams", "streams-feedback"}
+        if topology in {
+            "feedback",
+            "stream-zero",
+            "stream-zero-feedback",
+            "streams",
+            "streams-feedback",
+        }
         else "the device has no geometry shader support"
     )
 
@@ -128,7 +142,13 @@ def _readback(tmp_path, topology, source):
     geometry = _module(tmp_path, "probe.geom", source)
     layout = (
         "points"
-        if topology in {"feedback", "streams", "streams-feedback"}
+        if topology in {
+            "feedback",
+            "stream-zero",
+            "stream-zero-feedback",
+            "streams",
+            "streams-feedback",
+        }
         else topology
     )
     vertex = _module(tmp_path, "probe.vert", vulkan_geometry.vertex(layout))
@@ -200,7 +220,10 @@ void main() {{
         {"geometry_shader": True},
     ],
 )
-@pytest.mark.parametrize("route", ["feedback", "streams", "streams-feedback"])
+@pytest.mark.parametrize(
+    "route",
+    ["feedback", "stream-zero", "stream-zero-feedback", "streams", "streams-feedback"],
+)
 def test_feedback_is_a_separate_geometry_draw(change, route):
     with pytest.raises(ValueError):
         native.execute_vulkan_draw(

@@ -234,6 +234,14 @@ def test_only_known_mesa_translator_checks_leave_the_recipe_unchanged():
         before = before.replace(line, b"")
     fingerprint = spirv_fallback._workflow
     assert fingerprint(raw) == fingerprint(before)
+    split = b"          --next-group -q -rs\n"
+    assert raw.count(split) >= 3
+    for flags in (
+        b"",
+        b"          --next-group -q -x\n",
+        b"          --collect-only\n",
+    ):
+        assert fingerprint(raw.replace(split, flags, 1)) != fingerprint(raw)
     for unsupported in (
         b"tests/test_translator/test_other.py",
         writes[0] + b"::test_extra",

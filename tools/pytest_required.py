@@ -27,7 +27,53 @@ class _Required:
             self.missing.discard(report.nodeid)
 
 
+def _run_group(args):
+    import subprocess
+
+    # Each process has its own pytest session and its own skip accounting.
+    # A shared cache has no readers here and would race at session teardown.
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tools.pytest_required",
+            "-p",
+            "no:cacheprovider",
+            *args,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _parallel(args):
+    from concurrent.futures import ThreadPoolExecutor
+
+    groups = [[]]
+    for arg in args:
+        if arg == "--next-group":
+            groups.append([])
+        else:
+            groups[-1].append(arg)
+    # An empty invocation would discover the whole checkout.
+    for group in groups:
+        if not any(Path(arg.partition("::")[0]).is_file() for arg in group):
+            raise SystemExit("Each parallel group needs an explicit test file")
+
+    status = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for result in pool.map(_run_group, groups):
+            sys.stdout.buffer.write(result.stdout)
+            sys.stdout.buffer.flush()
+            if result.returncode:
+                status = 1
+    return status
+
+
 def main():
+    if "--next-group" in sys.argv[1:]:
+        raise SystemExit(_parallel(sys.argv[1:]))
+
     import pytest
 
     required = _Required()

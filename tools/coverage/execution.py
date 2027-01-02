@@ -445,12 +445,11 @@ def executable(result: Result) -> bool:
     """
     if result.outcome != "supported" or len(result.sources) != 2:
         return False
-    if (
-        gles_vulkan_pairs.accepts(result)
-        or vulkan_draws.accepts(result)
-        or wgsl_samples.accepts(result)
-    ):
+    if gles_vulkan_pairs.accepts(result) or wgsl_samples.accepts(result):
         return True
+    if vulkan_draws.accepts(result):
+        sources = vulkan_draws.draw_sources(result)
+        return len(sources) == 2 and all(sources)
     if opengl_sampler_pairs.direct(result):
         return opengl_sampler_pairs.accepts(result)
     if opengl_pairs.applies(result):
