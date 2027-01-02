@@ -16,6 +16,7 @@ from .builtin_function_names import BUILTIN_FUNCTION_NAMES
 from .declared_types import entry_dropped_function_ids
 from .function_name_collisions import positional_argument_counts, rename_functions
 from .hub_types import (
+    BOOL,
     call_name,
     component_result,
     iter_functions,
@@ -33,6 +34,7 @@ from .scalar_swizzles import _COMPONENT_NAMES, _positions, _swizzle_parts
 from .scoped_walk import parameter_type
 
 _SWIZZLE_LETTERS = frozenset("".join(_COMPONENT_NAMES))
+_CONTROL_STATEMENTS = (A.IfNode, A.ForNode, A.WhileNode, A.DoWhileNode)
 _COMPONENT_OPS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
 _ASSIGNMENTS = {"="} | {op + "=" for op in _COMPONENT_OPS}
 
@@ -327,6 +329,8 @@ class InvalidArgumentError(TranslationDiagnostic):
 def _type_name(value):
     if isinstance(value, str):
         return value
+    if value.kind == "b" and value.lanes > 1:
+        return f"bvec{value.lanes}"
     return type_spelling(value) or (
         f"{value.kind}{value.bits}"
         if value.lanes == 1
@@ -533,6 +537,12 @@ class _CheckedValues(ShapeWalker):
                 self._check_constructor(node, type_from_node(node.constructor_type))
         elif isinstance(node, A.FunctionCallNode):
             self._check_arguments(node)
+        elif isinstance(node, _CONTROL_STATEMENTS):
+            # A branch or loop takes one path. Vector masks are valid in
+            # component-wise selections, or after a reduction such as any().
+            self._conversion(
+                _component_shape(BOOL), node.condition, "as a control-flow condition"
+            )
 
     def _repeated_write(self, value, positions):
         # point.xxy.xy writes x twice, but point.xxy.xz writes x and y.
