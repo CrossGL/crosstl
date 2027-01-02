@@ -74,7 +74,7 @@ class MetalPrimaryParsingMixin:
                 name = self.parse_scoped_identifier()
                 node = VariableNode("", name)
                 node.globally_qualified = start_token[0] == "SCOPE"
-                if "::" in name:
+                if "::" in name or name in self.namespace_variable_names:
                     node.source_location = self.source_span_from_tokens(
                         start_token,
                         self.tokens[self.pos - 1],
@@ -95,7 +95,7 @@ class MetalPrimaryParsingMixin:
             name = self.parse_scoped_identifier()
             node = VariableNode("", name)
             node.globally_qualified = start_token[0] == "SCOPE"
-            if "::" in name:
+            if "::" in name or name in self.namespace_variable_names:
                 node.source_location = self.source_span_from_tokens(
                     start_token,
                     self.tokens[self.pos - 1],

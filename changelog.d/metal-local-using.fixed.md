@@ -1,0 +1,1 @@
+Metal function calls now use local `using namespace` directives from the point of declaration to the end of the enclosing block. This fixes calls that selected the wrong overload or failed translation, including calls with no arguments.

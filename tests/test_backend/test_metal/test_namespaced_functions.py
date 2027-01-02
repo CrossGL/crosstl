@@ -386,3 +386,71 @@ def test_library_math_wrappers_round_trip_through_metal(tmp_path):
     assert expected[:3] == (0.125, 0.75, 2.5)
     translated = _translate(tmp_path, LIBRARY_MATH_OVERLOADS, "metal")
     assert _run_metal_kernel(translated, 8) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "lookups"),
+    [
+        (
+            "float a = scale(x); using namespace small; return a + scale(x);",
+            ["global", "small"],
+        ),
+        (
+            "float a; { using namespace small; a = scale(x); } "
+            "{ using namespace other; a += scale(x); } return a + scale(x);",
+            ["small", "other", "global"],
+        ),
+        (
+            "using namespace small; float a; { a = scale(x); } "
+            "return a + ::scale(x) + scale(x);",
+            ["small", "global", "small"],
+        ),
+        (
+            "float a; switch (int(x)) { case 0: using namespace small; "
+            "a = scale(x); break; default: a = 0.0f; break; } return a + scale(x);",
+            ["small", "global"],
+        ),
+        ("if (x < 1.0f) using namespace small; return scale(x);", ["global"]),
+    ],
+    ids=["before", "siblings", "nested", "switch", "unbraced"],
+)
+def test_local_directives_bind_calls_in_source_order(tmp_path, body, lookups):
+    source = HEADER + f"""
+namespace small {{ inline float scale(float x) {{ return x + 3.0f; }} }}
+namespace other {{ inline float scale(float x) {{ return x + 5.0f; }} }}
+inline float scale(int x) {{ return float(x) + 17.0f; }}
+inline float pick(float x) {{ {body} }}
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
+    out[i] = pick(float(i));
+}}
+"""
+    crossgl = _translate(tmp_path, source, "cgl")
+    names = {
+        "small": _definition_name(crossgl, "float x", "x + 3.0f"),
+        "other": _definition_name(crossgl, "float x", "x + 5.0f"),
+        "global": _definition_name(crossgl, "int x", "float(x) + 17.0f"),
+    }
+    _, marker, pick = crossgl.partition("float pick(float x) @metal_inline {")
+    assert marker, crossgl
+    calls = re.findall(r"\b(\w+)\(x\)", pick)
+    assert [name for name in calls if name in names.values()] == [
+        names[key] for key in lookups
+    ]
+
+
+def test_calls_without_arguments_use_the_directives_of_their_own_overload(tmp_path):
+    source = HEADER + """
+namespace small { inline float value() { return 3.0f; } }
+namespace other { inline float value() { return 5.0f; } }
+namespace helpers { using namespace small; }
+inline float pick() { using namespace helpers; return value(); }
+inline float pick(int x) { using namespace other; return value(); }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    out[i] = 10.0f * pick() + pick(int(i));
+}
+"""
+    crossgl = _translate(tmp_path, source, "cgl")
+    assert re.findall(r"return (\w+)\(\);", crossgl) == [
+        _definition_name(crossgl, "", "3.0f"),
+        _definition_name(crossgl, "", "5.0f"),
+    ]

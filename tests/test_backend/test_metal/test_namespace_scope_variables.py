@@ -159,3 +159,95 @@ def test_ambiguous_unqualified_use_is_refused(tmp_path):
             backend="cgl",
         )
     assert exc_info.value.candidates == ("first::COUNT", "second::COUNT")
+
+
+def test_constant_import_is_visible_only_inside_its_block(tmp_path):
+    glsl = _translate(
+        tmp_path,
+        """
+        namespace outer { constant constexpr float K = 17.0f; }
+        using namespace outer;
+        namespace box {
+            namespace inner { constant constexpr float K = 3.0f; }
+            inline float pick() {
+                float before = K;
+                float inside;
+                { using namespace inner; inside = K; }
+                return before + inside + K;
+            }
+        }
+        kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+            o[i] = box::pick();
+        }
+        """,
+    )
+    assert "float before = outer_K;" in glsl
+    assert "inside = box_inner_K;" in glsl
+    assert "return ((before + inside) + outer_K);" in glsl
+    _compile_glsl(tmp_path, glsl)
+
+
+def test_later_directive_does_not_change_an_earlier_constant_reference(tmp_path):
+    glsl = _translate(
+        tmp_path,
+        """
+        namespace outer { constant constexpr int COUNT = 17; }
+        using namespace outer;
+        namespace box {
+            namespace inner { constant constexpr int COUNT = 3; }
+            inline int first() { return COUNT; }
+            using namespace inner;
+            inline int last() { return COUNT; }
+        }
+        kernel void k(device int* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+            o[i] = box::first() * 100 + box::last();
+        }
+        """,
+    )
+    assert "return outer_COUNT;" in glsl
+    assert "return box_inner_COUNT;" in glsl
+    _compile_glsl(tmp_path, glsl)
+
+
+def test_sibling_blocks_can_import_different_constants_of_the_same_name(tmp_path):
+    glsl = _translate(
+        tmp_path,
+        """
+        namespace first { constant constexpr int COUNT = 2; }
+        namespace second { constant constexpr int COUNT = 3; }
+        kernel void k(device int* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+            int a, b;
+            { using namespace first; a = COUNT; }
+            { using namespace second; b = COUNT; }
+            o[i] = a * 100 + b;
+        }
+        """,
+    )
+    assert "a = first_COUNT;" in glsl
+    assert "b = second_COUNT;" in glsl
+    _compile_glsl(tmp_path, glsl)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "o[i] = COUNT; using namespace first;",
+        "{ using namespace first; } o[i] = COUNT;",
+        "using namespace first; using namespace second; o[i] = COUNT;",
+    ],
+    ids=["before", "outside", "ambiguous"],
+)
+def test_constant_lookup_requires_one_visible_import(tmp_path, body):
+    with pytest.raises(MetalNamespaceLookupError) as exc_info:
+        _translate(
+            tmp_path,
+            f"""
+            namespace first {{ constant constexpr int COUNT = 2; }}
+            namespace second {{ constant constexpr int COUNT = 3; }}
+            kernel void k(device int* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
+                {body}
+            }}
+            """,
+            backend="cgl",
+        )
+    assert exc_info.value.candidates == ("first::COUNT", "second::COUNT")
