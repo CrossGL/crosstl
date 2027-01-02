@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from . import compute_words
 from .model import VOID, Param, Signature, Type
 
 MISMATCH = "native vector result differs from the expected words"
@@ -121,10 +122,8 @@ def prepare(name):
     """Calculate every lane from the input words before either shader runs."""
     import numpy as np
 
-    from . import execution
-
-    row = np.arange(execution.THREADS)[:, None]
-    values = execution.direct_inputs(name, "fin")
+    row = np.arange(compute_words.THREADS)[:, None]
+    values = compute_words.direct_inputs(name, "fin")
     if name == "cross":
         # Small integral operands give exact products and differences with
         # and without contraction. The fourth component must be +0.
@@ -135,7 +134,7 @@ def prepare(name):
         inputs = [values]
     else:
         values[:6] = [0, -0.0, -5, 8, 6.5, -6.5]
-        offsets = execution.direct_inputs(name, "uin")
+        offsets = compute_words.direct_inputs(name, "uin")
         offsets[:8] = [0, 1, 2, 3, 0x80000001, 0x7FFFFFFF, 0xFFFFFFFE, 0xFFFFFFFF]
         inputs = [values, offsets]
         if name.startswith("shuffle"):
