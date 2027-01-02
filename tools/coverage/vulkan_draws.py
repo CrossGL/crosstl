@@ -138,6 +138,8 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         "rust",
     ):
         return False
+    if name in vulkan_hits.TRIANGLE_ROUTES:
+        return (language, name) in vulkan_hits.TRIANGLE_FEATURES and not target
     if name in vulkan_hits.QUERIES:
         return (language, name) in vulkan_hits.QUERY_FEATURES and not target
     if name == vulkan_geometry.STREAMS:
@@ -209,6 +211,10 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
 def supports(
     feature: Feature, *, paired: bool = False, translated: bool = False
 ) -> bool:
+    if feature.name in vulkan_hits.TRIANGLE_ROUTES:
+        return feature == vulkan_hits.TRIANGLE_FEATURES.get(
+            (feature.language, feature.name)
+        )
     if feature.name in vulkan_hits.QUERIES:
         return feature == vulkan_hits.QUERY_FEATURES.get(
             (feature.language, feature.name)
@@ -895,6 +901,7 @@ def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONM
         ".rmiss": "miss",
         ".rint": "intersection",
         ".rchit": "closest hit",
+        ".rahit": "any hit",
         ".mesh": "mesh",
         ".vert": "vertex",
         ".geom": "geometry",
@@ -1902,6 +1909,7 @@ def run(items, selection, root: Path):
         vulkan_payloads.NAME: "payload",
         **vulkan_hits.QUERIES,
         **vulkan_hits.ROUTES,
+        **vulkan_hits.TRIANGLE_ROUTES,
     }
     rays = {stage: [] for stage in ray_stages.values()}
     for i, row in items:

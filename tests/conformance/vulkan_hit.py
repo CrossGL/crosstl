@@ -1,4 +1,4 @@
-"""Observe an intersection or a closest-hit shader with a fixed hit-group partner."""
+"""Observe one procedural or triangle hit shader with a fixed partner."""
 
 import json
 
@@ -45,6 +45,11 @@ def _caller(
 
 
 CALLER = _caller()
+# Shoot through opposite faces of the unit right triangle at z = 1.
+TRIANGLE_CALLERS = (
+    _caller(start="0.125", origin="0.125, 0.375, 0.0"),
+    _caller(start="0.25", origin="0.625, 0.0625, 2.5", direction="0.0, 0.0, -1.0"),
+)
 # Only the selected coordinate and the masked ray at (1, 0, 0) write a reply.
 GRID_CALLERS = (_caller(point="2, 5, 1"), _caller(point="6, 3, 4"))
 # The triangle culling bits distinguish the masks without culling the procedural box.
@@ -85,6 +90,30 @@ void main() {
 MISS = _MISS.replace("MISS_SLOT", "gl_LaunchIDEXT.x")
 # If the intended hit misses, keep its log in slot zero even for x > 1.
 GRID_MISS = _MISS.replace("MISS_SLOT", "uint(gl_LaunchIDEXT.x == 1u)")
+
+
+# Compile this observer as the other hit stage. It has no access to the payload.
+TRIANGLE_OBSERVER = """\
+#version 460
+#extension GL_EXT_ray_tracing : require
+hitAttributeEXT vec2 point;
+layout(std430, binding=2) buffer Log { uint note[]; };
+void main() {
+    if (atomicAdd(note[1], 1u) != 0u) return;
+    for (uint i = 0u; i < 3u; ++i) {
+        note[2u + i] = gl_LaunchIDEXT[i];
+        note[5u + i] = gl_LaunchSizeEXT[i];
+    }
+    note[8] = uint(gl_InstanceCustomIndexEXT);
+    note[9] = uint(gl_PrimitiveID);
+    note[10] = uint(gl_GeometryIndexEXT);
+    note[11] = floatBitsToUint(point.x);
+    note[12] = floatBitsToUint(point.y);
+    note[13] = floatBitsToUint(gl_RayTminEXT);
+    note[14] = floatBitsToUint(gl_HitTEXT);
+    note[15] = gl_HitKindEXT;
+}
+"""
 
 
 # Distance and kind reach this observer even when the returned normal is unchanged.
@@ -172,7 +201,7 @@ def launch(
     runtime,
     caller,
     miss,
-    intersection,
+    candidate,
     closest,
     entry,
     seed,
@@ -184,9 +213,21 @@ def launch(
     indexed=False,
     grid=False,
 ):
-    """Select the intersection (report) or closest-hit (attributes) entry."""
+    """Pair an intersection or any-hit module with a closest-hit module."""
     if runtime.adapter != "vulkan":
-        raise ValueError("A procedural hit requires a Vulkan runtime")
+        raise ValueError("A hit group requires a Vulkan runtime")
+    if stage in ("any", "closest"):
+        if any(flag is not False for flag in (reflected, indexed, grid, ray_query)):
+            raise ValueError("Triangle stages require the fixed triangle scene")
+        scene = {"any_hit": str(candidate)}
+    else:
+        scene = {
+            "intersection": str(candidate),
+            "ray_query": ray_query,
+            "reflected": reflected,
+            "indexed": indexed,
+            "grid": grid,
+        }
     directory.mkdir(parents=True)
     job = directory / "execute.json"
     job.write_text(
@@ -200,15 +241,11 @@ def launch(
                 "stage": stage,
                 "binary": str(caller),
                 "miss": str(miss),
-                "intersection": str(intersection),
+                **scene,
                 "closest": str(closest),
                 "entry": entry,
                 "seed": seed,
                 "vulkan_memory_model": vulkan_memory_model,
-                "ray_query": ray_query,
-                "reflected": reflected,
-                "indexed": indexed,
-                "grid": grid,
             }
         )
     )

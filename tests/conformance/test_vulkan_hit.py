@@ -1,4 +1,4 @@
-"""Observe both sides of a procedural hit group with an independent miss control."""
+"""Observe a hit group with an independent miss control."""
 
 import json
 import os
@@ -54,6 +54,9 @@ def _job(tmp_path, stage="report", **options):
     [
         {"stage": "miss"},
         {"stage": False},
+        {"any_hit": "other"},
+        {"stage": "any"},
+        {"stage": "closest"},
         {"binary": None},
         {"miss": 1},
         {"intersection": ""},
@@ -76,6 +79,41 @@ def _job(tmp_path, stage="report", **options):
 def test_procedural_launch_requires_four_modules_and_one_hit_entry(tmp_path, change):
     with pytest.raises(ValueError):
         native.execute_vulkan_hit(_job(tmp_path) | change)
+
+
+@pytest.mark.parametrize("stage", ["any", "closest"])
+def test_triangle_launch_uses_two_hit_stages_and_a_masked_miss(
+    tmp_path, monkeypatch, stage
+):
+    job = _job(tmp_path, stage=stage)
+    assert "intersection" not in job
+    job["any_hit"] = "any-hit"
+    for change in (
+        {"any_hit": ""},
+        {"closest": False},
+        {"intersection": "extra"},
+        {"reflected": True},
+        {"indexed": True},
+        {"grid": True},
+        {"ray_query": True},
+        {"stage": "report"},
+    ):
+        with pytest.raises(ValueError):
+            native.execute_vulkan_hit(job | change)
+    for option in ("reflected", "indexed", "grid", "ray_query"):
+        with pytest.raises(ValueError, match="triangle scene"):
+            _job(tmp_path, stage=stage, **{option: True})
+
+    def launch(record, args):
+        assert args[1:5] == [f"--ray-{stage}", "caller", "miss", "custom"]
+        assert args[7:] == ["c0a00000", "any-hit", "closest"]
+        assert args[6].name == stage + ".bin"
+        args[5].write_bytes(bytes(48))
+        args[6].write_bytes(bytes(136))
+        return "triangle"
+
+    monkeypatch.setattr(native, "_run_vulkan", launch)
+    assert native.execute_vulkan_hit(job) == "triangle"
 
 
 @pytest.mark.parametrize(
