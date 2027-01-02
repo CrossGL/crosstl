@@ -253,6 +253,8 @@ class MetalParser(
         self.declared_namespaces = set()
         # Only potential namespace references need a source span for local using-directives.
         self.namespace_variable_names = set()
+        self.qualified_variables = set()
+        self.shadowed_qualified_variables = set()
         self.using_namespace_directives = []
         self.using_declarations = []
         self.last_struct_type_aliases = []
@@ -387,9 +389,11 @@ class MetalParser(
         node.internal_linkage = any(not scope for scope in self.namespace_scope_stack)
         name = getattr(node, "name", None)
         if name:
-            if namespace and isinstance(node, VariableNode):
-                self.namespace_variable_names.add(name)
             node.qualified_name = f"{namespace}::{name}" if namespace else name
+            if isinstance(node, VariableNode):
+                self.qualified_variables.add(node.qualified_name)
+                if namespace:
+                    self.namespace_variable_names.add(name)
         return node
 
     def close_namespace_scope(self):
@@ -586,6 +590,10 @@ class MetalParser(
         shader.using_namespace_directives = list(self.using_namespace_directives)
         shader.using_declarations = list(self.using_declarations)
         shader.namespace_aliases = dict(self.namespace_aliases)
+        if self.shadowed_qualified_variables:
+            shader.shadowed_qualified_variables = frozenset(
+                self.shadowed_qualified_variables
+            )
         shader.unread_operators = frozenset(self.unread_operators)
         shader.declared_namespaces = sorted(self.declared_namespaces)
         shader.function_prototypes = dict(self.function_prototypes)

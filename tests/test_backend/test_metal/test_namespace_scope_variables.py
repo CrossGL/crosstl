@@ -7,6 +7,7 @@ import pytest
 
 import crosstl
 from crosstl.backend.Metal.namespace_scope_variables import MetalNamespaceLookupError
+from tests.kernel_value_helpers import kernel_values
 
 KERNEL_HEADER = """
 #include <metal_stdlib>
@@ -251,3 +252,115 @@ def test_constant_lookup_requires_one_visible_import(tmp_path, body):
             backend="cgl",
         )
     assert exc_info.value.candidates == ("first::COUNT", "second::COUNT")
+
+
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx"])
+def test_qualified_objects_ignore_local_names_and_later_namespaces(tmp_path, target):
+    source = KERNEL_HEADER + """
+    constant constexpr uint token = 29u;
+    namespace source { constant constexpr uint token = 17u; }
+    namespace box {
+        inline float before() { return float(source::token); }
+        namespace source { constant constexpr ushort token = 9u; }
+        inline float pick(uint token) {
+            return 10000 * float(::source::token) + 1000 * float(source::token)
+                 + 100 * float(token) + 10 * float(sizeof(::source::token))
+                 + float(sizeof(source::token));
+        }
+        inline float init() {
+            uint token = ::token + 2u;
+            return float(token);
+        }
+    }
+    kernel void probe(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+        out[i] = box::before();
+        out[i + 1u] = box::pick(3u);
+        out[i + 2u] = box::init();
+    }
+    """
+    (values,) = kernel_values(
+        tmp_path, source, target, [("f", [-1.0, -1.0, -1.0, 41.0])], 1
+    )
+    assert values == [17.0, 179342.0, 31.0, 41.0]
+
+
+def test_an_imported_constant_keeps_its_binding_inside_and_outside_a_block(tmp_path):
+    glsl = _translate(
+        tmp_path,
+        """
+        namespace source { constant constexpr uint token = 17u; }
+        using source::token;
+        inline uint before() { return token; }
+        kernel void k(device uint* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+            uint source_token = 1u;
+            uint sum = before();
+            {
+                uint token = 3u;
+                sum += source::token + token;
+            }
+            o[i] = sum + token + source_token;
+        }
+        """,
+    )
+    assert "const uint source_token_2 = 17u;" in glsl
+    assert "return source_token_2;" in glsl
+    assert "sum += (source_token_2 + token);" in glsl
+    assert "((sum + source_token_2) + source_token)" in glsl
+    _compile_glsl(tmp_path, glsl)
+
+
+def test_a_nearer_type_hides_an_outer_object_in_a_layout_query(tmp_path):
+    glsl = _translate(
+        tmp_path,
+        """
+        namespace source { constant constexpr uint token = 17u; }
+        namespace box {
+            namespace source { using token = ushort; }
+            inline float pick() { return float(sizeof(source::token)); }
+        }
+        kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+            o[i] = box::pick();
+        }
+        """,
+    )
+    assert "return float(2);" in glsl
+    _compile_glsl(tmp_path, glsl)
+
+
+def test_a_shadowed_qualified_use_does_not_resolve_an_ambiguous_import(tmp_path):
+    with pytest.raises(MetalNamespaceLookupError) as caught:
+        _translate(
+            tmp_path,
+            """
+            namespace first { constant constexpr uint token = 1u; }
+            namespace second { constant constexpr uint token = 2u; }
+            using namespace first;
+            using namespace second;
+            inline uint pick(uint token) { return first::token + token; }
+            kernel void k(device uint* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+                o[i] = token + pick(3u);
+            }
+            """,
+            backend="cgl",
+        )
+    assert caught.value.candidates == ("first::token", "second::token")
+
+
+def test_relative_and_global_aliases_reach_different_objects(tmp_path):
+    glsl = _translate(
+        tmp_path,
+        """
+        namespace library { constant constexpr uint token = 17u; }
+        namespace choice = library;
+        namespace box {
+            namespace library { constant constexpr uint token = 9u; }
+            namespace choice = library;
+            inline uint pick() { return ::choice::token * 100u + choice::token; }
+        }
+        kernel void k(device uint* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+            o[i] = box::pick();
+        }
+        """,
+    )
+    assert "((library_token * 100u) + box_library_token)" in glsl
+    _compile_glsl(tmp_path, glsl)

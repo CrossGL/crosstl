@@ -269,6 +269,16 @@ class MetalExpressionParsingMixin:
             for token_type, _token_value in self.tokens[type_reference_start:type_end]
         ):
             tail_name = self.scoped_type_tail_name_at(type_reference_start, type_end)
+            if tail_name in self.namespace_variable_names and not (
+                typename_prefix or saw_qualifier
+            ):
+                # In sizeof(source::value), a known object is a value even
+                # if another namespace declares a type with the same name.
+                spelling = "".join(
+                    value for _, value in self.tokens[type_reference_start:type_end]
+                )
+                if self.qualified_variable(spelling, False) is not None:
+                    return False
             type_name_evidence = (
                 typename_prefix or saw_qualifier or tail_name in self.known_types
             )
