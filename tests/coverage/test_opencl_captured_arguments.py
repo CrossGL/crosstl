@@ -232,6 +232,45 @@ _MOVED_CAPTURE = """shader Shift {
 """
 
 
+# Only the nested helper advances the captured input. Each call returns a
+# value through the old pointer. Its caller also reads through the new one.
+_ADVANCE_REFERENCE = """#version 450
+layout(local_size_x=64) in;
+layout(std430, binding=0) buffer Inp { int a[]; };
+layout(std430, binding=1) buffer Outp { int o[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    o[2u*i] = a[i] + 1;
+    o[2u*i + 1u] = a[i] + 2;
+}
+"""
+
+_ADVANCE_CAPTURE = """shader Advance {
+    compute {
+        layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
+        buffer int* a;
+        buffer int* o;
+        int take(uint i, int delta) {
+            device int* old = a;
+            a += delta;
+            return old[i] + 1;
+        }
+        int relay(uint i, int delta) { return take(i, delta); }
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            if (i < 64u) {
+                uint k = i + 64u;
+                o[2u*i + 1u] = a[i] + 2;
+                o[2u*i] = relay(i, 64);
+                o[2u*k] = relay(i, 0);
+                o[2u*k + 1u] = a[i] + 2;
+            }
+        }
+    }
+}
+"""
+
+
 def test_saved_crossgl_keeps_the_private_argument_separate():
     hub = runner.translate(_SOURCE, ".comp", "cgl", "opengl")
     code = runner.translate(hub, ".cgl", "opencl", "cgl")
@@ -275,6 +314,7 @@ def _run():
     _compare(driver, _BUFFER_ARRAY, words, 6)
     _compare(driver, _SIGNED_INDEX, words, 3)
     _compare(driver, _MOVED_REFERENCE, words, 4, cgl=_MOVED_CAPTURE)
+    _compare(driver, _ADVANCE_REFERENCE, words, 2, cgl=_ADVANCE_CAPTURE)
 
 
 def _compare(driver, original, words, width, *, cgl=None):
