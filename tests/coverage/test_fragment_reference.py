@@ -99,3 +99,60 @@ def test_only_the_same_native_draw_can_explain_a_depth_mismatch(
 
     monkeypatch.setattr(draws.validators, "version", interrupted)
     assert reason() == original
+
+
+@pytest.mark.parametrize("name", draws.DEPTH_DRAWS)
+def test_two_depth_receipts_require_a_verified_source_and_a_complete_result(
+    monkeypatch, tmp_path, name
+):
+    monkeypatch.setattr(draws.validators, "version", lambda _: "pinned version")
+    vertex, fragment = tmp_path / "input.vert.spv", tmp_path / "original.frag.spv"
+    vertex.write_bytes(b"fixed")
+    fragment.write_bytes(b"original")
+    module = draws._Module(fragment, "main", False, 0, False)
+    ref = draws._FragmentReference("glsl", "source", "", module, vertex)
+    row = SimpleNamespace(
+        feature=SimpleNamespace(name=name, language="glsl"),
+        sources=("source", "target"),
+        into="gles",
+    )
+    device = "vulkan-lavapipe"
+    driver = {"runtime": device, "status": "executed", "device": "llvmpipe (Mesa)"}
+    preserved = dict(outcome="preserved", execution=driver, runtime=device)
+    source = draws.expected(name)
+    target = source.copy()
+    target[64] ^= 1
+
+    def proof(
+        before=source, after=target, original=preserved, result=preserved, identity=ref
+    ):
+        records = {"00000-native": dict(original), "00000-translated": dict(result)}
+        outputs = {"00000-native": before, "00000-translated": after}
+        identity.translated(row, 0, records, outputs)
+        return records["00000-translated"].get("depth_receipt", "")
+
+    first = proof()
+    assert first.startswith(f"Vulkan depth comparison glsl to gles {name} ")
+    assert proof() == first
+    later = target.copy()
+    later[79] ^= 1
+    second = proof(after=later)
+    assert second.partition(", result ")[0] == first.partition(", result ")[0]
+    assert second.partition(", result ")[2] != first.partition(", result ")[2]
+    assert not proof(after=source)
+    assert not proof(before=target, after=later)
+    assert not proof(after=later[:-1])
+    assert not proof(identity=replace(ref, source="another input"))
+    color = target.copy()
+    color[1] ^= 1
+    assert not proof(after=color)
+    for unverified in (
+        preserved | {"outcome": "unavailable"},
+        preserved | {"runtime": "d3d12-warp"},
+        preserved | {"execution": driver | {"status": "timeout"}},
+        preserved | {"execution": driver | {"device": "another driver"}},
+    ):
+        assert not proof(original=unverified)
+        assert not proof(result=unverified)
+    vertex.unlink()
+    assert not proof()

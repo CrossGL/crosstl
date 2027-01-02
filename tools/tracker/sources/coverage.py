@@ -295,18 +295,59 @@ def rows(report: dict, repository: str) -> Scan:
 
 
 _FIRST_WORD = re.compile(
-    r"[1-9][0-9]* output words differ\. The first, word (0|[1-9][0-9]*), is "
+    r"([1-9][0-9]*) output words differ\. The first, word (0|[1-9][0-9]*), is "
     r"(0x[0-9a-f]{8}); (the native probe writes|the exact checked result is) (0x[0-9a-f]{8})\."
 )
 
 
-def _first_word(detail: str):
+_DEPTH_OUTPUT = re.compile(
+    r"Vulkan depth comparison ([a-z]+) to ([a-z]+) ([a-z-]+) "
+    r"\(reference ([a-f0-9]{64}), result ([a-f0-9]{64})\)\."
+)
+
+
+def _depth_output(entry, feature, line, count, index, expected, header):
+    """Only a matching native draw can prove a second result behind the same first wrong word."""
+    proof = _DEPTH_OUTPUT.fullmatch(line)
+    if not proof or len(count) > 2 or len(index) != 2:
+        return None
+    source, target, name, reference, result = proof.groups()
+    draws = execution.vulkan_draws
+    if (
+        source != entry.get("source", entry.get("language"))
+        or target != entry.get("target", entry.get("language"))
+        or source not in draws.LANGUAGES
+        or name != feature.get("name")
+        or not all(draws.depth_profile(language, name) for language in (source, target))
+        or feature.get("category") != draws.PROBES[name]
+        or not 64 <= int(index) <= 80 - int(count)
+        or reference == result
+    ):
+        return None
+    if "source" in entry:
+        if source == target or not execution.runs_pair(source, target):
+            return None
+    elif entry.get("direction") != "input":
+        return None
+    compilers = execution.draw_compilers((source, target), name)
+    if (
+        header
+        != f"on vulkan-lavapipe as SPIR-V from {compilers}, the translation {execution.DIVERGED}"
+    ):
+        return None
+    if draws.depth_word(name, int(index) % 4) != int(expected, 16):
+        return None
+    return (header, source, reference), result
+
+
+def _first_word(entry: dict, feature: dict):
     """The compiler, device and first word compared by execution._disagreement, plus the actual value."""
-    header, _, body = detail.partition("\n")
-    match = _FIRST_WORD.fullmatch(body.partition("\n")[0])
+    header, _, body = feature["detail"].partition("\n")
+    summary, _, extra = body.partition("\n")
+    match = _FIRST_WORD.fullmatch(summary)
     if not match:
         return None
-    index, actual, reference, expected = match.groups()
+    count, index, actual, reference, expected = match.groups()
     suffix = (
         "'s exact checked result" if reference == "the exact checked result is" else ""
     )
@@ -314,7 +355,10 @@ def _first_word(detail: str):
         f", the translation {execution.DIVERGED}{suffix}"
     ):
         return None
-    return (header, index, expected), actual
+    proof = None
+    if not suffix and extra and header.startswith("on vulkan-lavapipe as SPIR-V from "):
+        proof = _depth_output(entry, feature, extra, count, index, expected, header)
+    return (header, index, expected), actual, proof
 
 
 def _measured_gaps(entry: dict, features):
@@ -328,7 +372,7 @@ def _measured_gaps(entry: dict, features):
         if feature.get("runtime") and execution.failure(detail) == execution.DIVERGED:
             if measured is None:
                 measured = {
-                    (f["category"], f["name"], f["detail"]): _first_word(f["detail"])
+                    (f["category"], f["name"], f["detail"]): _first_word(entry, f)
                     for f, _ in report.execution_failures(entry)
                 }
             word = measured.get((feature["category"], feature["name"], detail))
@@ -337,9 +381,13 @@ def _measured_gaps(entry: dict, features):
 
 def _different_results(row, cell) -> bool:
     """The same cause line can hide two answers. Different inputs or indices alone prove nothing."""
-    return (
-        row is not None and cell is not None and row[0] == cell[0] and row[1] != cell[1]
-    )
+    if row is None or cell is None:
+        return False
+    if row[0] == cell[0] and row[1] != cell[1]:
+        return True
+    # First mismatch positions can differ on the exact same verified draw.
+    a, b = row[2], cell[2]
+    return a is not None and b is not None and a[0] == b[0] and a[1] != b[1]
 
 
 def own_gaps(report: dict) -> list[tuple[dict, dict]]:
