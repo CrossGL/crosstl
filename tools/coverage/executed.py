@@ -186,10 +186,14 @@ class Kept:
         self.started = time.time()
 
     def _path(self, result: Result, languages: tuple[str, ...]) -> Path:
+        compilers = [_compilers(language) for language in languages]
+        if "hlsl" in languages and result.feature.target == validators.HLSL_PREVIEW:
+            # Release DXC measures the wave layout and the preview compiles both queries.
+            compilers.append("dxc-preview=" + validators.version("dxc-preview"))
         parts = (
             self.context,
             *languages,
-            *(_compilers(language) for language in languages),
+            *compilers,
             repr(result.feature),
             result.direction,
             result.into,

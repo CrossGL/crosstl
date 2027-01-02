@@ -212,6 +212,7 @@ jobs:
           CROSSTL_CONFORMANCE_MESA: host
         run: >-
           python -m tools.pytest_required -q -rs
+          tests/coverage/test_hlsl_group_wave.py::test_group_waves_match_native_and_detect_constant_translations
           'tests/coverage/test_execution_runtimes.py::test_the_native_probe_runs_as_the_spirv_its_compiler_writes[hlsl]'
           'tests/coverage/test_execution_runtimes.py::test_the_native_probe_runs_as_the_spirv_its_compiler_writes[slang]'
           'tests/coverage/test_execution_runtimes.py::test_the_native_probe_runs_as_the_spirv_its_compiler_writes[wgsl]'

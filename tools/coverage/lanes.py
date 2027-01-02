@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 
-from . import rust_images, spellings, workgroup_barrier
+from . import hlsl_waves, rust_images, spellings, workgroup_barrier
 from .dialect import Dialect
 from .model import VOID, Feature, Param, Signature, Type
 
@@ -78,7 +78,7 @@ def _workgroup(name: str) -> bool:
 
 
 def _subgroup_query(feature: Feature) -> bool:
-    return (
+    return (feature.language == "hlsl" and feature in hlsl_waves.QUERIES) or (
         feature.language == "opencl"
         and feature.name.startswith("get_")
         and "sub_group" in feature.name

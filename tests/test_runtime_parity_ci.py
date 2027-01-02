@@ -186,6 +186,7 @@ def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
     check = _step(job, "Check SPIR-V interfaces and readbacks on lavapipe")
     for name in (
         "Install pinned Linux DXC",
+        "Install the DXC Shader Model 6.10 preview",
         "Install pinned glslang and SPIRV-Tools",
         "Install Mesa llvmpipe and lavapipe",
         "Install naga",
@@ -195,6 +196,7 @@ def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
         assert job["steps"].index(_step(job, name)) < job["steps"].index(check)
     assert not check.get("if") and not check.get("continue-on-error")
     assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    assert check["timeout-minutes"] == 3
     args = shlex.split(check["run"])
     assert args[:3] == ["python", "-m", "tools.pytest_required"]
     assert {arg for arg in args if arg.startswith("tests/")} == {
@@ -205,6 +207,7 @@ def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
         )
         for language in ("hlsl", "slang", "wgsl")
     } | {
+        "tests/coverage/test_hlsl_group_wave.py::test_group_waves_match_native_and_detect_constant_translations",
         "tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result",
         "tests/coverage/test_comparison_masks.py::test_hlsl_wrong_operator_requires_a_good_reference",
     }
