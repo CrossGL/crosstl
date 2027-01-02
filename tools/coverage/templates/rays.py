@@ -91,12 +91,12 @@ _HLSL_ATTRIBUTES = "struct Attributes {\n    float3 normal;\n};\n\n"
 _HLSL_OUTPUT = "RWStructuredBuffer<float> outp : register(u0);\n\n"
 
 
-def _hlsl_closest(alpha: str) -> Template:
+def _hlsl_closest(alpha: str, rgb: str = "attributes.normal") -> Template:
     return Template(
         program=_HLSL_PAYLOAD.replace("{writers}", "")
         + _HLSL_ATTRIBUTES
         + '[shader("closesthit")]\nvoid main(inout Payload payload, in Attributes attributes) {\n'
-        f"    payload.color = float4(attributes.normal, {alpha});\n}}\n"
+        f"    payload.color = float4({rgb}, {alpha});\n}}\n"
     )
 
 
@@ -215,31 +215,33 @@ _PAYLOAD = _struct("Payload", "vec4 color")
 _ATTRIBUTES = _struct("Attributes", "vec3 normal")
 
 
-def _crossgl_closest(alpha: str) -> Template:
+def _crossgl_closest(alpha: str, rgb: str = "attributes.normal") -> Template:
     return _crossgl(
         _PAYLOAD + _ATTRIBUTES,
         "ray_closest_hit",
         "        void main({params}) {\n"
-        f"            payload.color = vec4(attributes.normal, {alpha});\n        }}\n",
+        f"            payload.color = vec4({rgb}, {alpha});\n        }}\n",
         "Payload payload @ payload, Attributes attributes @ hit_attribute",
     )
 
 
 def hit_query(feature, *, crossgl=False) -> str:
-    """Carry one exact scalar closest-hit result through the color payload."""
+    """Carry one exact closest-hit result through the color payload."""
     if feature.language not in ("hlsl", "slang") or feature.name not in (
         "HitKind",
         "RayTCurrent",
         "RayTMin",
+        "WorldRayOrigin",
+        "WorldRayDirection",
     ):
-        raise ValueError("expected a scalar HLSL or Slang closest-hit query")
+        raise ValueError("expected an HLSL or Slang closest-hit query")
+    build = _crossgl_closest if crossgl else _hlsl_closest
+    if feature.name in ("WorldRayOrigin", "WorldRayDirection"):
+        return build("attributes.normal.x", rgb=f"{feature.name}()").program
     if feature.name == "HitKind":
         cast = "uintBitsToFloat" if crossgl else "asfloat"
-        alpha = f"{cast}(HitKind() | 0x3f800000u)"
-    else:
-        alpha = f"{feature.name}()"
-    build = _crossgl_closest if crossgl else _hlsl_closest
-    return build(alpha).program
+        return build(f"{cast}(HitKind() | 0x3f800000u)").program
+    return build(f"{feature.name}()").program
 
 
 CROSSGL = {

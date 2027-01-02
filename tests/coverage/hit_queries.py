@@ -1,4 +1,4 @@
-"""Build the storage and payload variants for one or more scalar hit queries."""
+"""Build the storage and payload variants for one or more hit queries."""
 
 import pytest
 
@@ -8,11 +8,15 @@ from tools.coverage.model import PAIR, Feature, Signature, Type
 
 
 def query_feature(name, language):
+    if name in ("WorldRayOrigin", "WorldRayDirection"):
+        result = Type("float", (3,))
+    else:
+        result = Type("uint" if name == "HitKind" else "float")
     return Feature(
         language,
         "function",
         name,
-        Signature(Type("uint" if name == "HitKind" else "float"), ()),
+        Signature(result, ()),
         group="intrinsics" if language == "hlsl" else "hlsl",
         crossgl=name,
         stage="closest-hit",

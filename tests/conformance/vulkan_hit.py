@@ -14,17 +14,29 @@ void main() {
     uint slot = gl_LaunchIDEXT.x;
     uint mask = slot == 0u ? 0xffu : 0u;
     payload.color = vec4(-13.5, 12.0, 5.5, 9.125);
-    traceRayEXT(scene, gl_RayFlagsNoneEXT, mask, 0u, 1u, 0u, vec3(0.0), RAY_MIN,
-                vec3(0.0, 0.0, 1.0), 8.0, 0);
+    traceRayEXT(scene, gl_RayFlagsNoneEXT, mask, 0u, 1u, 0u, vec3(RAY_ORIGIN), RAY_MIN,
+                vec3(RAY_DIRECTION), 8.0, 0);
     for (uint i = 0u; i < 4u; ++i)
         results[4u * slot + i] = floatBitsToUint(payload.color[i]);
 }
 """
 
 
-CALLER = _CALLER.replace("RAY_MIN", "0.0")
-DISTANCE_CALLERS = tuple(
-    _CALLER.replace("RAY_MIN", start) for start in ("0.375", "0.125")
+def _caller(start="0.0", origin="0.0", direction="0.0, 0.0, 1.0"):
+    return (
+        _CALLER.replace("RAY_MIN", start)
+        .replace("RAY_ORIGIN", origin)
+        .replace("RAY_DIRECTION", direction)
+    )
+
+
+CALLER = _caller()
+DISTANCE_CALLERS = (_caller("0.375"), _caller("0.125"))
+# Both rays enter the box before t=1 and leave after it. All twelve
+# components differ and neither direction has unit length.
+VECTOR_CALLERS = (
+    _caller(origin="0.125, -0.25, 0.0625", direction="0.1875, 0.3125, 0.875"),
+    _caller(origin="-0.3125, 0.375, -0.1875", direction="0.25, -0.4375, 1.125"),
 )
 
 
@@ -87,7 +99,7 @@ void main() {
     for (uint i = 0u; i < 3u; ++i) {
         note[2u + i] = gl_LaunchIDEXT[i];
         note[5u + i] = gl_LaunchSizeEXT[i];
-        note[11u + i] = floatBitsToUint(normal[i]);
+        note[11u + i] = floatBitsToUint(HIT_VECTOR[i]);
     }
     note[8] = uint(gl_InstanceCustomIndexEXT);
     note[9] = uint(gl_PrimitiveID);
@@ -100,11 +112,12 @@ void main() {
 """
 
 
-def _intersection(kind="29u", distance="1.0", detail=None):
+def _intersection(kind="29u", distance="1.0", detail=None, vector="normal"):
     return (
         _INTERSECTION.replace("HIT_KIND", kind)
         .replace("HIT_DISTANCE", distance)
         .replace("HIT_DETAIL", detail or kind)
+        .replace("HIT_VECTOR", vector)
     )
 
 
@@ -115,6 +128,10 @@ KIND_INTERSECTION = _intersection(kind="first < 0.0 ? 98u : 29u")
 DISTANCE_INTERSECTION = _intersection(
     distance="first < 0.0 ? 1.375 : 0.625", detail="floatBitsToUint(gl_RayTminEXT)"
 )
+VECTOR_INTERSECTIONS = {
+    "origin": _intersection(vector="gl_WorldRayOriginEXT"),
+    "direction": _intersection(vector="gl_WorldRayDirectionEXT"),
+}
 
 
 def launch(

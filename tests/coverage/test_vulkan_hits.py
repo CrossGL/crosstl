@@ -298,7 +298,85 @@ def test_saved_intervals_distinguish_the_ray_start_from_the_reported_hit():
             assert reply[26:28] == times
 
 
-@pytest.mark.parametrize("stage", ("current", "minimum"))
+_VECTOR = (
+    _DISTANCE.replace("RayTmaxKHR", "WorldRayOriginKHR")
+    .replace("OpTypePointer Input %float", "OpTypePointer Input %v3float")
+    .replace("OpLoad %float %distance", "OpLoad %v3float %distance")
+    .replace("%21 %22 %23 %read", "%read %21")
+)
+
+
+@pytest.mark.parametrize(
+    "stage,query", [("origin", "Origin"), ("direction", "Direction")]
+)
+def test_world_query_needs_the_matching_vector_in_the_returned_color(stage, query):
+    builtin = f"WorldRay{query}KHR"
+    shader = _VECTOR.replace("WorldRayOriginKHR", builtin)
+    assert vulkan_hits.entry(shader, stage) == "main"
+    for old, new in (
+        (builtin, f"ObjectRay{query}KHR"),
+        ("%attributes %distance", "%attributes"),
+        ("OpTypePointer Input %v3float", "OpTypePointer Input %v4float"),
+        ("%read %21", "%19 %21"),
+        ("OpStore %26 %24", "OpStore %26 %24\nOpStore %26 %24"),
+    ):
+        assert shader.count(old) == 1
+        with pytest.raises(InterfaceChanged):
+            vulkan_hits.entry(shader.replace(old, new), stage)
+
+
+def test_only_an_attribute_copy_may_precede_the_vector_payload_write():
+    shader = (
+        _VECTOR.replace(
+            "%main = OpFunction",
+            "%temp = OpTypePointer Function %v3float\n%main = OpFunction",
+        )
+        .replace("%5 = OpLabel", "%5 = OpLabel\n%local = OpVariable %temp Function")
+        .replace(
+            "%19 = OpLoad %v3float %18",
+            "%a = OpLoad %Attributes %attributes\n"
+            "%normal = OpCompositeExtract %v3float %a 0\n"
+            "OpStore %local %normal\n%19 = OpLoad %v3float %local",
+        )
+        .replace(
+            "%24 = OpCompositeConstruct %v4float %read %21",
+            "%x = OpCompositeExtract %float %read 0\n"
+            "%y = OpCompositeExtract %float %read 1\n"
+            "%z = OpCompositeExtract %float %read 2\n"
+            "%24 = OpCompositeConstruct %v4float %x %y %z %21",
+        )
+    )
+    assert vulkan_hits.entry(shader, "origin") == "main"
+    for old, new in (
+        ("OpStore %local %normal", "OpStore %18 %normal"),
+        ("OpStore %local %normal", "OpStore %local %read"),
+        ("OpStore %26 %24", "OpStore %local %24"),
+        ("%x %y %z %21", "%x %y %y %21"),
+    ):
+        assert shader.count(old) == 1
+        with pytest.raises(InterfaceChanged):
+            vulkan_hits.entry(shader.replace(old, new), "origin")
+
+
+def test_world_vectors_have_distinct_lanes_and_hit_inside_the_fixture():
+    values = set()
+    for seed in (0x41140000, 0xC0A00000):
+        origin, direction = (
+            vulkan_hits.expected(stage, seed) for stage in ("origin", "direction")
+        )
+        for reply in (origin, direction):
+            assert reply[:3] == reply[23:26] and reply[3] == seed
+            values.update(reply[:3])
+        ox, oy, oz, dx, dy, dz = struct.unpack(
+            "<6f", struct.pack("<6I", *origin[:3], *direction[:3])
+        )
+        assert abs(ox + dx) < 0.5 and abs(oy + dy) < 0.5
+        assert oz < 0.5 < oz + dz < 1.5
+        assert dx * dx + dy * dy + dz * dz != 1.0
+    assert len(values) == 12 and 0 not in values
+
+
+@pytest.mark.parametrize("stage", ("current", "minimum", "origin", "direction"))
 def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
     shaders = {}
 
@@ -317,10 +395,11 @@ def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
 
 
 @pytest.mark.parametrize(
-    "stage", ("report", "attributes", "kind", "current", "minimum")
+    "stage",
+    ("report", "attributes", "kind", "current", "minimum", "origin", "direction"),
 )
 def test_every_hit_and_miss_word_matters_on_both_launches(tmp_path, stage):
-    trace = "attributes" if stage in ("kind", "current", "minimum") else stage
+    trace = "report" if stage == "report" else "attributes"
     launches, records = [], {}
     for seed in (0x41140000, 0xC0A00000):
         directory = tmp_path / str(seed)

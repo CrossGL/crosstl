@@ -763,6 +763,18 @@ payload to carry a float32 read of `RayTminKHR` for the minimum or `RayTmaxKHR`
 for the accepted hit. In a closest-hit shader this upper bound is the accepted
 distance. The masked miss and all the buffer guards still apply.
 
+Two oblique rays check `WorldRayOrigin()` and `WorldRayDirection()` in HLSL
+and Slang. The origins and directions have twelve distinct components. Neither
+direction has unit length, so normalizing it would change the reply. Each
+ray passes through the box at the reported parameter `t = 1`.
+
+The closest-hit shader returns the three components and the first hit attribute.
+The intersection shader records the same vector independently. Check both
+against the host prediction for each launch. The instance transform is the
+identity, so an object-space query would return the same numbers. Require the
+validated SPIR-V to carry all three lanes of `WorldRayOriginKHR` or
+`WorldRayDirectionKHR` into the payload before running the comparison.
+
 The Vulkan `discard` probe checks the 4×4 RGBA32F image and the D32 depth attachment.
 Fragments in the left half must leave both clears intact. The right half must store
 the expected color and the raster depth of 0.375. Writing the background color
