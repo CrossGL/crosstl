@@ -26,6 +26,7 @@ from typing import Callable, Iterable, Sequence
 __all__ = [
     "METAL_LIBRARY_MATH_FUNCTIONS",
     "declared_in_several_namespaces",
+    "namespace_target",
     "nominated_namespaces_in_scope",
     "using_directive_visible_at",
 ]
@@ -59,6 +60,34 @@ def declared_in_several_namespaces(overloads: Iterable[object]) -> bool:
         str(getattr(function, "namespace", "") or "") for function in overloads
     }
     return len(namespaces) > 1
+
+
+def namespace_target(name, absolute, owner, binding):
+    """Resolve a namespace relative to the declarations visible at the use.
+
+    The binding for a component is its declared namespace, its alias target
+    or None. Look up the components after an alias under its target.
+    """
+    head, *parts = name.split("::")
+    scope = "" if absolute else owner
+    while scope:
+        candidate = f"{scope}::{head}"
+        if binding(candidate) is not None:
+            head = candidate
+            break
+        scope = scope.rpartition("::")[0]
+    if not absolute and binding(head) is None:
+        # An external header may provide this namespace.
+        return name
+    # Build the qualified path one component at a time. Only an
+    # actual alias redirects the lookup of the following component.
+    target = ""
+    for component in (head, *parts):
+        target = f"{target}::{component}" if target else component
+        resolved = binding(target)
+        if resolved is not None:
+            target = resolved
+    return "::" + target if absolute or owner else target
 
 
 def using_directive_visible_at(directive: dict, offset: int | None) -> bool:

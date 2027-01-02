@@ -137,3 +137,92 @@ kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer
     )
     assert result == [70003, 4467, 70006, 42]
     assert inputs == [70003]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_namespace_aliases_bind_when_declared_and_can_be_shadowed(tmp_path, target):
+    source = """
+#include <metal_stdlib>
+using namespace metal;
+namespace wide { enum class Word : uint { item = 11 }; }
+namespace narrow { enum class Word : ushort { item = 7 }; }
+namespace fn { inline uint Word(uint x) { return x + 3u; } }
+namespace link = narrow;
+namespace box {
+    namespace early = link;
+    namespace link = wide;
+    namespace late = link;
+    inline uint take(uint x) { return uint(link::Word(x)) + 2u * uint(::link::Word(x)); }
+}
+namespace first = box::early;
+namespace again = first;
+namespace route { using namespace box::late; }
+kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    uint x = in[0];
+    out[0] = uint(again::Word(x));
+    out[1] = uint(box::late::Word(x));
+    out[2] = box::take(x);
+    out[3] = uint(route::Word(x++));
+    out[4] = fn::Word(x);
+}
+"""
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [42] * 6), ("I", [70003])], 1
+    )
+    assert result == [4467, 70003, 78937, 70003, 70007, 42]
+    assert inputs == [70003]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_global_qualifier_after_using_or_return_is_part_of_the_path(tmp_path, target):
+    source = """
+#include <metal_stdlib>
+using namespace metal;
+namespace narrow { enum class Word : ushort { item = 7 }; }
+namespace wide { enum class Word : uint { item = 11 }; }
+namespace fn { inline uint Word(uint x) { return x + 3u; } }
+namespace pick = fn;
+namespace link = wide;
+namespace box {
+    namespace link = narrow;
+    using ::link::Word;
+    inline uint next(uint x) { return ::pick::Word(x); }
+}
+kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    uint x = in[0];
+    out[0] = uint(box::Word(x));
+    out[1] = uint(box::link::Word(x));
+    out[2] = box::next(x);
+}
+"""
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [42] * 4), ("I", [70003])], 1
+    )
+    assert result == [70003, 4467, 70006, 42]
+    assert inputs == [70003]
+
+
+@pytest.mark.parametrize(
+    "declarations,owner",
+    [
+        (
+            "namespace tiny = future; namespace future { using namespace narrow; }",
+            "future",
+        ),
+        ("namespace tiny = narrow; namespace tiny = wide;", "wide"),
+        ("namespace hidden { namespace tiny = narrow; }", "narrow"),
+    ],
+    ids=["declared-later", "conflicting", "out-of-scope"],
+)
+def test_invalid_namespace_aliases_keep_the_layout_diagnostic(
+    tmp_path, declarations, owner
+):
+    source = _ENUMS + declarations + """
+kernel void probe(device uint* out [[buffer(0)]]) {
+    out[0] = uint(sizeof(tiny::Word));
+}
+"""
+    path = tmp_path / "probe.metal"
+    path.write_text(source, encoding="utf-8")
+    with pytest.raises(SizeofUnsupportedError, match=rf"metal_sizeof\({owner}::Word\)"):
+        crosstl.translate(str(path), backend="opengl", format_output=False)

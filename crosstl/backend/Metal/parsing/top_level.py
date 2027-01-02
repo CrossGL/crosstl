@@ -8,6 +8,7 @@ from ..MetalAst import (
     AssignmentNode,
     VariableNode,
 )
+from ..namespaced_functions import namespace_target
 from .parser_tables import (
     QUALIFIER_TOKENS,
     TYPE_TOKENS,
@@ -257,31 +258,14 @@ class MetalTopLevelParsingMixin:
         return self.resolve_namespace_target(name, absolute)
 
     def resolve_namespace_target(self, name, absolute):
-        head, *parts = name.split("::")
-        aliases = self.qualified_namespace_aliases
-        owner = self.current_namespace()
-        scope = "" if absolute else owner
-        while scope:
-            candidate = f"{scope}::{head}"
-            if candidate in self.declared_namespaces or candidate in aliases:
-                head = candidate
-                break
-            scope = scope.rpartition("::")[0]
-        if (
-            not absolute
-            and head not in self.declared_namespaces
-            and head not in aliases
-        ):
-            # An external header may provide this namespace.
-            return name
-        # Build the qualified path one component at a time. Only an
-        # actual alias redirects the lookup of the following component.
-        target = ""
-        for component in (head, *parts):
-            target = f"{target}::{component}" if target else component
-            if target in aliases:
-                target = aliases[target]
-        return "::" + target if absolute or owner else target
+        def binding(namespace):
+            if namespace in self.qualified_namespace_aliases:
+                return self.qualified_namespace_aliases[namespace]
+            if namespace in self.declared_namespaces:
+                return namespace
+            return None
+
+        return namespace_target(name, absolute, self.current_namespace(), binding)
 
     def parse_namespace_start(self):
         self.eat("NAMESPACE")

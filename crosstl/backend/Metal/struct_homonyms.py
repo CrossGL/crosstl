@@ -34,7 +34,7 @@ from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .enum_declarations import ENUM, namespace_enums
 from .enum_functions import EnumFunctions
 from .name_patterns import any_name
-from .namespaced_functions import nominated_namespaces_in_scope
+from .namespaced_functions import namespace_target, nominated_namespaces_in_scope
 from .text_scanners import mask_comments_and_literals
 
 __all__ = ["AmbiguousStructNameError", "distinct_struct_homonyms"]
@@ -60,6 +60,9 @@ _STRUCT_DECLARATION = re.compile(
 )
 _USING_DIRECTIVE = re.compile(
     rf"\busing\s+namespace\s+(?P<target>(?:::\s*)?(?:{_IDENT}\s*::\s*)*{_IDENT})\s*;"
+)
+_NAMESPACE_ALIAS = re.compile(
+    rf"\bnamespace\s+(?P<alias>{_IDENT})\s*=\s*(?P<target>(?:::\s*)?(?:{_IDENT}\s*::\s*)*{_IDENT})\s*;"
 )
 _CONSTANT = re.compile(
     rf"\bconstant\b[^;{{}}()=]*?\b(?P<name>{_IDENT})\s*(?=\[\[|=(?!=)|;)"
@@ -155,6 +158,9 @@ class _Scopes:
                 return next(iter(found)) if len(found) == 1 else None
         return None
 
+    def resolve_at(self, spelling: str, position: int) -> str | None:
+        return self.resolve(spelling, self.namespace_at(position))
+
     def _nominated_by(self, namespace: str) -> set[str]:
         """The namespaces whose names ``using namespace`` makes visible in ``namespace`` ([namespace.udir])."""
         seen: set[str] = set()
@@ -186,19 +192,67 @@ def _unsafe(name: str, masked: str, scopes: _Scopes, block_scoped: set[str]) -> 
     return False
 
 
-def _namespace_imports(masked, scopes, pattern):
+def _enum_owner_lookup(masked, scopes):
+    """Bind namespace aliases at declaration. Leave uncertain spellings to ordinary lookup."""
+    matches = list(_NAMESPACE_ALIAS.finditer(masked))
+    if not matches:
+        return None
+
+    declarations = {}
+    aliases = {}
+    for frame in scopes.frames:
+        if frame.namespace:
+            for namespace in _enclosing(frame.namespace):
+                declarations.setdefault(namespace, frame.start)
+
+    def resolve(spelling, at):
+        def binding(namespace):
+            alias = aliases.get(namespace)
+            if alias is not None and alias[0] < at:
+                return alias[1]
+            if declarations.get(namespace, at) < at:
+                return namespace
+            return None
+
+        owner = scopes.namespace_at(at)
+        name = re.sub(r"\s+", "", spelling)
+        target = namespace_target(
+            name.lstrip(":"), name.startswith("::"), owner, binding
+        ).lstrip(":")
+        if declarations.get(target, at) >= at:
+            target = scopes.resolve(spelling, owner)
+        if declarations.get(target, at) < at:
+            return target
+        return None
+
+    for match in matches:
+        at = match.start()
+        frame = scopes.innermost(at)
+        if frame is not None and frame.namespace is None:
+            return None
+        owner = scopes.namespace_at(at)
+        target = resolve(match["target"], at)
+        key = f"{owner}::{match['alias']}" if owner else match["alias"]
+        # A repeated alias is valid only for the same namespace.
+        if key in declarations or (key in aliases and aliases[key][1] != target):
+            return None
+        aliases.setdefault(key, (at, target))
+    return resolve
+
+
+def _namespace_imports(masked, scopes, pattern, resolve):
     """Block imports do not introduce members for qualified lookup."""
     for match in pattern.finditer(masked):
         at = match.start()
         frame = scopes.innermost(at)
         if frame is None or frame.namespace is not None:
             owner = scopes.namespace_at(at)
-            target = scopes.resolve(match["target"], owner)
+            target = resolve(match["target"], at)
             if target is not None:
                 yield owner, target, at
 
 
-def _qualified_enum_uses(name, owners, enums, functions, masked, scopes):
+def _qualified_enum_uses(name, owners, enums, functions, masked, scopes, alias_lookup):
     """Resolve a spelling shared only by enums and unrelated free functions.
 
     Only declarations may use the bare name. A method, a function in the
@@ -232,14 +286,17 @@ def _qualified_enum_uses(name, owners, enums, functions, masked, scopes):
         uses[at] = owner
         lookup.functions[member(owner), at] = at
 
-    for owner, target, at in _namespace_imports(masked, scopes, _USING_DIRECTIVE):
+    resolve = alias_lookup or scopes.resolve_at
+    for owner, target, at in _namespace_imports(
+        masked, scopes, _USING_DIRECTIVE, resolve
+    ):
         lookup.directives.setdefault(owner, []).append(
             {"target": target, "source_location": {"offset": at}}
         )
     named = re.compile(
         rf"\busing\s+(?P<target>(?:::\s*)?(?:{_IDENT}\s*::\s*)*{_IDENT})\s*::\s*{re.escape(name)}\s*;"
     )
-    for owner, target, at in _namespace_imports(masked, scopes, named):
+    for owner, target, at in _namespace_imports(masked, scopes, named, resolve):
         lookup.imports.setdefault(member(owner), []).append(
             {"target": member(target), "source_location": {"offset": at}}
         )
@@ -251,8 +308,7 @@ def _qualified_enum_uses(name, owners, enums, functions, masked, scopes):
         qualifier, qualified = _qualifier(masked, at)
         if not qualified or qualifier is None:
             return None
-        origin = scopes.namespace_at(at)
-        scope = scopes.resolve(qualifier, origin) if qualifier != "::" else ""
+        scope = resolve(qualifier, at) if qualifier != "::" else ""
         if scope is None:
             return None
         found = lookup.qualified_members(member(scope), at)
@@ -274,7 +330,8 @@ def _qualifier(masked: str, start: int) -> tuple[str | None, bool]:
             break
         before = before[:-2].rstrip()
         found = re.search(rf"{_IDENT}$", before)
-        if found is None:
+        # 'using ::name' and 'return ::name' start at global scope.
+        if found is None or found.group() in ("using", "return"):
             if before.endswith(">"):
                 return None, True
             anchored = True
@@ -331,6 +388,9 @@ def distinct_struct_homonyms(code: str) -> str:
         and not any("<unnamed>" in namespace for namespace in namespaces)
         and not _unsafe(name, masked, scopes, block_scoped)
     }
+    alias_lookup = None
+    if homonyms and any(enum.name in homonyms for enum in enums):
+        alias_lookup = _enum_owner_lookup(masked, scopes)
     resolved = {}
     for name, owners in list(homonyms.items()):
         functions = [
@@ -340,9 +400,11 @@ def distinct_struct_homonyms(code: str) -> str:
             )
             if match["word"] not in _NOT_A_RETURN_TYPE
         ]
-        if not functions and "using" not in masked:
+        if not functions and "using" not in masked and alias_lookup is None:
             continue
-        uses = _qualified_enum_uses(name, owners, enums, functions, masked, scopes)
+        uses = _qualified_enum_uses(
+            name, owners, enums, functions, masked, scopes, alias_lookup
+        )
         if uses is not None:
             resolved.update(uses)
         elif functions:
