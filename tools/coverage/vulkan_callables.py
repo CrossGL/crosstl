@@ -306,6 +306,8 @@ def _rust_module(folder, source, profile, stage, scene_first):
         "payload": rustgpu.PAYLOAD_CORE,
         "report": rustgpu.REPORT_CORE,
         "attributes": rustgpu.ATTRIBUTES_CORE,
+        "any": rustgpu.ANY_HIT_CORE,
+        "closest": rustgpu.CLOSEST_HIT_CORE,
         "plain-miss": rustgpu.MISS_CORE,
         "callee": rustgpu.CALLEE_CORE,
     }

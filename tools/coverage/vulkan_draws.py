@@ -139,7 +139,8 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
     ):
         return False
     if name in vulkan_hits.TRIANGLE_ROUTES:
-        return (language, name) in vulkan_hits.TRIANGLE_FEATURES and not target
+        triangle = vulkan_hits.TRIANGLE_FEATURES.get((language, name))
+        return triangle is not None and target == triangle.target
     if name in vulkan_hits.QUERIES:
         return (language, name) in vulkan_hits.QUERY_FEATURES and not target
     if name == vulkan_geometry.STREAMS:

@@ -2,6 +2,7 @@
 
 import struct
 
+from . import rustgpu
 from .model import Feature, Signature, Type
 
 QUERIES = {
@@ -72,9 +73,10 @@ TRIANGLE_FEATURES = {
         name,
         None,
         group="ExecutionModel." + TRIANGLE_MODELS[key],
+        target=rustgpu.RAY_PROFILES[name] if language == "rust" else "",
         stage=name,
     )
-    for language in ("glsl", "hlsl", "slang", "spirv")
+    for language in ("glsl", "hlsl", "rust", "slang", "spirv")
     for key, name in TRIANGLES.items()
 }
 STAGES = {

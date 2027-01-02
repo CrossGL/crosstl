@@ -286,9 +286,17 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
 
     monkeypatch.setattr(rustgpu, "command", lambda target=rustgpu.TARGET: (target,))
     monkeypatch.setattr(validators, "run", run)
-    for stage in ("compute", "closest-hit", "ray-generation", "mesh", "task"):
+    for stage in (
+        "compute",
+        "any-hit",
+        "closest-hit",
+        "ray-generation",
+        "mesh",
+        "task",
+    ):
         validators.validate("rust", "", stage)
     assert [arguments[0] for arguments in commands] == [
+        "spirv-unknown-vulkan1.1",
         "spirv-unknown-vulkan1.1",
         "spirv-unknown-vulkan1.1",
         "spirv-unknown-vulkan1.1",
@@ -319,6 +327,16 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
         (
             "closest-hit",
             rustgpu.ATTRIBUTES_CORE,
+            ["-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing"],
+        ),
+        (
+            "any-hit",
+            rustgpu.ANY_HIT_CORE,
+            ["-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing"],
+        ),
+        (
+            "closest-hit",
+            rustgpu.CLOSEST_HIT_CORE,
             ["-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing"],
         ),
         (
@@ -395,6 +413,7 @@ def test_graphics_profiles_check_the_exact_compiler_output(
         "intersection",
         "miss",
         "callable",
+        "any-hit",
         "closest-hit",
     ):
         if other != stage:
@@ -405,6 +424,7 @@ def test_graphics_profiles_check_the_exact_compiler_output(
         "task",
         "ray-generation",
         "intersection",
+        "any-hit",
         "closest-hit",
         "miss",
         "callable",

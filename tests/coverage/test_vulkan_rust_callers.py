@@ -33,6 +33,8 @@ NAME = "ray-callable-data"
         ("callable", rustgpu.CALLEE_CORE, rustgpu.CALLABLE_CORE),
         ("ray-custom-attributes", rustgpu.ATTRIBUTES_CORE, rustgpu.REPORT_CORE),
         ("ray-reported-attributes", rustgpu.REPORT_CORE, rustgpu.ATTRIBUTES_CORE),
+        ("any-hit", rustgpu.ANY_HIT_CORE, rustgpu.CLOSEST_HIT_CORE),
+        ("closest-hit", rustgpu.CLOSEST_HIT_CORE, rustgpu.ATTRIBUTES_CORE),
     ],
 )
 def test_each_stage_requires_its_own_rust_ray_profile(name, profile, other_profile):
@@ -63,6 +65,12 @@ def test_missing_profile_and_host_size_rewrites_cannot_reach_the_compiler(
         pytest.fail("An unverified profile or source cannot be compiled")
 
     c = vulkan_callables._compile
+    for stage, profile in (
+        ("any", rustgpu.CLOSEST_HIT_CORE),
+        ("closest", rustgpu.ATTRIBUTES_CORE),
+        ("attributes", rustgpu.CLOSEST_HIT_CORE),
+    ):
+        assert c(tmp_path, "rust", "source", lower, profile, stage=stage)[0] is None
     assert c(tmp_path, "rust", "source", lower)[0] is None
     assert c(tmp_path, "rust", "source", lower, rustgpu.PAYLOAD_CORE)[0] is None
     assert (
@@ -78,6 +86,11 @@ def test_missing_profile_and_host_size_rewrites_cannot_reach_the_compiler(
         is None
     )
     monkeypatch.setattr(validators, "host_sized_rust", lambda _: "edited")
+    for stage, profile in (
+        ("any", rustgpu.ANY_HIT_CORE),
+        ("closest", rustgpu.CLOSEST_HIT_CORE),
+    ):
+        assert c(tmp_path, "rust", "source", lower, profile, stage=stage)[0] is None
     assert (
         c(tmp_path, "rust", "source", lower, rustgpu.REPORT_CORE, stage="report")[0]
         is None
@@ -193,6 +206,8 @@ def test_real_rust_payload_return_and_counter_are_independent():
         ("plain-miss", rustgpu.MISS_CORE, "miss"),
         ("callee", rustgpu.CALLEE_CORE, "callable"),
         ("attributes", rustgpu.ATTRIBUTES_CORE, "closest-hit"),
+        ("any", rustgpu.ANY_HIT_CORE, "any-hit"),
+        ("closest", rustgpu.CLOSEST_HIT_CORE, "closest-hit"),
     ],
 )
 def test_submit_the_exact_validated_rust_module(

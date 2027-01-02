@@ -169,6 +169,8 @@ CALLABLE_CORE = "vulkan1.2-ray-callable-data"
 PAYLOAD_CORE = "vulkan1.2-ray-payload"
 REPORT_CORE = "vulkan1.2-ray-reported-attributes"
 ATTRIBUTES_CORE = "vulkan1.2-ray-custom-attributes"
+ANY_HIT_CORE = "vulkan1.2-triangle-any-hit"
+CLOSEST_HIT_CORE = "vulkan1.2-triangle-closest-hit"
 MISS_CORE = "vulkan1.2-miss"
 CALLEE_CORE = "vulkan1.2-callable"
 RAY_STAGES = {
@@ -178,6 +180,8 @@ RAY_STAGES = {
     PAYLOAD_CORE: "ray-generation",
     REPORT_CORE: "intersection",
     ATTRIBUTES_CORE: "closest-hit",
+    ANY_HIT_CORE: "any-hit",
+    CLOSEST_HIT_CORE: "closest-hit",
 }
 RAY_PROFILES = {
     "miss": MISS_CORE,
@@ -186,6 +190,8 @@ RAY_PROFILES = {
     "ray-payload": PAYLOAD_CORE,
     "ray-reported-attributes": REPORT_CORE,
     "ray-custom-attributes": ATTRIBUTES_CORE,
+    "any-hit": ANY_HIT_CORE,
+    "closest-hit": CLOSEST_HIT_CORE,
 }
 DRAW_PROFILES = {
     **RAY_PROFILES,
