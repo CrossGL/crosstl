@@ -1,6 +1,7 @@
 """OpenCL C devices without generic pointers still accept single-space reference calls."""
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -220,3 +221,130 @@ def test_all_forwarding_paths_must_agree_before_specializing(tmp_path, second):
     assert code.count(f"void bump({space}uint* x, uint* y)") == 2
     if space:
         _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("language", ["hlsl", "glsl"])
+def test_sdk_reduction_helpers_read_shared_storage_in_place(tmp_path, language):
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "demos/open-source-porting/cases/opencl-sdk-reduce/crosstl-out"
+    )
+    path = fixture / (
+        "directx/reduce.hlsl" if language == "hlsl" else "opengl/reduce.glsl"
+    )
+    code = _opencl(tmp_path, path.read_text(encoding="utf-8"), language)
+    assert code.count("int read_local(__local const int ") == 2
+    assert code.count("read_local(shared_, valid_count,") == 2
+    assert "cgl_i0" not in code
+    _without_generic_addresses(code)
+
+
+_ARRAYS = _PROGRAM.replace(
+    "    void bump",
+    """    uint first(uint data[4]) { return data[0]; }
+    uint forward(uint values[4]) { return first(values); }
+    void bump""",
+)
+
+
+def test_a_forwarded_shared_array_stays_local(tmp_path):
+    code = _opencl(
+        tmp_path, _ARRAYS % "localWords[0] = i; words[i] = forward(localWords);"
+    )
+    assert code.count("uint forward(__local const uint values[4])") == 2
+    assert code.count("uint first(__local const uint data[4])") == 2
+    _without_generic_addresses(code)
+
+
+def test_private_array_values_keep_their_existing_declarations(tmp_path):
+    code = _opencl(tmp_path, _ARRAYS % "uint a[4]; a[0] = i; words[i] = forward(a);")
+    assert code.count("uint forward(uint values[4])") == 2
+    assert code.count("uint first(uint data[4])") == 2
+    _without_generic_addresses(code)
+
+
+def test_a_written_shared_array_value_is_forwarded_from_a_private_copy(tmp_path):
+    program = _ARRAYS.replace(
+        "return first(values);", "values[0] += 1u; return first(values);"
+    )
+    code = _opencl(
+        tmp_path,
+        program
+        % "for (int j = 0; j < 4; ++j) localWords[j] = i; words[i] = forward(localWords) + localWords[0];",
+    )
+    assert code.count("uint forward(__local const uint values_value[4])") == 2
+    assert "uint values[4];" in code
+    assert "values[cgl_i0] = values_value[cgl_i0];" in code
+    assert code.count("uint first(uint data[4])") == 2
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_and_private_arrays_use_the_generic_space_only_where_mixed(
+    tmp_path, reverse
+):
+    calls = ["forward(localWords)", "first(a)"]
+    if reverse:
+        calls.reverse()
+    code = _opencl(
+        tmp_path,
+        _ARRAYS
+        % (
+            "uint a[4]; a[0] = i; localWords[0] = i; words[i] = "
+            + " + ".join(calls)
+            + ";"
+        ),
+    )
+    assert code.count("uint forward(__local const uint values[4])") == 2
+    assert code.count("uint first(__generic const uint data[4])") == 2
+
+
+@pytest.mark.parametrize(
+    ("helper", "call"),
+    [
+        (
+            "uint read(uint a[4], inout uint y) { y += 3u; return a[0]; }",
+            "read(localWords, localWords[0])",
+        ),
+        (
+            "uint read(uint a[4]) { localWords[0] += 3u; return a[0]; }",
+            "read(localWords)",
+        ),
+        (
+            "uint captured(uint v[4]) { localWords[0] += 3u; return v[0]; }"
+            "uint read(uint a[4]) { return captured(a); }",
+            "read(localWords)",
+        ),
+        (
+            "void write(inout uint v[4]) { v[0] += 3u; }"
+            "uint read(uint a[4]) { write(a); return a[0]; }",
+            "read(localWords)",
+        ),
+    ],
+)
+def test_do_not_borrow_shared_array_values_that_can_be_overwritten(
+    tmp_path, helper, call
+):
+    program = _PROGRAM.replace("    void bump", helper + "\n    void bump")
+    with pytest.raises(ValueError, match="shared array .* may alias a write"):
+        _opencl(tmp_path, program % f"localWords[0] = i; words[i] = {call};")
+
+
+def test_two_shared_array_arguments_change_only_the_private_copy(tmp_path):
+    program = _PROGRAM.replace(
+        "    void bump",
+        "uint combine(uint a[4], uint b[4]) { a[0] += 1u; return a[0] + b[0]; }\n    void bump",
+    )
+    code = _opencl(
+        tmp_path,
+        program
+        % "for (int j = 0; j < 4; ++j) localWords[j] = i; words[i] = combine(localWords, localWords);",
+    )
+    assert (
+        code.count(
+            "uint combine(__local const uint a_value[4], __local const uint b[4])"
+        )
+        == 2
+    )
+    assert "a[cgl_i0] = a_value[cgl_i0];" in code
+    _without_generic_addresses(code)

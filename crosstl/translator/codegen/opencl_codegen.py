@@ -1133,12 +1133,15 @@ class OpenCLCodeGen(
                 # A value parameter still decays to a pointer in C. A helper
                 # that writes the array changes its private copy, not this input.
                 argument = f"{cl}_value" if mode == "copy" else cl
+                space = self._array_parameter_space(name, source, mode)
                 prefix = (
-                    "const " if (name, source) in self.constant_array_parameters else ""
+                    "const "
+                    if space or (name, source) in self.constant_array_parameters
+                    else ""
                 )
-                texts.append(prefix + declaration(t, argument))
+                texts.append(f"{space} {prefix}{declaration(t, argument)}".lstrip())
             elif mode != "in":
-                space = self.reference_spaces.get((name, source), "")
+                space = self.reference_spaces.get((name, source)) or ""
                 texts.append(f"{space} {spell(t)}* {cl}".lstrip())
             else:
                 texts.append(declaration(t, cl))
@@ -1193,7 +1196,9 @@ class OpenCLCodeGen(
                     ),
                 )
             else:
-                self.declare(source, Symbol(cl, t, "", "param"))
+                # Writes and further calls in a copy-taking helper use the private copy.
+                kind = "array_input" if mode == "in" and t.kind == "array" else "param"
+                self.declare(source, Symbol(cl, t, "", kind))
         self.temporaries = {}
         lines = self._body_lines(node, copies)
         copies += self.temporary_lines(_INDENT)
