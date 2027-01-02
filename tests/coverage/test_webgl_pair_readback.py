@@ -756,7 +756,7 @@ def test_glsl_es_fragments_and_their_webgl_translations():
         "multiple-render-targets": ("uv.x, 1.0, 1.0", "uv.x, 0.0, 1.0", 66),
         "point-coordinate": ("uv.x, 1.0", "uv.y, 1.0", 2),
     }
-    assert changes.keys() == webgl_from_gles.NAMES
+    assert changes.keys() == webgl_from_gles.FRAGMENTS
     cases = []
     for name, (before, after, _) in changes.items():
         row = pairs.run_pair(
@@ -807,3 +807,111 @@ def test_glsl_es_fragments_and_their_webgl_translations():
     assert results[-1].outcome == "wrong"
     assert results[-1].runtime == webgl_from_gles.RUNTIME
     assert execution.REJECTED in results[-1].detail
+
+
+def test_glsl_es_vertex_feedback_and_compiled_invariance(monkeypatch):
+    from tools.coverage import webgl_from_gles as host
+
+    faults = {
+        "vertex": ("position *", "position.yxzw *", 0),
+        "vertex-index": ("gl_VertexID", "gl_InstanceID", 4),
+        "instance-index": ("gl_InstanceID", "gl_VertexID", 4),
+        "point-size": (
+            "gl_PointSize = 2.0",
+            "gl_PointSize = 2.0 + float(gl_InstanceID)",
+            19,
+        ),
+        "invariant-position": ("position *", "position.yxzw *", 0),
+    }
+    assert faults.keys() == host.VERTICES
+    cases, expected = [], []
+
+    def check(sources, verdict):
+        cases.append(replace(row, sources=sources))
+        expected.append(verdict)
+
+    for name, (old, change, _) in faults.items():
+        row = pairs.run_pair(
+            _catalog("gles")[name], "gles", "webgl", _catalog("webgl")[name]
+        )
+        assert execution.executable(row), row
+        native, target = row.sources
+        assert native.count(old) == target.count(old) == 1
+        left, right = native.replace(old, change), target.replace(old, change)
+        check((native, target), "pass")
+        check((native, right), execution.DIVERGED)
+        check((left, target), "native")
+        check((left, right), "native")
+        check(
+            (native, target.replace("location = 0", "location = 1")), execution.REBOUND
+        )
+        check((native.replace("location = 0", "location = 1"), target), "binding")
+        if name == "vertex":
+            check((native, target.replace("position", "other")), execution.REBOUND)
+            alias = target.replace(
+                "void main()", "layout(location = 0) in vec4 second;\nvoid main()"
+            )
+            check(
+                (native, alias.replace("position *", "(position + second) *")),
+                execution.REJECTED,
+            )
+            extra = target.replace("void main()", "uniform float bias; void main()")
+            check(
+                (native, extra.replace("position *", "(position + bias) *")),
+                execution.REBOUND,
+            )
+        if name == "invariant-position":
+            qualifier = "invariant gl_Position;"
+            assert qualifier in native and qualifier in target
+            for replacement in (
+                "",
+                f"/* {qualifier} */",
+                f"#if 0\n{qualifier}\n#endif",
+                "invariant out vec4 decoy;",
+            ):
+                check(
+                    (native, target.replace(qualifier, replacement)),
+                    execution.LOST_INVARIANCE,
+                )
+                check((native.replace(qualifier, replacement), target), "unverified")
+    # Removing only Invariant cannot be detected from any numeric difference.
+    judge = webgl._judge
+    records = {}
+
+    def observe(row, identity, pair, **kwargs):
+        records[row.feature.name, row.sources] = pair
+        return judge(row, identity, pair, **kwargs)
+
+    monkeypatch.setattr(webgl, "_judge", observe)
+    results, used = execution.run(cases)
+    assert set(used) == set(host.DEVICES)
+    for case, result, verdict in zip(cases, results, expected, strict=True):
+        assert case.sources == result.sources
+        name = result.feature.name
+        if verdict in ("pass", "unverified", execution.LOST_INVARIANCE):
+            before, after = records[name, result.sources]
+            assert before["values"] == after["values"] == list(webgl._positions(name))
+        component = f"Component {faults[name][2]} is "
+        if verdict in {"native", "binding", "unverified"}:
+            assert result.outcome == "supported" and not result.runtime, result
+            assert "its native probe" in result.unrun
+            if verdict == "native":
+                assert "diverged" in result.unrun and component in result.unrun
+            elif verdict == "binding":
+                assert "position at location 0" in result.unrun
+            else:
+                assert "no verified invariant position" in result.unrun
+            continue
+        assert result.runtime == host.RUNTIME and not result.unrun, result
+        assert "OpenGL ES 3.2" in result.detail and "SwiftShader" in result.detail
+        if verdict == "pass":
+            assert result.outcome == "supported"
+            if name == "invariant-position":
+                assert "ANGLE module and glslang vertex tree" in result.detail
+        else:
+            assert (
+                result.outcome == "wrong"
+                and execution.failure(result.detail) == verdict
+            ), result
+            if verdict == execution.DIVERGED:
+                assert component in result.detail

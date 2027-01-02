@@ -43,7 +43,7 @@ def _targets(*rows):
 
 
 def test_each_glsl_es_fragment_needs_its_own_confirmed_recovery():
-    names = sorted(host.NAMES)
+    names = sorted(host.FRAGMENTS)
     broken = [_draw(name, source=True) for name in names]
     joint = [_draw(name, source=True, target=True) for name in names]
     good = [_draw(name) for name in names]
@@ -117,3 +117,58 @@ def test_glsl_es_source_evidence_is_specific_to_the_device_case_and_component():
         data = _report(failure)
         data["pairs"][0]["features"][0].update(conflict)
         assert not probes.matrix(data, "o/r").findings
+
+
+def test_native_vertex_feedback_and_fragment_pixels_share_only_the_source_report():
+    name = "point-size"
+    row = Result(
+        Feature("gles", "graphics", name, None, stage="vertex"),
+        "pair",
+        "supported",
+        into="webgl",
+    )
+    expected = list(webgl._positions(name))
+    damaged = expected.copy()
+    damaged[19] = 3.0
+
+    def judge(native, translated):
+        return webgl._judge(
+            row,
+            "OpenGL ES and Chromium",
+            [{"values": native}, {"values": translated}],
+            device=host.RUNTIME,
+        )
+
+    good = judge(expected, expected)
+    bad = judge(damaged, expected)
+    both = judge(damaged, damaged)
+    wrong = judge(expected, damaged)
+    fragment = _draw("fragment", source=True)
+    assert bad.unrun == both.unrun and "Component 19 is 3.0, expected 2." in bad.unrun
+    (vertex,) = _source(bad).findings
+    assert "vertex feedback" in vertex.body and "fragment" not in vertex.body
+    assert not _source(wrong).findings
+    (target,) = _targets(wrong)
+    assert target.key.startswith("matrix/webgl/")
+    assert not _targets(bad, both)
+    (mixed,) = _source(bad, fragment).findings
+    assert mixed.key == vertex.key == f"pair-check/gles/runtime/{host.RUNTIME}"
+    assert items_of(mixed.body) == items_of(vertex.body) | items_of(
+        _source(fragment).findings[0].body
+    )
+    assert "vertex feedback" in mixed.body and "fragment" in mixed.body
+    issue = Issue(1, mixed.key, "open", mixed.title, mixed.body, mixed.labels)
+    assert not engine.plan([_source(both, fragment)], [issue])[0]
+    for runtime in ("", webgl_pairs.device("gles")):
+        scan = _source(replace(good, runtime=runtime), fragment)
+        (pending,) = engine.plan([scan], [issue])[0]
+        assert pending.kind == "edit" and items_of(pending.body) == items_of(mixed.body)
+        history = engine.applied([issue], [(pending, issue.number, issue.id)])
+        assert not engine.plan([scan], history)[0]
+    (edit,) = engine.plan([_source(good, fragment)], [issue])[0]
+    assert edit.kind == "edit" and items_of(edit.body) == items_of(
+        _source(fragment).findings[0].body
+    )
+    assert not _source(
+        replace(bad, unrun=bad.unrun.replace("expected 2.", "expected 1."))
+    ).findings

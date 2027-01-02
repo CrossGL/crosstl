@@ -420,6 +420,12 @@ def test_discard_preserves_both_clears_only_in_the_discarded_half():
         assert image[64 + pixel] == (1.0 if x < 2 else 0.375)
 
 
+def _check_native_depth_receipt(reason, name):
+    tools = ("glslangValidator", "spirv-as", "spirv-dis", "spirv-val")
+    available = all(validators.version(tool) for tool in tools)
+    assert (f"(Vulkan fragment reference glsl {name} " in reason) == available
+
+
 @pytest.mark.skipif(
     os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
 )
@@ -461,6 +467,7 @@ def test_storing_the_clear_color_cannot_pass_as_discard():
     assert bad_reference.unrun == both.unrun
     assert "its native probe diverged" in both.unrun
     assert "depth pixel (0, 0): expected 0x3f800000, observed 0x3ec00000" in both.unrun
+    _check_native_depth_receipt(both.unrun, "discard")
 
 
 @pytest.mark.skipif(
@@ -513,6 +520,7 @@ def test_one_ulp_in_the_last_depth_pixel_cannot_hide_behind_matching_color(name)
     )
     assert "1 output words differ. The first, word 79" in depth.detail
     assert not both.runtime and "depth pixel (3, 3)" in both.unrun
+    _check_native_depth_receipt(both.unrun, name)
     assert (
         dropped.outcome == "wrong"
         and execution.failure(dropped.detail) == execution.REBOUND

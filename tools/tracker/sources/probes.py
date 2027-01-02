@@ -333,7 +333,7 @@ class _Probe:
             and self.language == "webgl"
             and self.runtime == execution.webgl_from_gles.RUNTIME
             and self.name in execution.webgl_from_gles.NAMES
-            and execution.webgl_pairs.FRAGMENTS[self.name] == self.category
+            and execution.webgl_pairs.ORIGINALS[self.name] == self.category
         )
         if not (browser or native_es):
             return False
@@ -632,6 +632,15 @@ class _Probe:
             if self.source and not _buffer_reference(self):
                 return language, self.category, self.name, header, detail, self.language
             return language, self.category, self.name, header, detail
+        if (
+            self.source
+            and self.runtime == "vulkan-lavapipe"
+            and self.name in execution.vulkan_draws.DEPTH_DRAWS
+            and detail.startswith("depth pixel ")
+            and not _fragment_reference(self)
+        ):
+            # A pixel location alone cannot identify the same native draw.
+            return (self.item,)
         if language == "rust" and "(mesh reference " in detail:
             # The receipt and the profile must agree even across publications.
             profile = MESH_POINTS_LINES if self.mesh_profile else self.direction
@@ -900,9 +909,19 @@ def _report(
     elif (
         first.source == "gles" and first.language == "webgl" and first.shared_reference
     ):
+        names = {p.name for p in probes if p.shared_reference}
+        stages = execution.webgl_from_gles
+        if names & stages.VERTICES:
+            outputs = "vertex feedback"
+            if names & stages.FRAGMENTS:
+                outputs += " and fragment pixels"
+            problem = (
+                f"GLSL ES {outputs} on llvmpipe differed from the expected values."
+            )
+        else:
+            problem = "A GLSL ES fragment on llvmpipe differed from its expected pixel."
         intro.append(
-            "A GLSL ES fragment on llvmpipe differed from its expected pixel. "
-            "Check the original shader and the host calculation. "
+            f"{problem} Check the original shader and the host calculation. "
             "The WebGL translation remains unmeasured."
         )
     elif not browser_checks and any(_reference_check(probe.reason) for probe in probes):
@@ -1935,6 +1954,22 @@ def _buffer_reference(probe: _Probe) -> bool:
     )
 
 
+def _fragment_reference(probe: _Probe) -> bool:
+    """A shared depth failure needs the complete native draw and its fixed vertex shader."""
+    return (
+        probe.runtime == "vulkan-lavapipe"
+        and execution.runs_pair(probe.source, probe.language)
+        and _reference_check(probe.reason, output_only=True)
+        and execution.vulkan_draws.fragment_reference(
+            probe.source,
+            probe.language,
+            probe.category,
+            probe.name,
+            probe.reason.partition("\n")[2],
+        )
+    )
+
+
 def _mesh_reference(probe: _Probe) -> bool:
     """Require the native Rust draw and its complete point or line receipt."""
     if not (
@@ -1965,6 +2000,7 @@ def _matrix_references(failures: list[_Probe]):
     for probe in failures:
         if (
             _operator_reference(probe)
+            or _fragment_reference(probe)
             or _mesh_reference(probe)
             or _buffer_reference(probe)
         ):

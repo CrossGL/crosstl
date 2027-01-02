@@ -1,4 +1,4 @@
-"""Verify the position guarantee in the ANGLE module or the translated GL vertex tree."""
+"""Verify the position guarantee in the ANGLE module or the GL vertex tree."""
 
 import re
 import struct
@@ -70,12 +70,21 @@ def position(text: str | None) -> bool | None:
 
 def translated_position(row) -> bool | None:
     """Check the exact GL source submitted to Mesa after receiving complete transform feedback."""
-    from . import gles_qualifiers
     from .webgl_pair_draw import profiles
 
-    if not profiles(row):
-        return None
-    source = row.sources[1]
+    return _mesa_position(row.sources[1]) if profiles(row) else None
+
+
+def native_position(row) -> bool | None:
+    """The original ES 3.20 shader uses the highp member of gl_PerVertex."""
+    from . import webgl_from_gles
+
+    return _mesa_position(row.sources[0]) if webgl_from_gles.accepts(row) else None
+
+
+def _mesa_position(source: str) -> bool | None:
+    from . import gles_qualifiers
+
     # A driver-specific macro or pragma could give glslang a different program.
     if any(
         "#" in line and not re.fullmatch(r"\s*#\s*(?:if\s+[01]|else|endif)\s*", line)
@@ -95,12 +104,18 @@ def translated_position(row) -> bool | None:
     mains = [f for f in functions[1:] if f.startswith("main( ( global void)\n")]
     if len(mains) != 1:
         return None
-    if row.into == "gles":
-        field = "'gl_Position'"
-        precision = "highp "
-    else:
-        field = "gl_Position: direct index for structure"
-        precision = ""
+    # ES 3.00 has a standalone output. ES 3.20 uses a block like
+    # desktop GL, but preserves the highp precision qualifier.
+    field = (
+        "'gl_Position'"
+        if source.startswith("#version 300 es\n")
+        else "gl_Position: direct index for structure"
+    )
+    precision = (
+        "highp "
+        if source.startswith(("#version 300 es\n", "#version 320 es\n"))
+        else ""
+    )
     vector = precision + "4-component vector of float"
     positions = re.findall(
         rf"(?m)^\d+:\d+      move second child to first child \( temp {vector}\)\n"

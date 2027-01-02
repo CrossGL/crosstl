@@ -521,7 +521,7 @@ def draw(driver, api, identity, job):
             and job["feature"] in webgl_from_gles.NAMES
             and source.startswith("#version 320 es\n")
         ):
-            return {"unrun": "unexpected native OpenGL ES fragment profile"}
+            return {"unrun": "unexpected native OpenGL ES graphics profile"}
     elif not source.startswith(_version(es, job["feature"])):
         return {"unrun": f"unexpected translated {stage} version"}
     if job["feature"] == "view-index":
