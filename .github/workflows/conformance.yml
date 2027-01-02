@@ -412,6 +412,12 @@ jobs:
           --targets opencl --runtimes none --configs strict
           --cases m_half_div,m_half_fma,m_half_mul,m_half_round,m_half_sqrt
 
+      - name: Check SDK reductions with their native compilers and OpenCL C
+        if: *compiler-check
+        env:
+          PYTHONHASHSEED: "0"
+        run: python -m tests.conformance.fixture_compilers "$CONFORMANCE_OUT/opencl/fixtures"
+
       - name: Upload OpenCL C checks
         if: *compiler-check
         uses: actions/upload-artifact@v7

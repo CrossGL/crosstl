@@ -496,8 +496,18 @@ def test_opencl_half_checks_use_existing_main_compiler_events_and_budget():
     check = next(s for s in steps if "--targets opencl" in s.get("run", ""))
     wgsl = next(s for s in steps if "--targets wgsl" in s.get("run", ""))
     upload = next(s for s in steps if s.get("name") == "Upload OpenCL C checks")
-    assert steps.index(wgsl) < steps.index(check) < steps.index(upload)
-    assert check["if"] == wgsl["if"] == upload["if"]
+    sdk = next(
+        s for s in steps if "tests.conformance.fixture_compilers" in s.get("run", "")
+    )
+    assert (
+        steps.index(wgsl) < steps.index(check) < steps.index(sdk) < steps.index(upload)
+    )
+    assert check["if"] == wgsl["if"] == sdk["if"] == upload["if"]
+    assert sdk["env"] == {"PYTHONHASHSEED": "0"}
+    assert (
+        sdk["run"]
+        == 'python -m tests.conformance.fixture_compilers "$CONFORMANCE_OUT/opencl/fixtures"'
+    )
     assert "--targets opencl --runtimes none --configs strict" in check["run"]
     assert "--cases " + ",".join(opencl.HALF_CASES) in check["run"]
     assert "--baseline" not in check["run"]

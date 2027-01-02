@@ -1,4 +1,4 @@
-"""Check unchanged Metal half translations with the OpenCL C compiler used by coverage."""
+"""Check unchanged translations with the OpenCL C compiler used by coverage."""
 
 import hashlib
 import re
@@ -37,9 +37,9 @@ def _command(source):
     )
 
 
-def validate(artifact):
-    control = run(_command("-"), input=_CONTROL).to_json()
-    control["sourceSHA256"] = _CONTROL_SHA
+def validate(artifact, *, control_source=_CONTROL):
+    control = run(_command("-"), input=control_source).to_json()
+    control["sourceSHA256"] = hashlib.sha256(control_source.encode()).hexdigest()
     if control["status"] != "accepted":
         return [control]
     return [control, run(_command(artifact)).to_json()]
@@ -57,13 +57,19 @@ def located_error(shader):
 
 
 def outcome(case, checks):
-    """Both the fp16 control and the exact SPIR64 shader must have conclusive checks."""
+    if not checks:
+        return "unavailable"
+    if not isinstance(case, str) or case not in HALF_CASES:
+        return "harness-error"
+    return compiler_outcome(case, checks, _CONTROL_SHA)
+
+
+def compiler_outcome(case, checks, control_sha):
+    """Both the control and the exact SPIR64 shader must have conclusive checks."""
     if not checks:
         return "unavailable"
     if not (
-        isinstance(case, str)
-        and case in HALF_CASES
-        and isinstance(checks, list)
+        isinstance(checks, list)
         and len(checks) in (1, 2)
         and all(isinstance(check, dict) for check in checks)
     ):
@@ -86,7 +92,7 @@ def outcome(case, checks):
     path = shader["command"][-1]
     if not (
         tuple(control["command"]) == _command("-")
-        and control.get("sourceSHA256") == _CONTROL_SHA
+        and control.get("sourceSHA256") == control_sha
         and control.get("status") == "accepted"
         and control["returncode"] == 0
         and "error:" not in control["log"]

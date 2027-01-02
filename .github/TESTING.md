@@ -362,6 +362,21 @@ Review and commit the updated baseline alongside the relevant change.
 It keeps one row per path and retains every previous success for unchanged
 source bytes, even when the current translation refuses the input.
 
+On main, the Linux conformance job also compiles the HLSL and GLSL
+sources of the OpenCL SDK reduction and checks both generated OpenCL C
+shaders with Clang 18. The tracker matches the saved shaders against the
+three hash seeds and checks the original compiler records and binaries
+in `conformance-ci-opencl/fixtures`. The two paths share the
+`fixture-compiler/opencl` issue and have separate diagnostics. Closing it
+requires both shaders to compile on the current revision. These checks
+measure compilation only and leave device scores unchanged.
+
+To reproduce the compiler checks with the Linux conformance toolchain, run
+
+```bash
+PYTHONHASHSEED=0 python -m tests.conformance.fixture_compilers "$(mktemp -d)/fixtures"
+```
+
 ## Platforms
 
 | Workload | Ubuntu | Windows | macOS |
