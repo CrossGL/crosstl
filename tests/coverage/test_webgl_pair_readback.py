@@ -45,6 +45,7 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
             # wrong one for the write and the read preserves the scalar.
             ("vector-array", "pts[j].y =", "if (iin[i] == 0) j = 2; pts[j].y ="),
             ("conditional-side-effect", "float(k), r, s", "float(k), r, s + 1.0"),
+            ("struct-conditional", "iin[i] > 7", "iin[i] > 8"),
             ("early-return", "outp[i] = 0.0;", "outp[i] = 5.0;"),
             ("short-circuit-logic", "(-99.0)", "(-98.0)"),
             ("modf", "dot(a1,", "dot(a1.yxz,"),
@@ -100,6 +101,15 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
                 replace(row, sources=(native, shader.replace(old, changed))),
                 execution.DIVERGED,
             )
+            if name == "struct-conditional":
+                # Corrupt the other selection in both shaders. Matching each
+                # other is insufficient when the native witness is wrong.
+                both = tuple(
+                    src.replace("iin[i] & 1", "iin[i] & 0") for src in row.sources
+                )
+                assert all("iin[i] & 0" in src for src in both)
+                add(replace(row, sources=(native, both[1])), execution.DIVERGED)
+                add(replace(row, sources=both), "native")
             if name == "matrix-product":
                 # Keep the reversed multiplication above and also corrupt
                 # both lanes without changing their weighted sum.
