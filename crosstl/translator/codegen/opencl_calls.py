@@ -202,12 +202,16 @@ class OpenCLCallMixin:
             refuse(f"function: a constant passed to the {mode} parameter of '{name}'")
         lane = self._is_vector_lane(argument)
         volatile = bool(qualifiers.get("volatile"))
-        captured = False
-        if parameter is not None and not space and t.kind == "value":
-            # A helper can access the same variable through an implicit capture,
-            # including in a nested call. Its value-result parameter must stay
-            # independent until copy-out (GLSL 4.60 section 6.1.1).
-            captured = self._captured_value(name, argument, own_space)
+        # A helper can access the same variable through an implicit capture,
+        # including in a nested call. Its value-result parameter must stay
+        # independent until copy-out (GLSL 4.60 section 6.1.1).
+        value_result = parameter is not None and not space
+        captured = (
+            value_result
+            and t.kind in ("value", "struct", "matrix")
+            and self._captured_value(name, argument, own_space)
+        )
+        if value_result and t.kind == "value":
             # The callee sees the address of a private temporary for a value
             # copied in or out, even if the actual argument is a buffer member.
             copied = source.packed or lane or volatile or captured

@@ -142,6 +142,37 @@ def test_workgroup_capture_keeps_both_calls_private(tmp_path, reverse):
     _without_generic_addresses(code)
 
 
+@pytest.mark.parametrize(
+    ("kind", "member", "initial"),
+    [("Pair", ".value", "Pair(3.0)"), ("mat2", "[0][0]", "mat2(3.0)")],
+)
+def test_aggregate_values_and_explicit_shared_references_keep_their_modes(
+    tmp_path, kind, member, initial
+):
+    code = _opencl(
+        tmp_path,
+        f"""shader Probe {{
+            struct Pair {{ float value; }};
+            compute {{
+                layout(local_size_x=1, local_size_y=1, local_size_z=1) in;
+                buffer float* result;
+                shared {kind} cells[1];
+                float readBefore({kind} p) {{ cells[0]{member} = 5.0; return p{member}; }}
+                void direct(inout shared {kind} p) {{ cells[0]{member} = 7.0; p{member} += 1.0; }}
+                void main() {{
+                    cells[0] = {initial};
+                    result[0] = readBefore(cells[0]);
+                    direct(cells[0]);
+                    result[1] = cells[0]{member};
+                }}
+            }}
+        }}""",
+    )
+    assert "readBefore(cells[0], cells)" in code
+    assert "direct(&cells[0], cells)" in code
+    _without_generic_addresses(code)
+
+
 def test_a_library_keeps_its_external_reference_contract(tmp_path):
     source = """shader Library {
         void grow(inout uint x) { x += 1u; }

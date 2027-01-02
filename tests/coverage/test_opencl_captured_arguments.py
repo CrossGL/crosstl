@@ -14,22 +14,55 @@ layout(std430, binding=0) buffer Inp { int a[]; };
 layout(std430, binding=1) buffer Outp { int o[]; };
 int state;
 shared int tile[64];
+struct Pair { int lo; int hi; };
+Pair pairValue;
+shared Pair pairs[64];
+mat2 frame;
+shared mat2 frames[64];
 void update(inout int p) { state = 5; p += 1; }
 void reset() { state = 6; }
 void forwarded(inout int p) { reset(); p += 2; }
 void store(out int p) { p = 7; p = state + 3; }
 void grow(inout int p, uint l) { tile[l] = 8; p += 4; }
 void put(out int p, uint l) { p = 9; p = tile[l] + 5; }
+void updatePair(inout Pair p) {
+    pairValue = Pair(5, 6);
+    p.lo += 7; p.hi += 9;
+}
+void storePair(out Pair p, uint l) {
+    p = Pair(7, 8);
+    p.lo = pairs[l].lo + 9; p.hi = pairs[l].hi + 11;
+}
+void updateFrame(inout mat2 p) {
+    frame = mat2(5.0);
+    p[0] += vec2(11, 13); p[1] += vec2(15, 17);
+}
+void storeFrame(out mat2 p, uint l) {
+    p = mat2(7.0);
+    p[0] = frames[l][0] + vec2(15, 17);
+    p[1] = frames[l][1] + vec2(19, 21);
+}
 void main() {
     uint i = gl_GlobalInvocationID.x;
     uint l = gl_LocalInvocationIndex;
-    uint b = 5u * i;
+    uint b = 17u * i;
     int x = a[i];
     state = x; update(state); o[b] = state;
     state = x; forwarded(state); o[b + 1u] = state;
     state = x; store(state); o[b + 2u] = state;
     tile[l] = x; grow(tile[l], l); o[b + 3u] = tile[l];
     tile[l] = x; put(tile[l], l); o[b + 4u] = tile[l];
+    pairValue = Pair(x - 1, x - 2); updatePair(pairValue);
+    o[b + 5u] = pairValue.lo; o[b + 6u] = pairValue.hi;
+    pairs[l] = Pair(x - 1, x - 2); storePair(pairs[l], l);
+    o[b + 7u] = pairs[l].lo; o[b + 8u] = pairs[l].hi;
+    mat2 m = mat2(x - 1, x - 2, x - 3, x - 4);
+    frame = m; updateFrame(frame);
+    o[b + 9u] = int(frame[0][0]); o[b + 10u] = int(frame[0][1]);
+    o[b + 11u] = int(frame[1][0]); o[b + 12u] = int(frame[1][1]);
+    frames[l] = m; storeFrame(frames[l], l);
+    o[b + 13u] = int(frames[l][0][0]); o[b + 14u] = int(frames[l][0][1]);
+    o[b + 15u] = int(frames[l][1][0]); o[b + 16u] = int(frames[l][1][1]);
 }
 """
 
@@ -37,7 +70,7 @@ void main() {
 def test_saved_crossgl_keeps_the_private_argument_separate():
     hub = runner.translate(_SOURCE, ".comp", "cgl", "opengl")
     code = runner.translate(hub, ".cgl", "opencl", "cgl")
-    for name in ("update", "forwarded", "store"):
+    for name in ("update", "forwarded", "store", "updatePair", "updateFrame"):
         assert f"{name}(&cgl_argument" in code
     assert code.count("= &state,") == 3
 
@@ -67,7 +100,7 @@ def _run():
     # Each invocation owns one shared slot. No input equals any of the
     # intermediate writes, so even a single leaked write changes the result.
     words = np.arange(-64, 64, dtype=np.int32) * 128 + 23
-    expected = (words[:, None] + np.arange(1, 6, dtype=np.int32)).ravel()
+    expected = (words[:, None] + np.arange(1, 18, dtype=np.int32)).ravel()
     initial = np.full(expected.size + opencl_compute._GUARD_WORDS, 0x5873CAB1, np.int32)
 
     api, major, minor = linking.CONTEXTS["glsl"]
