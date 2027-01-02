@@ -1,1 +1,1 @@
-A Metal `using n::Word;` declaration now selects the visible helper when an enum shares its name. A later overload or a nearer namespace no longer redirects an earlier import.
+A Metal `using n::Word;` declaration now selects the visible helper when an enum shares its name. This also works through intermediate namespaces. A later overload or a nearer namespace no longer redirects an earlier import.

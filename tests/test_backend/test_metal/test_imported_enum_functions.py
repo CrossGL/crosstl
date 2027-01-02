@@ -72,3 +72,39 @@ def test_type_imports_keep_their_spelling():
     source = "namespace a { namespace ns { using word = uint; } using ns::word; }"
     ast = MetalParser(MetalLexer(source).tokenize()).parse()
     assert ast.using_declarations == [{"namespace": "a", "target": "ns::word"}]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_imported_helpers_keep_the_overloads_visible_at_each_step(tmp_path, target):
+    source = """
+#include <metal_stdlib>
+using namespace metal;
+namespace values { enum class Word : ushort { item = 7 }; }
+namespace src { inline uint Word(float x) { return 9u; } }
+namespace bridge { using src::Word; }
+namespace relay { using bridge::Word; }
+namespace src { inline uint Word(uint x) { return x + 3u; } }
+namespace first { using src::Word; using bridge::Word; }
+namespace last { using bridge::Word; using src::Word; }
+namespace other { inline uint Word(uint x) { return x + 11u; } }
+namespace both { using relay::Word; using other::Word; }
+kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    uint x = in[0];
+    out[0] = relay::Word(x);
+    out[1] = first::Word(x);
+    out[2] = last::Word(x);
+    out[3] = both::Word(1.5f);
+    out[4] = both::Word(x);
+    {
+        using relay::Word;
+        out[5] = Word(x++);
+    }
+    out[6] = uint(values::Word(x));
+    out[7] = x;
+}
+"""
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [42] * 9), ("I", [70003])], 1
+    )
+    assert result == [9, 70006, 70006, 9, 70014, 9, 4468, 70004, 42]
+    assert inputs == [70003]

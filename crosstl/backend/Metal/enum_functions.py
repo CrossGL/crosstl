@@ -16,16 +16,17 @@ class EnumFunctions:
     def __init__(self):
         self.enums = {}
         self.functions = {}
-        self.imports = []
+        self.imports = {}
 
     def visible_targets(self, names, offset, qualified):
         """Local imports hide outer names. An import binds the overloads already declared there."""
         targets = dict.fromkeys(names, offset)
         inner_end = None
-        for local, target, declaration in self.imports:
-            if local not in names or not using_directive_visible_at(
-                declaration, offset
-            ):
+        pending = []
+        for declaration in chain.from_iterable(
+            self.imports.get(name, ()) for name in names
+        ):
+            if not using_directive_visible_at(declaration, offset):
                 continue
             end = declaration.get("scope_end_offset")
             if end is not None and (qualified or offset is None):
@@ -34,8 +35,29 @@ class EnumFunctions:
                 continue
             if end is not None and end != inner_end:
                 targets.clear()
+                pending.clear()
                 inner_end = end
-            targets[target] = (declaration.get("source_location") or {}).get("offset")
+            pending.append(declaration)
+
+        # Each using-declaration can itself name an import. Follow only namespace
+        # declarations visible at that step. If two routes reach the same owner,
+        # the later position includes the overloads seen by the earlier one.
+        while pending:
+            declaration = pending.pop()
+            target = declaration["target"]
+            position = (declaration.get("source_location") or {}).get("offset")
+            if target in targets and (
+                targets[target] is None
+                or (position is not None and targets[target] >= position)
+            ):
+                continue
+            targets[target] = position
+            pending.extend(
+                earlier
+                for earlier in self.imports.get(target, ())
+                if earlier.get("scope_end_offset") is None
+                and using_directive_visible_at(earlier, position)
+            )
         return targets
 
     def lookup(self, groups, names, offset, *, qualified):
@@ -88,5 +110,5 @@ def colliding_enums(converter, ast):
         group = names[name]
         scope = declaration["namespace"]
         local = f"{scope}::{name}" if scope else name
-        group.imports.append((local, target, declaration))
+        group.imports.setdefault(local, []).append(declaration)
     return names
