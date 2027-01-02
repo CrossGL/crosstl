@@ -144,6 +144,7 @@ from . import (
     vulkan_to_opencl,
     webgl,
     webgl_from_gles,
+    webgl_from_vulkan,
     webgl_pairs,
     wgsl_samples,
     workgroup_barrier,
@@ -172,6 +173,7 @@ DIRECT_PAIRS = {
     ("opencl", "gles"): gles_from_opencl,
     ("gles", "opencl"): opencl_from_gles,
     ("gles", "webgl"): webgl_from_gles,
+    **{(source, "webgl"): webgl_from_vulkan for source in webgl_from_vulkan.LANGUAGES},
     **{(origin, "opencl"): vulkan_to_opencl for origin in vulkan_to_opencl.LANGUAGES},
 }
 
@@ -461,6 +463,11 @@ def executable(result: Result) -> bool:
         return not result.into and webgl.accepts(result)
     if result.feature.language == "gles" and result.into == "webgl":
         return webgl_from_gles.accepts(result)
+    if (
+        result.into == "webgl"
+        and result.feature.language in webgl_from_vulkan.LANGUAGES
+    ):
+        return webgl_from_vulkan.accepts(result)
     if result.feature.language == "gles" and result.feature.stage in (
         "vertex",
         "geometry",
@@ -3417,16 +3424,20 @@ def run(
                     runtime="",
                     unrun=result.unrun or "the Vulkan draw is no longer executable",
                 )
-            elif (
-                result.outcome == "supported"
-                and result.runtime == webgl_from_gles.RUNTIME
+            elif result.outcome == "supported" and result.runtime in (
+                webgl_from_gles.RUNTIME,
+                webgl_from_vulkan.RUNTIME,
             ):
                 results[index] = replace(
                     result,
                     runtime="",
                     runtime_failures={},
                     unrun=result.unrun
-                    or "the OpenGL ES to WebGL pair is no longer executable",
+                    or (
+                        "the Vulkan to WebGL pair is no longer executable"
+                        if result.runtime == webgl_from_vulkan.RUNTIME
+                        else "the OpenGL ES to WebGL pair is no longer executable"
+                    ),
                 )
             elif result.outcome == "supported" and ray_addresses.synthetic_address(
                 result.feature

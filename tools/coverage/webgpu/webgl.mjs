@@ -69,7 +69,7 @@ function draw({ requests, positions }) {
   }
 
   const renderable = framebuffer();
-  function companion(name, fromGles) {
+  function companion(name, fromGles, quad = false) {
     const point = name === 'point-coordinate';
     const centroid = name === 'centroid-interpolation';
     const qualifier = name === 'flat-interpolation' ? 'flat ' : centroid ? 'centroid ' : '';
@@ -79,6 +79,20 @@ function draw({ requests, positions }) {
     // ESSL 300 names the location-zero input. Bind that interface on the
     // vertex companion, leaving the translated fragment untouched.
     const varying = fromGles ? 'cgl_location_0' : 'uv';
+    if (quad) {
+      // Same 12 corners and z as the Vulkan draw. Rotate each triangle so
+      // flat inputs have the same provoking vertex despite the API convention.
+      return `#version 300 es
+        ${qualifier}out vec2 ${varying};
+        const ivec2 corners[12] = ivec2[12](
+           ivec2(0,0), ivec2(1,0), ivec2(0,1), ivec2(0,1), ivec2(1,0), ivec2(1,1),
+           ivec2(1,0), ivec2(1,1), ivec2(2,0), ivec2(2,0), ivec2(1,1), ivec2(2,1));
+        void main() {
+          int i = (gl_VertexID / 3) * 3 + (gl_VertexID + 1) % 3;
+          ${varying} = vec2(corners[i]) * vec2(0.5, 1.0);
+          gl_Position = vec4(${varying} * 2.0 - 1.0, -0.25, 1.0);
+        }`;
+    }
     return `#version 300 es
       ${views}
       ${qualifier}out vec2 ${varying};
@@ -166,18 +180,18 @@ function draw({ requests, positions }) {
     }
   }
 
-  function pixels(name) {
+  function pixels(name, words = false, quad = false) {
     const attachments = [gl.COLOR_ATTACHMENT0];
     if (name === 'multiple-render-targets') attachments.push(gl.COLOR_ATTACHMENT1);
     gl.drawBuffers(attachments);
     const depth = name === 'fragment-depth';
     const discard = name === 'discard';
-    const draws = depth ? 4 : (discard || name === 'front-facing') ? 2 : 1;
+    const draws = quad ? 1 : depth ? 4 : (discard || name === 'front-facing') ? 2 : 1;
     const values = [];
     for (let pass = 0; pass < draws; ++pass) {
       gl.frontFace(name === 'front-facing' && pass === 1 ? gl.CW : gl.CCW);
       // A fixed store of the first clear color cannot preserve both backgrounds.
-      const clear = discard && pass === 1 ? [-5, -6, -7, -8] : [-1, -2, -3, -4];
+      const clear = quad ? [-11, -12, -13, -14] : discard && pass === 1 ? [-5, -6, -7, -8] : [-1, -2, -3, -4];
       attachments.forEach((_, i) => gl.clearBufferfv(gl.COLOR, i, clear));
       if (depth) {
         // Only one column should match the exact depth stored for this pass.
@@ -186,12 +200,12 @@ function draw({ requests, positions }) {
         gl.clearBufferfv(gl.DEPTH, 0, [0.25 + (pass + 0.5) / 8]);
       }
       if (name === 'point-coordinate') gl.drawArrays(gl.POINTS, 0, 1);
-      else gl.drawArrays(gl.TRIANGLES, 0, 3);
+      else gl.drawArrays(gl.TRIANGLES, 0, quad ? 12 : 3);
       for (const attachment of attachments) {
         gl.readBuffer(attachment);
         const data = new Float32Array(64);
         gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.FLOAT, data);
-        values.push(...data);
+        values.push(...(words ? new Uint32Array(data.buffer) : data));
       }
     }
     gl.disable(gl.DEPTH_TEST);
@@ -434,20 +448,24 @@ function draw({ requests, positions }) {
     return { values: Array.from(wordOutputs ? new Uint32Array(values.buffer) : values) };
   }
 
-  function fragmentControl(name) {
+  function fragmentControl(name, location = true) {
+    const varying = location ? 'cgl_location_0' : 'uv';
     const centroid = name === 'centroid-interpolation';
     const qualifier = name === 'flat-interpolation' ? 'flat ' : centroid ? 'centroid ' : '';
     const view = name === 'view-index';
     return `#version 300 es
       ${view ? '#extension GL_OVR_multiview2 : require' : ''}
       precision highp float;
-      ${qualifier}in vec2 cgl_location_0;
+      ${qualifier}in vec2 ${varying};
       out vec4 color;
-      void main() { color = vec4(cgl_location_0, ${view ? 'float(gl_ViewID_OVR)' : '0.0'}, 1.0); }`;
+      void main() { color = vec4(${varying}, ${view ? 'float(gl_ViewID_OVR)' : '0.0'}, 1.0); }`;
   }
 
   function read(request, source, index) {
     const { name, vertex, inputs, roundTrip, texture } = request;
+    // ESSL 300 imports location zero by name for GLSL. HLSL, Slang and
+    // WGSL preserve the original fragment input name instead.
+    const location = request.fromGles || request.vulkanSource === 'glsl';
     const textures = [];
     if (!vertex && !renderable) return { unrun: 'no floating-point framebuffer' };
     const multiview = name === 'view-index' ? gl.getExtension('OVR_multiview2') : null;
@@ -467,7 +485,7 @@ function draw({ requests, positions }) {
     try {
       const fragment = '#version 300 es\nprecision highp float; out vec4 color; void main(){color=vec4(0.0);}';
       for (const [type, code] of [
-        [gl.VERTEX_SHADER, vertex ? source : companion(name, request.fromGles)],
+        [gl.VERTEX_SHADER, vertex ? source : companion(name, location, request.quad)],
         [gl.FRAGMENT_SHADER, vertex ? fragment : source],
       ]) {
         const shader = gl.createShader(type);
@@ -492,7 +510,7 @@ function draw({ requests, positions }) {
       gl.linkProgram(program);
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
         const log = gl.getProgramInfoLog(program) || 'link failed';
-        if (request.fromGles) {
+        if (request.fromGles || request.vulkanSource) {
           // Confirm the same companion links with the expected interface.
           const stage = vertex ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER;
           const original = gl.getAttachedShaders(program).find(
@@ -501,7 +519,7 @@ function draw({ requests, positions }) {
           const control = gl.createShader(stage);
           gl.shaderSource(control, vertex ?
             '#version 300 es\nin vec4 position; void main(){ gl_Position=position; gl_PointSize=2.0; }' :
-            fragmentControl(name));
+            fragmentControl(name, location));
           gl.compileShader(control);
           gl.attachShader(program, control);
           gl.deleteShader(control);
@@ -523,6 +541,7 @@ function draw({ requests, positions }) {
       if (texture && !inactive && !bindTextures(program, texture, textures, request.fromGles)) {
         return { rebound: 'unexpected WebGL sampler type, length or unit' };
       }
+      if (request.vulkanSource) return { words: pixels(name, true, request.quad) };
       if (invariant) return { values: feedback(false), module };
       if (multiview) return multiviewPixels(multiview, request.fromGles);
       if (name === 'centroid-interpolation') return centroidPixels(request.fromGles);
@@ -555,7 +574,16 @@ function draw({ requests, positions }) {
       const control = read(row, fragmentControl(row.name), i);
       return { ...measured, control: control.values };
     }
-    if (i || row.fromGles) return read(row, source, i);
+    if (row.vulkanQuad) {
+      // Keep the browser's own controls, then match the native geometry
+      // in a fresh program using the very same translated fragment.
+      const ordinary = read(row, source, i);
+      if (!ordinary.words) return ordinary;
+      const aligned = read({ ...row, quad: true }, source, i);
+      if (!aligned.words) return { unrun: 'WebGL 2 draw on the Vulkan geometry failed' };
+      return { ...ordinary, quad: aligned.words };
+    }
+    if (i || row.fromGles || row.vulkanSource) return read(row, source, i);
     // JSON normally folds -0 to 0. Mark negative zeros in the numeric
     // payloads so the key preserves the sign of every uniform value.
     const key = JSON.stringify({ ...row, sources: [source], roundTrip: false },

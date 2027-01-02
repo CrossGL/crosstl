@@ -336,6 +336,15 @@ class _Probe:
             and self.runtime == stages.RUNTIME
         )
         detail = self.reason.partition("\n")[2]
+        vulkan = execution.webgl_from_vulkan
+        if self.runtime == vulkan.RUNTIME:
+            return (
+                self.language == "webgl"
+                and _reference_check(self.reason, output_only=True)
+                and vulkan.native_mismatch(
+                    self.source, self.category, self.name, detail
+                )
+            )
         if native_es and self.category == "function":
             # The same component may be zero on an unmodified draw and
             # nonzero on the projection. Require the exact name and pass.
@@ -940,6 +949,14 @@ def _report(
             f"{problem} Check the original shader and the host calculation. "
             "The WebGL translation remains unmeasured."
         )
+    elif (
+        first.shared_reference and first.runtime == execution.webgl_from_vulkan.RUNTIME
+    ):
+        intro.append(
+            "The original Vulkan fragment on lavapipe differed from the expected RGBA32F "
+            "pixel. Check the fragment, attachment and host expectation. "
+            "The WebGL translation remains unmeasured."
+        )
     elif not browser_checks and any(_reference_check(probe.reason) for probe in probes):
         intro.append(
             "A native reference shader ran and failed a value or buffer check. Verify the input data, "
@@ -1485,8 +1502,20 @@ def _missing_checks(
         # Only an unambiguous native diagnostic can identify the original shader.
         failure = replace(probe, reason=reason, runtime=device, check=field)
         if (
-            device == execution.webgl_from_gles.RUNTIME
-            or (probe.source == "gles" and probe.language == "webgl")
+            device in (
+                execution.webgl_from_gles.RUNTIME,
+                execution.webgl_from_vulkan.RUNTIME,
+            )
+            or (
+                probe.language == "webgl"
+                and (
+                    probe.source == "gles"
+                    or (
+                        probe.source in execution.webgl_from_vulkan.LANGUAGES
+                        and probe.name in execution.webgl_from_vulkan.NAMES
+                    )
+                )
+            )
         ) and _reference_check(reason):
             if (
                 feature.get("validator", entry.get("validator")) == "glslangValidator"

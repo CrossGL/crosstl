@@ -32,6 +32,10 @@ from . import (
 from .model import Result
 
 RUNTIME = "webgl2-swiftshader"
+VULKAN_SOURCES = frozenset({"glsl", "hlsl", "slang", "wgsl"})
+VULKAN_QUADS = frozenset(
+    {"discard", "front-facing", "flat-interpolation", "fragment-coordinate"}
+)
 PACKAGE = "CROSSTL_COVERAGE_PLAYWRIGHT"
 SCRIPT = Path(__file__).with_name("webgpu") / "webgl.mjs"
 VERTEX = {
@@ -260,6 +264,14 @@ def _readbacks(items):
             **(
                 {"fromGles": True}
                 if r.feature.language == "gles" and r.into == "webgl"
+                else {}
+            ),
+            **(
+                {
+                    "vulkanSource": r.feature.language,
+                    "vulkanQuad": r.feature.name in VULKAN_QUADS,
+                }
+                if r.into == "webgl" and r.feature.language in VULKAN_SOURCES
                 else {}
             ),
             **(
