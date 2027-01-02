@@ -49,6 +49,7 @@ GLSLANG_STAGE = {
     "geometry": "geom",
     "tess_control": "tesc",
     "tess_eval": "tese",
+    "tessellation_evaluation": "tese",  # Stage of a split Metal patch vertex.
     "mesh": "mesh",
     "task": "task",
     "object": "task",  # The stage's name in Metal, which translated artifacts keep.
