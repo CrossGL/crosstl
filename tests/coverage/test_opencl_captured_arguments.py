@@ -1,4 +1,4 @@
-"""GLSL value-result arguments that a helper can also access through a capture."""
+"""Value-result arguments that a helper can also access through a capture."""
 
 import os
 import subprocess
@@ -179,6 +179,58 @@ void main() {
 }
 """
 
+# Each of 64 invocations updates two independent records 64 slots apart.
+# In GLSL the helper takes the absolute index. CrossGL instead moves the
+# captured base and reuses the same local index in the second call.
+_MOVED_REFERENCE = """#version 450
+layout(local_size_x=64) in;
+struct Slot { int left; int p[2]; int right; };
+layout(std430, binding=0) buffer Inp { int a[]; };
+layout(std430, binding=1) buffer Outp { Slot o[]; };
+void grow(inout int q[2], uint i) {
+    o[i].left = q[0] + 1;
+    o[i].p[0] = 5;
+    q[0] += 2;
+    o[i].right = q[1] + 1;
+}
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i < 64u) {
+        o[i].p[0] = a[i]; o[i].p[1] = a[i] + 3;
+        grow(o[i].p, i);
+        uint k = i + 64u;
+        o[k].p[0] = a[k]; o[k].p[1] = a[k] + 3;
+        grow(o[k].p, k);
+    }
+}
+"""
+
+_MOVED_CAPTURE = """shader Shift {
+    struct Slot { int left; int p[2]; int right; };
+    compute {
+        layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
+        buffer int* a;
+        buffer Slot* o;
+        void grow(inout int q[2], uint i) {
+            o[i].left = q[0] + 1;
+            o[i].p[0] = 5;
+            q[0] += 2;
+            o[i].right = q[1] + 1;
+        }
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            if (i < 64u) {
+                o[i].p[0] = a[i]; o[i].p[1] = a[i] + 3;
+                grow(o[i].p, i);
+                o += 64;
+                o[i].p[0] = a[i + 64u]; o[i].p[1] = a[i + 64u] + 3;
+                grow(o[i].p, i);
+            }
+        }
+    }
+}
+"""
+
 
 def test_saved_crossgl_keeps_the_private_argument_separate():
     hub = runner.translate(_SOURCE, ".comp", "cgl", "opengl")
@@ -222,13 +274,17 @@ def _run():
     _compare(driver, _SOURCE, words, 40)
     _compare(driver, _BUFFER_ARRAY, words, 6)
     _compare(driver, _SIGNED_INDEX, words, 3)
+    _compare(driver, _MOVED_REFERENCE, words, 4, cgl=_MOVED_CAPTURE)
 
 
-def _compare(driver, original, words, width):
+def _compare(driver, original, words, width, *, cgl=None):
     import moderngl
     import numpy as np
 
-    source = runner.translate(original, ".comp", "opencl", "opengl")
+    if cgl is None:
+        source = runner.translate(original, ".comp", "opencl", "opengl")
+    else:
+        source = runner.translate(cgl, ".cgl", "opencl", "cgl")
     for language, shader in (("glsl", original), ("opencl", source)):
         check = validators.validate(language, shader, "compute")
         assert check.accepted, check.log
@@ -250,12 +306,13 @@ def _compare(driver, original, words, width):
     np.testing.assert_array_equal(
         np.frombuffer(native, np.int32),
         np.concatenate([expected, initial[expected.size :]]),
+        err_msg="GLSL reference",
     )
     output = opencl_compute._dispatch(
         opencl_compute._device(), source, [words], initial, grid=((128,), (64,))
     )
     assert output is not None
-    np.testing.assert_array_equal(output, expected)
+    np.testing.assert_array_equal(output, expected, err_msg="OpenCL C output")
 
 
 if __name__ == "__main__":
