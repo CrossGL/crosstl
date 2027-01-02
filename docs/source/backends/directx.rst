@@ -155,6 +155,22 @@ image and its sampler, including nonuniform indices. Evaluate an index with
 side effects in a local variable before sampling. CrossTL diagnoses such
 indices when duplicating them would evaluate them twice.
 
+Combined descriptor arrays in HLSL input
+-----------------------------------------
+
+HLSL written for DXC's SPIR-V target can place an array of three images at
+``t4``, its three samplers at ``s4`` and a structured buffer at ``t5``. Vulkan
+uses one binding for the array. Direct3D reserves ``t4`` through ``t6``.
+
+For shaders with a Vulkan specialization constant, CrossTL recognizes this
+layout when the arrays share a register number and space, have the same
+length and are sampled together at the same index. SPIR-V keeps both arrays
+at binding 4. GLSL combines the image and sampler and keeps the buffer at
+binding 5. For Direct3D, bind the buffer to the register on its generated
+declaration. CrossTL skips occupied registers and records the original
+Vulkan slot alongside the new one, for example ``register(t7) /* Vulkan set
+0 binding 5 */``. Ordinary overlapping Direct3D registers remain an error.
+
 Point sprites in HLSL for Vulkan
 ---------------------------------
 
