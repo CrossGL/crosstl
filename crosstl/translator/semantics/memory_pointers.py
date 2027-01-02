@@ -1939,8 +1939,69 @@ def _declare_words(lowering):
             owner.local_functions = [function, *(owner.local_functions or [])]
 
 
+def _move_targets(function, helpers, calls, own=None):
+    """Collect calls and declarations in the same traversal as the potential pointer updates."""
+    for node in function_body_nodes(function):
+        if own is not None and isinstance(node, A.VariableNode):
+            own.add(node.name)
+        if isinstance(node, A.FunctionCallNode):
+            name = call_name(node)
+            calls.add(name)
+            if helpers:
+                for given in helpers.get(name, ()):
+                    for index in given:
+                        if index < len(node.arguments):
+                            yield node.arguments[index]
+        elif isinstance(node, A.AssignmentNode) and isinstance(
+            node.target, A.IdentifierNode
+        ):
+            yield node.target
+        elif (
+            isinstance(node, A.UnaryOpNode)
+            and node.operator in ("++", "--")
+            and isinstance(node.operand, A.IdentifierNode)
+        ):
+            yield node.operand
+
+
+def _captured_moves(function, helpers, calls, candidates, already_moved=()):
+    """Buffers moved here, or read here after a possible move in the caller."""
+    targets = {
+        node
+        for node in _move_targets(function, helpers, calls)
+        if getattr(node, "name", None) in candidates
+    }
+    if not targets and not already_moved:
+        return set()
+    # A local and a real buffer can have the same name in the same function.
+    reads = FreeReads(function, candidates).reads
+    return {
+        name
+        for name, uses in reads.items()
+        if name in already_moved or not targets.isdisjoint(uses)
+    }
+
+
+def _helper_moves(program, entry, entries, helpers, calls, candidates, shadowed):
+    """Find moved buffer positions that reachable helpers need, even under a local shadow."""
+    direct = _captured_moves(entry, helpers, calls, shadowed) if shadowed else set()
+    functions = program_function_nodes(program)
+    by_name = defaultdict(list)
+    for f in functions:
+        if f is not entry:
+            by_name[f.name].append(f)
+
+    moved = set()
+    while calls:
+        for f in by_name.pop(calls.pop(), ()):
+            moved.update(_captured_moves(f, helpers, calls, candidates, direct))
+    if moved and any(f is not entry and _is_entry(f, entries) for f in functions):
+        return set()  # _pass_moved_captures needs one unambiguous entry.
+    return moved
+
+
 def _moved_buffers(program, function, helpers=None, entries=None):
-    """``[(buffer, element type)]`` of the buffers that the entry point ``function`` moves, as in ``src += offset;``.
+    """``[(buffer, element type)]`` of the buffers that the entry or its helpers move, as in ``src += offset;``.
 
     They are its parameters, or the program's buffers that the parameters of a CUDA or OpenCL C kernel became.
 
@@ -1950,30 +2011,45 @@ def _moved_buffers(program, function, helpers=None, entries=None):
         entries = _entry_ids(program)
     if not _is_entry(function, entries) or not getattr(function, "body", None):
         return []
-    moved = set()
-    own = {parameter.name for parameter in function.parameters or []}
-    for node in function_body_nodes(function):
-        if isinstance(node, A.VariableNode):
-            own.add(node.name)
-        target = None
-        if helpers and isinstance(node, A.FunctionCallNode):
-            for given in helpers.get(call_name(node), []):
-                passed = [node.arguments[i] for i in given if i < len(node.arguments)]
-                moved.update(getattr(argument, "name", None) for argument in passed)
-        if isinstance(node, A.AssignmentNode):
-            target = node.target
-        elif isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
-            target = node.operand
-        if isinstance(target, A.IdentifierNode):
-            moved.add(target.name)
-    if not moved:
+    parameters = {parameter.name for parameter in function.parameters or []}
+    own = parameters.copy()
+    calls = set()
+    moved = {
+        getattr(node, "name", None)
+        for node in _move_targets(function, helpers, calls, own)
+    }
+    if not moved and not calls:
         return []
     shared = [*(getattr(program, "global_variables", None) or [])]
     for stage in _stages(program):
         shared.extend(getattr(stage, "local_variables", None) or [])
+    captured = set()
+    if calls and shared and _is_compute_entry(program, function):
+        captures = {
+            v.name
+            for v in shared
+            if v.name not in parameters
+            and (v.name not in moved or v.name in own)
+            and isinstance(v, A.VariableNode)
+            and isinstance(v.var_type, A.PointerType)
+            and storage_buffer(v, "var_type", True)
+        }
+        if captures:
+            captured = _helper_moves(
+                program,
+                function,
+                entries,
+                helpers,
+                calls,
+                captures,
+                captures & own & moved,
+            )
+            moved.update(captured)
+    if not moved:
+        return []
     candidates = [
         *((p, "param_type") for p in function.parameters or []),
-        *((v, "var_type") for v in shared if v.name not in own),
+        *((v, "var_type") for v in shared if v.name not in own or v.name in captured),
     ]
     found = [
         (buffer, storage_buffer(buffer, field, True))
@@ -2083,6 +2159,9 @@ def _pass_moved_captures(program, entry, moved, entries, *, check=False):
         return bool(needs[entry.name])
 
     fresh = FreshNames(program)
+    # A call inside a shadowed scope must still pass the buffer, and renaming
+    # its offset later must leave the shadow's reads and writes alone.
+    fresh.hide(entry.body, *needs[entry.name])
     for f in functions:
         names = {}
         for buffer in sorted(needs[f.name]):
