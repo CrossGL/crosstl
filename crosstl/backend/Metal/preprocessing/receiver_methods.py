@@ -4,6 +4,7 @@ import re
 from bisect import bisect_right
 from dataclasses import replace
 from typing import (
+    AbstractSet,
     Dict,
     List,
     Optional,
@@ -54,7 +55,7 @@ class MetalReceiverMethodMixin:
         code: str,
         receiver: str,
         position: int,
-        struct_names: Set[str],
+        struct_names: AbstractSet[str],
         type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]],
     ) -> Tuple[Optional[_MetalReceiverDeclaration], Optional[str]]:
         declaration = self._visible_receiver_declaration_at(
@@ -83,7 +84,7 @@ class MetalReceiverMethodMixin:
         self,
         code: str,
         declaration: _MetalReceiverDeclaration,
-        struct_names: Set[str],
+        struct_names: AbstractSet[str],
     ) -> Optional[str]:
         """The struct a receiver declared with a namespace-qualified type names (:mod:`.qualified_receivers`)."""
         if "::" not in (declaration.declared_type or ""):

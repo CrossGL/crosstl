@@ -317,38 +317,36 @@ class MetalCallRewriteMixin:
             code,
             ident,
             ident_start,
-            set(field_structs_by_name),
+            field_structs_by_name.keys(),
             struct_type_aliases,
         )
         if receiver_declaration is not None:
             if resolved_receiver_type is None:
                 return None
-            receiver_contract = self._receiver_contract_from_type_text(
+            # The declaration determines both the access operator and the
+            # qualifiers of this receiver. Keep them from the same lookup.
+            current_receiver_contract = self._receiver_contract_from_type_text(
                 receiver_declaration.raw_type_text,
                 resolved_receiver_type,
             )
-            declared_type = f"{resolved_receiver_type}{receiver_contract.indirection}"
+            indirection = current_receiver_contract.indirection
+            if indirection not in {"", "*", "&", "&&"}:
+                return None
+            current_struct_name = resolved_receiver_type
+            required_access = "->" if indirection == "*" else "."
         else:
             declared_type = self._resolve_declared_type_at(
                 field_variable_types, ident, ident_start
             ) or self._resolve_declared_type_at(variable_types, ident, ident_start)
-        receiver_info = self._nested_member_receiver_info(
-            declared_type, field_structs_by_name
-        )
-        if receiver_info is None:
-            return None
-        current_struct_name, required_access = receiver_info
-        current_receiver_contract = (
-            implicit_receiver_contract
-            if ident == "self" and implicit_receiver_contract is not None
-            else self._receiver_contract_for_named_value(
-                code,
-                current_struct_name,
-                ident,
-                ident_start,
-                type_aliases=struct_type_aliases,
+            receiver_info = self._nested_member_receiver_info(
+                declared_type, field_structs_by_name
             )
-        )
+            if receiver_info is None:
+                return None
+            current_struct_name, required_access = receiver_info
+            current_receiver_contract = None
+        if ident == "self" and implicit_receiver_contract is not None:
+            current_receiver_contract = implicit_receiver_contract
 
         receiver_end = ident_end
         cursor = ident_end
@@ -393,6 +391,8 @@ class MetalCallRewriteMixin:
 
             while cursor < len(code) and code[cursor].isspace():
                 cursor += 1
+            if cursor >= len(code):
+                return None
             if code[cursor] == "(":
                 member, consumed = "operator()", 0
             else:
