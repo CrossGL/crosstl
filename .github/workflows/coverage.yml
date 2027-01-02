@@ -467,6 +467,16 @@ jobs:
           tests/coverage/test_vulkan_hit_distances.py
           tests/coverage/test_vulkan_hit_vectors.py
 
+      - name: Check incoming ray flags on lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 2
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_vulkan_hit_flags.py
+
   # One leg per language: each compiles four probes per feature, and together they would outlast a job's timeout.
   compute:
     name: Coverage (${{ matrix.name }})

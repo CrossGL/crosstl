@@ -509,6 +509,7 @@ def _fixtures(root, stage, fixture):
             key: hits(vulkan_hit.VECTOR_CALLERS, observer)
             for key, observer in vulkan_hit.VECTOR_INTERSECTIONS.items()
         },
+        "flags": hits(vulkan_hit.FLAG_CALLERS, vulkan_hit.FLAG_INTERSECTION),
         "callable": [("rcall", vulkan_callable.SHADER)],
         "callee": [("rgen", source) for source in vulkan_callable.CALLERS],
         "miss": [("rgen", vulkan_miss.CALLER)],
@@ -550,7 +551,11 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
 
     binary, symbol, *options = module
     if stage in vulkan_hits.STAGES:
-        if stage in vulkan_hits.DISTANCES or stage in vulkan_hits.VECTORS:
+        if (
+            stage == "flags"
+            or stage in vulkan_hits.DISTANCES
+            or stage in vulkan_hits.VECTORS
+        ):
             first, second, miss, observer = fixed
             caller = first if seed == _word(_SEEDS[0]) else second
         else:

@@ -6,6 +6,7 @@ from .model import Feature, Signature, Type
 
 QUERIES = {
     "HitKind": "kind",
+    "RayFlags": "flags",
     "RayTMin": "minimum",
     "RayTCurrent": "current",
     "WorldRayOrigin": "origin",
@@ -23,9 +24,10 @@ VECTORS = {
     "direction": "WorldRayDirectionKHR",
     **OBJECT_VECTORS,
 }
-_BUILTINS = {"kind": "HitKindKHR", **DISTANCES, **VECTORS}
+_PACKED = {"kind": "HitKindKHR", "flags": "IncomingRayFlagsKHR"}
+_BUILTINS = {**_PACKED, **DISTANCES, **VECTORS}
 _RESULT = {
-    "kind": Type("uint"),
+    **dict.fromkeys(_PACKED, Type("uint")),
     **dict.fromkeys(DISTANCES, Type("float")),
     **dict.fromkeys(VECTORS, Type("float", (3,))),
 }
@@ -174,18 +176,18 @@ def _instructions(lines, entry):
         raise InterfaceChanged("Unexpected additional hit function")
 
 
-def _packed_kind(definitions, query, uint):
+def _packed_uint(definitions, query, uint, builtin):
     from tests.conformance.interface import InterfaceChanged
 
     if definitions[uint] != ("OpTypeInt", ["32", "0"]):
-        raise InterfaceChanged("Expected an unsigned 32-bit HitKindKHR")
-    # Both compilers place the kind in the low bits of a normal binary32
-    # word. Leave the seven procedural bits to the two runtime comparisons.
+        raise InterfaceChanged(f"Expected an unsigned 32-bit {builtin}")
+    # Both fixture queries fit in the low seven bits of a normal binary32
+    # word. Check those bits against the two runtime results.
     packed = [
         (key, args) for key, (op, args) in definitions.items() if op == "OpBitwiseOr"
     ]
     if len(packed) != 1:
-        raise InterfaceChanged("Expected one packed hit kind")
+        raise InterfaceChanged(f"Expected one packed {builtin}")
     bits, (kind, read, mask) = packed[0]
     op, (scalar, base) = definitions[mask]
     if (
@@ -195,7 +197,7 @@ def _packed_kind(definitions, query, uint):
         or scalar != uint
         or (int(base) & ~127) != 0x3F800000
     ):
-        raise InterfaceChanged("Expected a packed HitKindKHR read")
+        raise InterfaceChanged(f"Expected a packed {builtin} read")
 
     return bits
 
@@ -264,7 +266,7 @@ def _query(lines, definitions, stage):
             raise InterfaceChanged(f"Expected a float32 triplet for {builtin}")
         if len(writes) == 2:
             normal_copy = _normal_copy(definitions, kind, *writes.pop(0))
-    elif stage != "kind" and definitions[kind] != ("OpTypeFloat", ["32"]):
+    elif stage not in _PACKED and definitions[kind] != ("OpTypeFloat", ["32"]):
         raise InterfaceChanged(f"Expected a float32 {builtin}")
 
     if len(writes) != 1 or writes[0][0] == normal_copy:
@@ -279,8 +281,8 @@ def _query(lines, definitions, stage):
             returned = _vector_returned(definitions, kind, query, values)
         else:
             scalar = definitions[target][1][0]
-            if stage == "kind":
-                bits = _packed_kind(definitions, query, kind)
+            if stage in _PACKED:
+                bits = _packed_uint(definitions, query, kind, builtin)
                 value = ("OpBitcast", [scalar, bits])
             else:
                 value = ("OpLoad", [scalar, query])
@@ -355,9 +357,9 @@ def _body(lines, definitions, function, stage, query, normal_copy):
                 )
             reported = True
         elif (query and op == "OpDecorate") or (
-            stage == "kind" and op == "OpBitwiseOr"
+            stage in _PACKED and op == "OpBitwiseOr"
         ):
-            # _query checked the unique decoration and any kind packing.
+            # _query checked the unique decoration and the packed read.
             continue
         elif op == "OpVectorShuffle":
             if any(int(n) == 0xFFFFFFFF for n in args[3:]):
@@ -382,8 +384,12 @@ def expected(stage, seed):
         sign = -1 if seed & 0x80000000 else 1
         rgb = (seed, _word(sign * -12.5), _word(sign * 6.75))
         alpha, detail = _word(1), 29
-        if stage == "kind":
-            detail = 98 if sign < 0 else 29
+        if stage in _PACKED:
+            if stage == "kind":
+                detail = 98 if sign < 0 else 29
+            else:
+                # Terminate on first hit + cull front or opaque + cull back.
+                detail = 0x24 if sign < 0 else 0x11
             alpha = 0x3F800000 | detail
         elif stage in DISTANCES:
             # The intersection records the incoming lower bound beside the hit.

@@ -8,12 +8,17 @@ import pytest
 from tools.coverage import execution, vulkan_draws
 from tools.coverage.model import PAIR, Result, Signature, Type
 
-from .hit_queries import query_feature, query_rows
+from .hit_queries import check_packed_query, query_feature
 
 
 @pytest.mark.parametrize("language,other", [("hlsl", "slang"), ("slang", "hlsl")])
-def test_only_matching_closest_hit_functions_get_kind_launches(language, other):
-    feature = query_feature("HitKind", language)
+@pytest.mark.parametrize(
+    "name,alias", [("HitKind", "gl_HitKindEXT"), ("RayFlags", "gl_IncomingRayFlagsEXT")]
+)
+def test_only_matching_closest_hit_functions_get_unsigned_queries(
+    language, other, name, alias
+):
+    feature = query_feature(name, language)
     row = Result(feature, "input", "supported", sources=("native", "translated"))
     pair = replace(row, direction=PAIR, into=other)
     assert vulkan_draws.accepts(row) and execution.executable(row)
@@ -25,7 +30,7 @@ def test_only_matching_closest_hit_functions_get_kind_launches(language, other):
         replace(feature, language="wgsl"),
         replace(feature, group=""),
         replace(feature, signature=Signature(Type("int"), ())),
-        replace(feature, crossgl="gl_HitKindEXT"),
+        replace(feature, crossgl=alias),
         replace(feature, target="hlsl"),
         replace(feature, extension="other"),
         replace(feature, counterpart=feature.signature),
@@ -46,40 +51,7 @@ def test_only_matching_closest_hit_functions_get_kind_launches(language, other):
     os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
 )
 def test_hit_kind_checks_both_reports_and_the_masked_miss(tmp_path):
-    runtime, rows = query_rows(tmp_path, "HitKind")
-    assert len(rows) == 6
-
     # Bit six is clear only in 29, and bit two is clear only in 98.
-    # A translation that forces either bit must fail on exactly that launch.
-    def forced(row, bit, *, both=False):
-        native, translated = row.sources
-        old = str(0x3F800000)
-        new = str(0x3F800000 | bit)
-        assert old in translated
-        if both:
-            assert "0x3f800000u" in native
-            native = native.replace("0x3f800000u", new + "u")
-        return replace(row, sources=(native, translated.replace(old, new)))
-
-    native, translated = rows[1].sources
-    checks, used = execution.run(
-        [
-            *rows,
-            forced(rows[2], 64),
-            forced(rows[5], 4),
-            forced(rows[0], 4, both=True),
-            replace(rows[1], sources=(native, translated.replace("HitKind()", "29u"))),
-        ],
-        runtime.id,
-        workers=1,
+    check_packed_query(
+        tmp_path, "HitKind", "HitKindKHR", bits=(64, 4), substitute="29u"
     )
-    assert used == [runtime.id]
-    assert len(checks) == 10
-    for row in checks[:6]:
-        assert row.runtime == runtime.id and row.outcome == "supported"
-    for row, seed in zip(checks[6:8], ("9.25", "-5.0")):
-        assert row.runtime == runtime.id and row.outcome == "wrong"
-        assert execution.failure(row.detail) == execution.DIVERGED
-        assert f"Reply {seed}, caller word 3" in row.detail
-    assert not checks[8].runtime and "native probe diverged" in checks[8].unrun
-    assert not checks[9].runtime and "HitKindKHR" in checks[9].unrun

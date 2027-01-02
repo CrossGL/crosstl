@@ -14,7 +14,7 @@ void main() {
     uint slot = gl_LaunchIDEXT.x;
     uint mask = slot == 0u ? 0xffu : 0u;
     payload.color = vec4(-13.5, 12.0, 5.5, 9.125);
-    traceRayEXT(scene, gl_RayFlagsNoneEXT, mask, 0u, 1u, 0u, vec3(RAY_ORIGIN), RAY_MIN,
+    traceRayEXT(scene, RAY_FLAGS, mask, 0u, 1u, 0u, vec3(RAY_ORIGIN), RAY_MIN,
                 vec3(RAY_DIRECTION), 8.0, 0);
     for (uint i = 0u; i < 4u; ++i)
         results[4u * slot + i] = floatBitsToUint(payload.color[i]);
@@ -22,15 +22,25 @@ void main() {
 """
 
 
-def _caller(start="0.0", origin="0.0", direction="0.0, 0.0, 1.0"):
+def _caller(
+    start="0.0", origin="0.0", direction="0.0, 0.0, 1.0", flags="gl_RayFlagsNoneEXT"
+):
     return (
         _CALLER.replace("RAY_MIN", start)
         .replace("RAY_ORIGIN", origin)
         .replace("RAY_DIRECTION", direction)
+        .replace("RAY_FLAGS", flags)
     )
 
 
 CALLER = _caller()
+# The triangle culling bits distinguish the masks without culling the procedural box.
+FLAG_CALLERS = (
+    _caller(flags="gl_RayFlagsOpaqueEXT | gl_RayFlagsCullBackFacingTrianglesEXT"),
+    _caller(
+        flags="gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullFrontFacingTrianglesEXT"
+    ),
+)
 DISTANCE_CALLERS = (_caller("0.375"), _caller("0.125"))
 # Both rays enter the box before t=1 and leave after it. All twelve
 # components differ and neither direction has unit length.
@@ -122,6 +132,7 @@ def _intersection(kind="29u", distance="1.0", detail=None, vector="normal"):
 
 
 INTERSECTION = _intersection()
+FLAG_INTERSECTION = _intersection(detail="gl_IncomingRayFlagsEXT")
 KIND_INTERSECTION = _intersection(kind="first < 0.0 ? 98u : 29u")
 # The ray starts before the box and reports a hit safely inside [0.5, 1.5].
 # Record the incoming minimum separately from the reported distance.

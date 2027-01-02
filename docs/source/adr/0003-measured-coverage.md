@@ -751,6 +751,13 @@ Each launch also sends a masked ray that must miss. Compare both replies, the hi
 miss records and every guard word against the host prediction. The ordinary custom
 attribute check continues to report kind 29 on both launches.
 
+For HLSL and Slang `RayFlags()`, use the same packing and require a read of
+`IncomingRayFlagsKHR`. One caller sets opaque and back-face culling (`0x11`).
+The other sets termination on the first hit and front-face culling (`0x24`).
+Triangle culling leaves the procedural box visible. The intersection shader
+reports kind 29 on both launches and records the incoming flags independently.
+Compare its record and the closest-hit payload with the caller's expected mask.
+
 The same closest-hit payload checks `RayTMin()` and `RayTCurrent()` for HLSL and
 Slang. Each caller starts the ray before the box, which spans 0.5 to 1.5. The
 first starts at 0.375 and reports a hit at 0.625. The second starts at 0.125

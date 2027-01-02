@@ -208,20 +208,27 @@ _KIND = (
         ("OpStore %26 %24", "OpStore %attributes %24"),
     ],
 )
-def test_kind_requires_one_unsigned_builtin_that_reaches_the_payload(old, new):
-    assert vulkan_hits.entry(_KIND, "kind") == "main"
-    assert old in _KIND
+@pytest.mark.parametrize(
+    "stage,builtin", [("kind", "HitKindKHR"), ("flags", "IncomingRayFlagsKHR")]
+)
+def test_one_unsigned_builtin_must_reach_the_payload(stage, builtin, old, new):
+    shader = _KIND.replace("HitKindKHR", builtin)
+    old = old.replace("HitKindKHR", builtin)
+    new = new.replace("HitKindKHR", builtin)
+    assert vulkan_hits.entry(shader, stage) == "main"
+    assert old in shader
     with pytest.raises(InterfaceChanged):
-        vulkan_hits.entry(_KIND.replace(old, new), "kind")
+        vulkan_hits.entry(shader.replace(old, new), stage)
     with pytest.raises(InterfaceChanged):
-        vulkan_hits.entry(_KIND, "attributes")
+        vulkan_hits.entry(shader, "attributes")
 
 
-def test_kind_seeds_agree_with_the_fixed_hit_and_miss_log():
-    for seed, kind in ((0x41140000, 29), (0xC0A00000, 98)):
-        reply = vulkan_hits.expected("kind", seed)
-        assert reply[3] == 0x3F800000 | kind
-        assert reply[12 + 15] == kind
+@pytest.mark.parametrize("stage,first,second", [("kind", 29, 98), ("flags", 17, 36)])
+def test_unsigned_replies_agree_with_the_fixed_hit_and_miss_log(stage, first, second):
+    for seed, value in ((0x41140000, first), (0xC0A00000, second)):
+        reply = vulkan_hits.expected(stage, seed)
+        assert reply[3] == 0x3F800000 | value
+        assert reply[12 + 15] == value
         control = vulkan_hits.expected("attributes", seed)
         assert control[3] == 0x3F800000 and control[12 + 15] == 29
         assert (
@@ -403,7 +410,15 @@ def test_object_origins_receive_the_translation_but_directions_do_not(
 
 @pytest.mark.parametrize(
     "stage",
-    ("current", "minimum", "origin", "direction", "object-origin", "object-direction"),
+    (
+        "current",
+        "minimum",
+        "origin",
+        "direction",
+        "object-origin",
+        "object-direction",
+        "flags",
+    ),
 )
 def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
     shaders = {}
@@ -428,6 +443,7 @@ def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
         "report",
         "attributes",
         "kind",
+        "flags",
         "current",
         "minimum",
         "origin",

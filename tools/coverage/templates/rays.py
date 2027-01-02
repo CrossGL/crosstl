@@ -237,6 +237,7 @@ def hit_query(feature, *, crossgl=False) -> str:
     """Carry one exact closest-hit result through the color payload."""
     if feature.language not in ("hlsl", "slang") or feature.name not in (
         "HitKind",
+        "RayFlags",
         "RayTCurrent",
         "RayTMin",
         *_RAY_VECTORS,
@@ -245,9 +246,9 @@ def hit_query(feature, *, crossgl=False) -> str:
     build = _crossgl_closest if crossgl else _hlsl_closest
     if feature.name in _RAY_VECTORS:
         return build("attributes.normal.x", rgb=f"{feature.name}()").program
-    if feature.name == "HitKind":
+    if feature.name in ("HitKind", "RayFlags"):
         cast = "uintBitsToFloat" if crossgl else "asfloat"
-        return build(f"{cast}(HitKind() | 0x3f800000u)").program
+        return build(f"{cast}({feature.name}() | 0x3f800000u)").program
     return build(f"{feature.name}()").program
 
 
