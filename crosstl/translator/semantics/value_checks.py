@@ -80,6 +80,8 @@ _MATRIX_COUNTS = {
 # also checks vector widths. Its single-argument form has no second width.
 _MATH_COUNTS = {
     **_MATRIX_COUNTS,
+    "bitfieldExtract": (3,),
+    "bitfieldInsert": (4,),
     "cross": (2,),
     **{name: (count,) for name, count in _GEOMETRIC_ARITIES.items()},
     **{name: (count,) for name, count in _MATCHED_VECTOR_ARITIES.items()},
@@ -92,15 +94,24 @@ _MATH_COUNTS = {
             "asin",
             "asinh",
             "atanh",
+            "bitCount",
+            "bitfieldReverse",
             "ceil",
+            "clz",
             "cos",
             "cosh",
+            "countbits",
+            "ctz",
             "degrees",
             "exp",
             "exp10",
             "exp2",
             "expm1",
             "fabs",
+            "findLSB",
+            "findMSB",
+            "firstbithigh",
+            "firstbitlow",
             "floor",
             "frac",
             "inversesqrt",
@@ -111,8 +122,10 @@ _MATH_COUNTS = {
             "log10",
             "log1p",
             "log2",
+            "popcount",
             "radians",
             "rcp",
+            "reversebits",
             "rint",
             "round",
             "roundEven",
@@ -240,8 +253,20 @@ class ArgumentCountError(TranslationDiagnostic):
 
 
 def _argument_count_error(call, name, accepted, target):
-    # Keep the public CUDA and HIP reflection diagnostics even when a call
-    # is rejected before the generator runs.
+    # Keep the public target diagnostics even when a call is rejected
+    # before the generator runs.
+    if target == "wgsl" and name in {
+        "bitCount",
+        "findLSB",
+        "findMSB",
+        "bitfieldExtract",
+        "bitfieldInsert",
+    }:
+        from ..refusals import WGSLRefusal
+
+        return WGSLRefusal.bit_argument_count(
+            name, accepted[0], len(call.arguments or ())
+        )
     if target in {"cuda", "hip"}:
         from ..codegen.vector_arithmetic import reflection_argument_count_reason
 
