@@ -121,6 +121,19 @@ OpFunctionEnd
 """
 
 
+def _bare_hit_attribute(program):
+    return (
+        program.replace(
+            "OpTypePointer HitAttributeKHR %Attributes",
+            "OpTypePointer HitAttributeKHR %v3float",
+        )
+        .replace(
+            "%18 = OpAccessChain %_ptr_HitAttributeKHR_v3float %attributes %int_0", ""
+        )
+        .replace("OpLoad %v3float %18", "OpLoad %v3float %attributes")
+    )
+
+
 @pytest.mark.parametrize(
     "stage,model", [("any", "AnyHitKHR"), ("closest", "ClosestHitKHR")]
 )
@@ -133,10 +146,32 @@ def test_triangle_attribute_requires_two_float_coordinates(stage, model):
         .replace("%21 %22 %23 %float_1", "%21 %22 %float_1 %float_1")
     )
     assert vulkan_hits.entry(triangle, stage) == "main"
+    bare = _bare_hit_attribute(triangle)
+    assert vulkan_hits.entry(bare, stage) == "main"
+    for invalid in (
+        bare.replace("OpTypeVector %float 2", "OpTypeVector %float 3"),
+        bare.replace("OpTypeVector %float 2", "OpTypeVector %int 2"),
+        triangle.replace("OpTypeStruct %v3float", "OpTypeStruct %v3float %float"),
+    ):
+        with pytest.raises(InterfaceChanged, match="HitAttributeKHR"):
+            vulkan_hits.entry(invalid, stage)
+    with pytest.raises(InterfaceChanged, match="IncomingRayPayloadKHR"):
+        vulkan_hits.entry(
+            bare.replace(
+                "IncomingRayPayloadKHR %Payload", "IncomingRayPayloadKHR %v4float"
+            ),
+            stage,
+        )
     with pytest.raises(InterfaceChanged, match="HitAttributeKHR"):
         vulkan_hits.entry(wrong, stage)
     with pytest.raises(InterfaceChanged, match="entry point"):
         vulkan_hits.entry(triangle, "closest" if stage == "any" else "any")
+
+
+def test_procedural_hit_attribute_still_requires_a_struct():
+    bare = _bare_hit_attribute(_ATTRIBUTES)
+    with pytest.raises(InterfaceChanged, match="HitAttributeKHR"):
+        vulkan_hits.entry(bare, "attributes")
 
 
 @pytest.mark.parametrize(

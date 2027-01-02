@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import replace
+from itertools import permutations
 
 import pytest
 
@@ -13,7 +14,9 @@ from .construct_grammar import construct_feature
 from .hit_queries import hit_rows
 
 
-@pytest.mark.parametrize("language,other", [("hlsl", "slang"), ("slang", "hlsl")])
+@pytest.mark.parametrize(
+    "language,other", tuple(permutations(("glsl", "hlsl", "slang", "spirv"), 2))
+)
 @pytest.mark.parametrize("name", ["any-hit", "closest-hit"])
 def test_triangle_checks_require_the_selected_stage(language, other, name):
     feature = construct_feature(language, name)
@@ -27,7 +30,8 @@ def test_triangle_checks_require_the_selected_stage(language, other, name):
         dict(group=construct_feature(language, opposite).group),
         dict(category="graphics"),
         dict(name=opposite),
-        dict(language="glsl"),
+        dict(language="rust"),
+        dict(language="wgsl"),
         dict(extension="other"),
         dict(target="other"),
     ):
@@ -35,7 +39,8 @@ def test_triangle_checks_require_the_selected_stage(language, other, name):
             replace(row, feature=replace(feature, **change))
         )
     for invalid in (
-        replace(pair, into="glsl"),
+        replace(pair, into="rust"),
+        replace(pair, into="wgsl"),
         replace(pair, into=language),
         replace(pair, reference=other),
         replace(pair, partner_target="other"),

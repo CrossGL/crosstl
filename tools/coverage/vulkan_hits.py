@@ -74,7 +74,7 @@ TRIANGLE_FEATURES = {
         group="ExecutionModel." + TRIANGLE_MODELS[key],
         stage=name,
     )
-    for language in ("hlsl", "slang")
+    for language in ("glsl", "hlsl", "slang", "spirv")
     for key, name in TRIANGLES.items()
 }
 STAGES = {
@@ -145,15 +145,27 @@ def entry(text, stage, *, rust=False):
         if initial or key not in slots or storage not in required:
             raise InterfaceChanged("Unexpected hit resource or missing entry interface")
         kind, (space, shape) = definitions[pointer]
-        block, (field,) = definitions[shape]
-        vector, (scalar, width) = definitions[field]
+        block, fields = definitions[shape]
+        # Triangle coordinates can be a bare vec2 in GLSL and SPIR-V.
+        # DXC and Slang wrap the same two floats in a one-field struct.
+        if block == "OpTypeStruct" and len(fields) == 1:
+            field = fields[0]
+        elif (
+            stage in TRIANGLES
+            and storage == "HitAttributeKHR"
+            and block == "OpTypeVector"
+        ):
+            field = shape
+        else:
+            raise InterfaceChanged(f"Unexpected {storage} layout")
+        vector, lanes = definitions[field]
         if (
             kind != "OpTypePointer"
             or space != storage
-            or block != "OpTypeStruct"
             or vector != "OpTypeVector"
-            or width != required.pop(storage)
-            or definitions[scalar] != ("OpTypeFloat", ["32"])
+            or len(lanes) != 2
+            or lanes[1] != required.pop(storage)
+            or definitions[lanes[0]] != ("OpTypeFloat", ["32"])
         ):
             raise InterfaceChanged(f"Unexpected {storage} layout")
     if required:

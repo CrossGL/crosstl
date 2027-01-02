@@ -443,6 +443,7 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     indices = _step(job, "Check closest-hit indices on lavapipe")
     grid = _step(job, "Check ray dispatch coordinates on lavapipe")
     triangles = _step(job, "Check triangle hit stages on lavapipe")
+    triangle_io = _step(job, "Check GLSL and SPIR-V triangle stages on lavapipe")
     assert job["steps"].index(check) < job["steps"].index(samplers)
     assert job["steps"].index(samplers) < job["steps"].index(wgsl)
     assert job["steps"].index(wgsl) < job["steps"].index(distances)
@@ -450,6 +451,7 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     assert job["steps"].index(flags) < job["steps"].index(indices)
     assert job["steps"].index(indices) < job["steps"].index(grid)
     assert job["steps"].index(grid) < job["steps"].index(triangles)
+    assert job["steps"].index(triangles) < job["steps"].index(triangle_io)
     before = job["steps"][: job["steps"].index(check)]
     # The HLSL dimension check loads the WGSL arrayLength feature offline.
     assert any(
@@ -480,13 +482,32 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
             step for step in before if step.get("uses") == f"./.github/actions/{action}"
         )
         assert provision.get("if", check["if"]) == check["if"]
-    for step in (check, samplers, wgsl, distances, flags, indices, grid, triangles):
+    for step in (
+        check,
+        samplers,
+        wgsl,
+        distances,
+        flags,
+        indices,
+        grid,
+        triangles,
+        triangle_io,
+    ):
         assert (
             step["if"]
             == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
         )
         assert not step.get("continue-on-error")
-    for step in (check, samplers, distances, flags, indices, grid, triangles):
+    for step in (
+        check,
+        samplers,
+        distances,
+        flags,
+        indices,
+        grid,
+        triangles,
+        triangle_io,
+    ):
         assert step["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
         assert step["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
     required = ["python", "-m", "tools.pytest_required", "-q", "-rs"]
@@ -564,4 +585,9 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     assert triangles["run"].split() == [
         *required,
         "tests/coverage/test_vulkan_triangle_hits.py",
+    ]
+    assert triangle_io["timeout-minutes"] == 3
+    assert triangle_io["run"].split() == [
+        *required,
+        "tests/coverage/test_vulkan_triangle_io.py",
     ]
