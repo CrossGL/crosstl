@@ -124,6 +124,7 @@ from . import (
     hlsl_multisample,
     hlsl_texels,
     hlsl_texture_table,
+    hlsl_waves,
     lanes,
     lowering,
     memory_fences,
@@ -731,13 +732,14 @@ def as_spirv(
     source: str,
     *,
     dx_layout: bool = False,
+    hlsl_target: str = "",
     rust_profile: str = "",
     diagnostics: list[str] | None = None,
 ) -> str:
     """The SPIR-V assembly ``language``'s reference compiler writes for a compute ``source``, or an empty string when
     it rejects the source. A SPIR-V ``source`` is its own assembly. ``dx_layout`` lowers HLSL with Direct3D's memory
     layout (:data:`.lowering.DX_LAYOUT`). Append any compiler error to ``diagnostics`` when supplied.
-    ``rust_profile`` retains the selected Rust compiler flags.
+    ``hlsl_target`` and ``rust_profile`` retain the selected DXC and Rust compiler settings.
     """
     if language == "spirv":
         return source
@@ -757,6 +759,7 @@ def as_spirv(
         keep_bindings=True,
         dx_layout=dx_layout,
         shift_samplers=True,
+        **({"hlsl_target": hlsl_target} if hlsl_target else {}),
         **({"rust_profile": rust_profile} if rust_profile else {}),
     )
     if diagnostics is not None and not assembly and log.strip():
@@ -1676,7 +1679,9 @@ def _execute(
     receipts = {}
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
+    wave_queries = {}
     for index, result in chunk:
+        wave = via_spirv and hlsl_waves.accepts(result, runtime)
         omitted = ""
         dst_reference = None
         matrix_reference = None
@@ -1773,12 +1778,22 @@ def _execute(
                     skipped[index] = f"native dst via {slang_dst.COMPILERS}: {reason}"
                     continue
                 ends, sources = ("hlsl", result.into), (hlsl, result.sources[1])
+            if wave:
+                if names != ("fin",):
+                    skipped[index] = (
+                        "the wave layout check requires one float input buffer"
+                    )
+                    continue
+                if not validators.available("hlsl", result.feature.target):
+                    skipped[index] = "dxc-preview is not installed"
+                    continue
             texts = [
                 as_spirv(
                     spoken,
                     text,
                     dx_layout=cell and (role == "native" or bool(result.reference)),
                     diagnostics=errors[role],
+                    **({"hlsl_target": result.feature.target} if wave else {}),
                     **(
                         {"rust_profile": result.rust_profile}
                         if spoken == "rust" and result.rust_profile
@@ -1803,7 +1818,7 @@ def _execute(
                     continue
                 failed = list(
                     dict.fromkeys(
-                        validators.TOOLS[spoken]
+                        "dxc-preview" if wave else validators.TOOLS[spoken]
                         for spoken, text in zip(languages(result), texts)
                         if not text
                     )
@@ -2096,6 +2111,21 @@ def _execute(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             paths.append(path)
+        if wave:
+            # The release compiler can measure the actual wave partition without
+            # either preview intrinsic. It uses the same workgroup and device.
+            layout = as_spirv("hlsl", hlsl_waves.layout(THREADS))
+            if not layout:
+                skipped[index] = "dxc writes no SPIR-V for the wave layout check"
+                continue
+            identity = f"{index:05d}-layout"
+            path = paths[0].with_name(identity + suffix)
+            path.write_text(layout)
+            cases.append(_case(identity, path, runs_as, data, None, outputs, THREADS))
+            environments[identity] = _assembly_environment(
+                language=runs_as, source=layout
+            )
+            wave_queries[index] = result.feature.name
         repeated = isinstance(receiver, RepeatedProbe)
         profiled = via_spirv and repeated
         checked_layout = (
@@ -2369,6 +2399,17 @@ def _execute(
     for record in records:
         index, role = record["case"].split("-")
         found.setdefault(int(index), {})[role] = record
+    for index, name in wave_queries.items():
+        roles = found.get(index, {})
+        if roles.get("native", {}).get(
+            "outcome"
+        ) == "preserved" and not hlsl_waves.verified(
+            name, index, roles, outputs, THREADS, WORDS, _UNWRITTEN
+        ):
+            skipped[index] = (
+                "cannot verify its native result against a multi-wave workgroup"
+            )
+            del found[index]
     return {
         index: (
             roles.get("native"),
@@ -2593,7 +2634,9 @@ def _judge(
         languages(result) if webgpu_words is None else (result.into,),
         result.feature.name,
     )
-    if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
+    if via_spirv and hlsl_waves.accepts(result, runtime):
+        compilers = "dxc-preview"
+    elif runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
         compilers = f"{slang_dst.COMPILERS} (native) and {validators.TOOLS[result.into]} (translation)"
     elif (
         via_spirv

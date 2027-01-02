@@ -127,6 +127,7 @@ def lower(
     dx_layout: bool = False,
     shift_samplers: bool = False,
     shift_scene: bool = False,
+    hlsl_target: str = "",
     rust_profile: str = "",
 ) -> tuple[str, str]:
     """Compile a probe to SPIR-V and disassemble it: ``(assembly, "")`` on success, ``("", log)`` if not.
@@ -137,13 +138,19 @@ def lower(
     compiler's debug information (:data:`DEBUG_INFO`), ``dx_layout`` lays HLSL's resources out as Direct3D does
     (:data:`DX_LAYOUT`), and ``shift_samplers`` keeps HLSL's samplers off its buffers' bindings
     (:data:`SAMPLER_SHIFT`). ``shift_scene`` separates an explicit t0 scene and u0 result in a ray generator.
-    ``rust_profile`` selects the same rust-gpu settings used in validation.
+    ``hlsl_target`` and ``rust_profile`` select the same compiler and profile used in validation.
     GLSL is lowered with the Vulkan names of its vertex and
     instance index (:func:`vulkan_glsl`), and WGSL as naga reads it (:func:`.validators.naga_source`). A translation
     whose host chooses its workgroup size gets a size of one in each dimension, as its validation does. Call only
     when :func:`can_lower` is true.
     """
     tool, arguments = SPIRV_COMPILERS[language]
+    profile = HLSL_PROFILES.get(stage, "")
+    if language == "hlsl" and hlsl_target:
+        (tool,) = validators.toolchain(language, hlsl_target)
+        if not validators.command(tool):
+            return "", f"{tool} is not installed"
+        profile = validators.hlsl_profile(stage, hlsl_target)
     name = "probe" + (
         f".{GLSL_STAGES[stage]}" if language == "glsl" else SUFFIX[language]
     )
@@ -151,7 +158,7 @@ def lower(
         "source": name,
         "entry": entry,
         "stage": SLANG_STAGES.get(stage, stage),
-        "profile": HLSL_PROFILES.get(stage, ""),
+        "profile": profile,
         "environment": (
             SPIRV_1_4_ENVIRONMENT if stage in SPIRV_1_4_STAGES else SPIRV_ENVIRONMENT
         ),

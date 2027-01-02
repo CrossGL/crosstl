@@ -659,6 +659,17 @@ pass. The withheld translation earns no execution count. An unverified
 reference leaves the comparison unmeasured. These checks establish instruction
 ordering and the marker values without relying on a race between invocations.
 
+On lavapipe, the direct HLSL `GetGroupWaveCount` and `GetGroupWaveIndex` probes
+use the same Shader Model 6.10 preview DXC for their DXIL checks and their
+Vulkan modules. A single invocation would always report one wave and index
+zero, so all 64 invocations run in one workgroup. A separate shader compiled
+by release DXC records the wave width, lane index and minimum active invocation
+of each wave. The minimum identifies its members without assuming adjacent
+invocations or a particular wave width. The reference must report more than
+one wave and match the measured count or assign a unique in-range index to
+each wave. The translation must match every word, including untouched padding.
+Only the direct rows use the preview for these dispatches.
+
 When a feature runs on several devices and at least one comparison fails,
 `runtime_verdicts` records the diagnostic or explicit success for each measured
 device. One feature still contributes one verdict to the score. An independent
