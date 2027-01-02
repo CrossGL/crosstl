@@ -6,6 +6,7 @@ import math
 import operator
 import re
 
+from . import compute_words
 from .model import Param, Signature, Type
 
 MISMATCH = "native relational result differs from the expected word"
@@ -78,10 +79,8 @@ def prepare(name: str, count: int):
     """Keep the random tail, but exercise both outcomes of every predicate."""
     import numpy as np
 
-    from . import execution
-
     def seeded(buffer, prefix):
-        data = np.resize(execution.direct_inputs(name, buffer), count)
+        data = np.resize(compute_words.direct_inputs(name, buffer), count)
         data[: len(prefix)] = prefix[:count]
         return data
 
@@ -96,7 +95,9 @@ def prepare(name: str, count: int):
     if name == "bitselect":
         # Fix the top three exponent bits to 011 so every combination is
         # normal and finite. Vary the sign, remaining exponent and mantissa.
-        words = np.resize(execution.direct_inputs(name, "fin"), count).view(np.uint32)
+        words = np.resize(compute_words.direct_inputs(name, "fin"), count).view(
+            np.uint32
+        )
         words[:] = (words & 0x8FFFFFFF) | 0x30000000
         prefix = [
             0x3F800000,

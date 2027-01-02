@@ -18,6 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import (
+    compute_words,
     gles_opencl_calls,
     opencl_atomics,
     opencl_bitcasts,
@@ -247,9 +248,7 @@ def accepts(result: Result) -> bool:
 def _input(name, group, buffer):
     import numpy as np
 
-    from . import execution
-
-    values = execution.direct_inputs(name, buffer)
+    values = compute_words.direct_inputs(name, buffer)
     if buffer == "fin":
         if name in {"clamp", "smoothstep"}:
             # Ordered edges for each pair of consecutive arguments.
@@ -309,11 +308,9 @@ def _dispatch(
     by_value=None,
     order=None,
 ):
-    from . import execution
-
     output, buffers = _prepare_buffers(queue, inputs, initial)
     kernel = _kernel(queue, source)
-    global_shape, local_shape = grid or ((execution.THREADS,), (local_size,))
+    global_shape, local_shape = grid or ((compute_words.THREADS,), (local_size,))
     arguments = buffers if by_value is None else [*buffers, by_value]
     if order is not None:
         # Kernel arguments follow source declarations. Keep readbacks and
@@ -361,18 +358,18 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
     import numpy as np
     import pyopencl as cl
 
-    from . import execution
-
     native, translated = sources
     paired = opencl_results.checked(name, group)
     prior = group in opencl_atomics.OPERATIONS and opencl_atomics.has_result(
         _KERNEL.fullmatch(native)
     )
     scalar = scalar_check(name, group)
-    count = execution.THREADS * (2 if paired or prior or scalar is opencl_wide else 1)
+    count = compute_words.THREADS * (
+        2 if paired or prior or scalar is opencl_wide else 1
+    )
     if name in scalar_operators.FOUR_BLOCKS:
-        count = execution.THREADS * 4
-    initial = np.full(count + _GUARD_WORDS, execution._UNWRITTEN, np.uint32)
+        count = compute_words.THREADS * 4
+    initial = np.full(count + _GUARD_WORDS, compute_words._UNWRITTEN, np.uint32)
     expected = None
     repeat = None
     grouped = opencl_groups.checked(name, group)
@@ -382,9 +379,9 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
     if exact in _IMAGES:
         try:
             if exact is opencl_image_texels:
-                pair = exact.prepare(queue, name, execution.THREADS, storage_format)
+                pair = exact.prepare(queue, name, compute_words.THREADS, storage_format)
             else:
-                pair = exact.prepare(queue, name, execution.THREADS)
+                pair = exact.prepare(queue, name, compute_words.THREADS)
         except cl.Error as error:
             return {"unrun": f"{exact.UNAVAILABLE}: {str(error)[:350]}"}
         if pair is None:
@@ -393,7 +390,9 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
         kind, count = "uint", len(expected) // 2
         buffer_words = count
         if exact is opencl_image_texels:
-            buffer_words = execution.THREADS * (1 if name.startswith("write") else 4)
+            buffer_words = compute_words.THREADS * (
+                1 if name.startswith("write") else 4
+            )
         initial = np.resize(initial, buffer_words + _GUARD_WORDS)
     elif exact:
         if exact is opencl_fp64 and not opencl_fp64.available(queue.device):
@@ -410,22 +409,22 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
             }
         kind = "int"
         inputs, expected = opencl_atomics.prepare(
-            opencl_atomics.OPERATIONS[group][name], initial[: execution.THREADS]
+            opencl_atomics.OPERATIONS[group][name], initial[: compute_words.THREADS]
         )
         if prior:
-            expected = np.concatenate((expected, initial[: execution.THREADS]))
+            expected = np.concatenate((expected, initial[: compute_words.THREADS]))
     elif grouped:
         if group != "work-item":
-            local_size = execution.THREADS
+            local_size = compute_words.THREADS
         if subgroup and not opencl_subgroups.available(queue, name, local_size):
             return {"unrun": opencl_subgroups.UNAVAILABLE}
         # The bounded integral float inputs also give exact output words.
         kind = "uint"
-        inputs, expected = opencl_groups.prepare(name, group, execution.THREADS)
+        inputs, expected = opencl_groups.prepare(name, group, compute_words.THREADS)
     elif paired:
         kind = "float"
         inputs = [_input(name, group, "fin")]
-        expected = opencl_results.prepare(name, inputs[0], execution.THREADS)
+        expected = opencl_results.prepare(name, inputs[0], compute_words.THREADS)
     elif scalar in (opencl_magnitudes, opencl_rounding):
         kind = "float"
         inputs = [_input(name, group, "fin")]
@@ -436,7 +435,9 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
         repeat, expected = prepared
     elif scalar and scalar is not opencl_wide:
         kind = _interface(native)[1]
-        inputs, expected = scalar.prepare(name, execution.THREADS + execution.SPAN)
+        inputs, expected = scalar.prepare(
+            name, compute_words.THREADS + compute_words.SPAN
+        )
     else:
         names, kind = _interface(native, name=name)
         inputs = [_input(name, group, buffer) for buffer in names]
@@ -505,7 +506,7 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
                 )
             }
     elif grouped:
-        reference = opencl_groups.words(name, reference, execution._UNWRITTEN)
+        reference = opencl_groups.words(name, reference, compute_words._UNWRITTEN)
         if not np.array_equal(reference, expected):
             return {"unrun": opencl_groups.mismatch(group)}
     elif paired:
@@ -513,8 +514,8 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
             name,
             reference,
             expected,
-            execution._UNWRITTEN,
-            execution._ROUNDING * execution._LARGEST_DOT,
+            compute_words._UNWRITTEN,
+            compute_words._ROUNDING * compute_words._LARGEST_DOT,
         )
         if reason:
             return {"unrun": reason}
@@ -536,29 +537,34 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
             reason = "native atomic update did not produce the expected changes"
             if prior and reference.shape == expected.shape:
                 i = int(np.argmax(reference != expected))
-                role = "returned" if i >= execution.THREADS else "updated"
+                role = "returned" if i >= compute_words.THREADS else "updated"
                 reason += (
-                    f"\nThe {role} word for work-item {i % execution.THREADS} is "
+                    f"\nThe {role} word for work-item {i % compute_words.THREADS} is "
                     f"{int(reference[i]):#010x}, expected {int(expected[i]):#010x}."
                 )
             return {"unrun": reason}
     elif name in (rounded_sums.NESTED, rounded_sums.DYNAMIC):
         reason = rounded_sums.mismatch(
-            name, inputs, reference, execution.THREADS, count, execution._UNWRITTEN
+            name,
+            inputs,
+            reference,
+            compute_words.THREADS,
+            count,
+            compute_words._UNWRITTEN,
         )
         if reason:
             return {"unrun": reason}
     elif name in scalar_operators.INPUTS:
         data = inputs if name in scalar_operators.MIXED_VECTORS else inputs[0]
-        reason = scalar_operators.mismatch(name, data, reference, execution.THREADS)
+        reason = scalar_operators.mismatch(name, data, reference, compute_words.THREADS)
         if reason:
             return {"unrun": reason}
     elif name == "short-circuit-logic":
-        if not execution.short_circuit_writes(kind, reference):
+        if not compute_words.short_circuit_writes(kind, reference):
             return {
                 "unrun": "native conditional writes differ from the expected pattern"
             }
-    elif np.any(reference == execution._UNWRITTEN):
+    elif np.any(reference == compute_words._UNWRITTEN):
         return {"unrun": "native probe did not produce a complete bounded output"}
     started()
     try:
@@ -573,15 +579,15 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
             cl.status_code.INVALID_KERNEL_DEFINITION,
         ):
             return {"failure": "runtime-error", "unrun": str(error)[:350]}
-        return {"wrong": f"{execution.REJECTED}\n{str(error)[:350]}"}
+        return {"wrong": f"{compute_words.REJECTED}\n{str(error)[:350]}"}
     if actual is incomplete:
         return {"unrun": "incomplete OpenCL translation readback"}
     if actual is None:
-        return {"wrong": execution._BROKEN["memory-corruption"]}
+        return {"wrong": compute_words._BROKEN["memory-corruption"]}
     if grouped:
-        actual = opencl_groups.words(name, actual, execution._UNWRITTEN)
+        actual = opencl_groups.words(name, actual, compute_words._UNWRITTEN)
     if kind == "float" and not scalar and name not in scalar_operators.NAMES:
-        detail = execution.difference(reference, actual)
+        detail = compute_words.difference(reference, actual)
     else:
         # Integers can have the bit patterns of NaNs. Scalar selectors and
         # bit casts also preserve every bit, including the sign of zero.
@@ -590,7 +596,7 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
         if len(words):
             i = int(words[0])
             detail = (
-                f"{execution.DIVERGED}\n{len(words)} output words differ. The first, word {i}, is "
+                f"{compute_words.DIVERGED}\n{len(words)} output words differ. The first, word {i}, is "
                 f"{int(actual[i]):#010x}; the native probe writes {int(reference[i]):#010x}."
                 f"{location(i)}"
             )

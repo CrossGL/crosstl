@@ -231,6 +231,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
     # The harness execution.py calls, the worker it starts with python -m, and the Vulkan and WebGPU runners.
     for name in (
         "tools/coverage/execution.py",
+        "tools/coverage/compute_words.py",
         "tools/coverage/executed.py",
         "tools/coverage/opengl_pairs.py",
         "tools/coverage/opengl_sampler_pairs.py",

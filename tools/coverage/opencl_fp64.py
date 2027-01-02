@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import sys
 
+from . import compute_words
 from .model import Param, Signature, Type
 
 MISMATCH = "native binary64 result differs from the expected words"
@@ -169,12 +170,10 @@ def prepare(name):
     """Bit casts preserve both words. Every finite float widens exactly in every mode."""
     import numpy as np
 
-    from . import execution
-
     convert = name in _CONVERSIONS
     dtype = np.float32 if convert else np.float64
     bounds = np.finfo(dtype)
-    data = execution.direct_inputs(name, "fin").astype(dtype)
+    data = compute_words.direct_inputs(name, "fin").astype(dtype)
     if convert:
         data = np.abs(data)
     data[:12] = [
@@ -196,8 +195,8 @@ def prepare(name):
         # Also exercise every original small signed integer bit pattern.
         data[12:28] = np.arange(16)
     words = (
-        data[: execution.THREADS].astype(np.float64)
+        data[: compute_words.THREADS].astype(np.float64)
         if convert
-        else data[: execution.THREADS]
+        else data[: compute_words.THREADS]
     )
     return [data], words.view(np.uint32).copy()
