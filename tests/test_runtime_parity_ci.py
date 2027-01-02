@@ -438,8 +438,10 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     check = _step(job, "Check texture, image and counter readbacks on Mesa")
     samplers = _step(job, "Check OpenCL C samplers on PoCL and lavapipe")
     wgsl = _step(job, "Validate WGSL round trips and storage blocks")
+    distances = _step(job, "Check closest-hit distances on lavapipe")
     assert job["steps"].index(check) < job["steps"].index(samplers)
     assert job["steps"].index(samplers) < job["steps"].index(wgsl)
+    assert job["steps"].index(wgsl) < job["steps"].index(distances)
     before = job["steps"][: job["steps"].index(check)]
     # The HLSL dimension check loads the WGSL arrayLength feature offline.
     assert any(
@@ -470,13 +472,13 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
             step for step in before if step.get("uses") == f"./.github/actions/{action}"
         )
         assert provision.get("if", check["if"]) == check["if"]
-    for step in (check, samplers, wgsl):
+    for step in (check, samplers, wgsl, distances):
         assert (
             step["if"]
             == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
         )
         assert not step.get("continue-on-error")
-    for step in (check, samplers):
+    for step in (check, samplers, distances):
         assert step["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
         assert step["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
     required = ["python", "-m", "tools.pytest_required", "-q", "-rs"]
@@ -527,4 +529,9 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/test_backend/test_WGSL/test_importer.py",
         "tests/test_backend/test_WGSL/test_several_entries.py",
         "tests/test_backend/test_WGSL/test_storage_blocks.py",
+    ]
+    assert distances["timeout-minutes"] == 4
+    assert distances["run"].split() == [
+        *required,
+        "tests/coverage/test_vulkan_hit_distances.py",
     ]
