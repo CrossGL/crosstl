@@ -62,6 +62,10 @@ def _helper_body(name, operand, result):
     )
 
 
+def invalid_bit_scan_operand(name, argument_type):
+    return f"{name}: the operand ({argument_type}) is not a 32-bit int or uint scalar or vector"
+
+
 def metal_bit_scan_call(codegen, name, args):
     """The Metal spelling of a ``findMSB``/``findLSB`` call, or ``None`` for any other call."""
     if name not in BIT_SCAN_FUNCTIONS or name in codegen.user_function_names:
@@ -72,7 +76,7 @@ def metal_bit_scan_call(codegen, name, args):
     operand, result = metal_bit_scan_types(codegen, argument_type)
     if operand is None:
         return codegen.refuse_lowering(
-            f"{name}: the operand ({argument_type}) is not a 32-bit int or uint scalar or vector",
+            invalid_bit_scan_operand(name, argument_type),
             "0",
         )
     helper = f"crosstl_{name}_{operand}"
