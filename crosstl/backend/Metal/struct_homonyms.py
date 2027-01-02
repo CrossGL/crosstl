@@ -321,6 +321,12 @@ def _qualified_enum_uses(name, owners, enums, functions, masked, scopes, alias_l
 def _qualifier(masked: str, start: int) -> tuple[str | None, bool]:
     """The ``a::b`` qualifier spelled before ``start`` (``None`` when it is not a namespace path) and whether the
     reference is qualified at all."""
+    qualifier, begin = _qualified_path(masked, start)
+    return qualifier, begin != start
+
+
+def _qualified_path(masked: str, start: int) -> tuple[str | None, int]:
+    """Read a qualifier and record where it starts, including any leading ::."""
     parts: list[str] = []
     cursor = start
     anchored = False
@@ -328,19 +334,27 @@ def _qualifier(masked: str, start: int) -> tuple[str | None, bool]:
         before = masked[:cursor].rstrip()
         if not before.endswith("::"):
             break
+        cursor = len(before) - 2
         before = before[:-2].rstrip()
         found = re.search(rf"{_IDENT}$", before)
         # 'using ::name' and 'return ::name' start at global scope.
         if found is None or found.group() in ("using", "return"):
             if before.endswith(">"):
-                return None, True
+                return None, cursor
             anchored = True
             break
         parts.insert(0, found.group())
         cursor = found.start()
     if not parts and not anchored:
-        return "", False
-    return ("::" if anchored else "") + "::".join(parts), True
+        return "", start
+    return ("::" if anchored else "") + "::".join(parts), cursor
+
+
+def _path_edit(masked, begin, end, spelling):
+    """Keep tokens separate in spellings such as return::ops::Mode(x)."""
+    if begin and masked[begin - 1].isalnum():
+        spelling = " " + spelling
+    return begin, end, spelling
 
 
 def _enum_namespace(enums, scopes, qualifier, origin, enumerator):
