@@ -41,6 +41,7 @@ from tools.coverage import (
     storage_writes,
     validators,
     vulkan_derivatives,
+    webgl_es_functions,
     webgl_math,
     webgl_vectors,
 )
@@ -328,16 +329,31 @@ class _Probe:
         """Check the exact component of the original draw against the host expectation."""
         webgl = execution.webgl
         browser = self.webgl_reference(self.reason)
+        stages = execution.webgl_from_gles
         native_es = (
             self.source == "gles"
             and self.language == "webgl"
-            and self.runtime == execution.webgl_from_gles.RUNTIME
-            and self.name in execution.webgl_from_gles.NAMES
-            and execution.webgl_pairs.ORIGINALS[self.name] == self.category
+            and self.runtime == stages.RUNTIME
         )
-        if not (browser or native_es):
+        detail = self.reason.partition("\n")[2]
+        if native_es and self.category == "function":
+            # The same component may be zero on an unmodified draw and
+            # nonzero on the projection. Require the exact name and pass.
+            draw = re.fullmatch(
+                rf"(.{{1,120}}) {re.escape(self.name)} (original|projected|gradient|offset) draw\.",
+                detail,
+            )
+            if not draw:
+                return False
+            detail = draw[1]
+            expected = webgl_es_functions.expected(self.name, draw[2])
+        elif not browser and not (
+            native_es
+            and self.name in stages.NAMES
+            and execution.webgl_pairs.ORIGINALS[self.name] == self.category
+        ):
             return False
-        if self.name in execution.webgl_pairs.VERTICES:
+        elif self.name in execution.webgl_pairs.VERTICES:
             expected = list(webgl._positions(self.name))
         elif self.name in execution.webgl_pairs.FRAGMENTS:
             # Include the other color attachment, backgrounds and depth tests.
@@ -350,7 +366,7 @@ class _Probe:
             return False
         match = re.fullmatch(
             r"Component (0|[1-9][0-9]{0,2}) is (\S{1,32}), expected (\S{1,32})\.",
-            self.reason.partition("\n")[2],
+            detail,
         )
         if not match:
             return False
@@ -913,7 +929,7 @@ def _report(
         stages = execution.webgl_from_gles
         if names & stages.VERTICES:
             outputs = "vertex feedback"
-            if names & stages.FRAGMENTS:
+            if names & (stages.FRAGMENTS | webgl_es_functions.NAMES):
                 outputs += " and fragment pixels"
             problem = (
                 f"GLSL ES {outputs} on llvmpipe differed from the expected values."

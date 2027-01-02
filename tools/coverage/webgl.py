@@ -109,6 +109,12 @@ def projection(feature, *, pair=False):
 
 
 def _uniform_inputs(result):
+    if (
+        result.feature.language == "gles"
+        and result.into == "webgl"
+        and result.projected_colors
+    ):
+        return ["fin"]
     color = projection(result.feature, pair=bool(result.into))
     if color and f"color = {color};" in result.sources[0]:
         return re.findall(
@@ -256,6 +262,11 @@ def _readbacks(items):
                 if r.feature.language == "gles" and r.into == "webgl"
                 else {}
             ),
+            **(
+                {"constantColor": True}
+                if r.projected_colors and "color = vec4(0.0);" in r.sources[0]
+                else {}
+            ),
             "samples": _samples(r.feature),
             "texture": (
                 webgl_textures.descriptor(r.feature.name)
@@ -300,7 +311,7 @@ def _readbacks(items):
     return f"Chromium {browser}. {version}. {renderer}.", data["results"]
 
 
-def _judge(result, identity, pair, *, device=RUNTIME):
+def _judge(result, identity, pair, *, device=RUNTIME, projection=""):
     from . import execution
 
     if (
@@ -316,7 +327,13 @@ def _judge(result, identity, pair, *, device=RUNTIME):
         if reason := webgl_centroid.missing(result, pair):
             return replace(result, unrun=f"on {device}, {reason}")
         identity += " Both centroid inputs and a four-sample partial-pixel control were verified."
-    if name in webgl_textures.NAMES:
+    if projection:
+        from . import webgl_es_functions
+
+        expected = webgl_es_functions.expected(name, projection)
+        if expected is None:
+            return replace(result, unrun=f"on {device}, unexpected ES function draw")
+    elif name in webgl_textures.NAMES:
         # A pair carrying a companion is the original zero-offset draw.
         # Direct rows and the companion itself use the nonzero literal.
         expected = webgl_textures.cases(name, shifted=not result.companion_sources)[1]
@@ -350,6 +367,10 @@ def _judge(result, identity, pair, *, device=RUNTIME):
             or record.get("unrun")
             or not isinstance(record.get("values"), list)
             or len(record["values"]) != len(expected)
+            or (
+                projection
+                and any(type(v) not in (float, int) for v in record["values"])
+            )
         ):
             reason = (
                 record.get("rebound") or record.get("unrun") or "incomplete readback"
@@ -428,6 +449,8 @@ def _judge(result, identity, pair, *, device=RUNTIME):
                     i for i, (x, y) in enumerate(zip(values, expected)) if x != y
                 )
             detail = f"Component {slot} is {values[slot]}, expected {expected[slot]}."
+            if projection:
+                detail += f" {name} {projection} draw."
             if not index:
                 return replace(
                     result,

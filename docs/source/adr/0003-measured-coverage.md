@@ -981,6 +981,17 @@ render targets and discard against the same independent pixel expectations.
 An incorrect native image leaves the translation unmeasured. Replay this
 direction with `--runtimes opengles-llvmpipe-to-webgl2-swiftshader`.
 
+For the seven GLSL ES fragment function overloads, both original programs
+write a constant color. Compile and run both untouched shaders. Require
+the original colors and a separately translated pair that replaces only
+that final assignment with the local function result. Check the declarations,
+argument indices, sampler and call in both versions. The two derivatives
+and `fwidth` also need the varying plane above. The two offset lookups need
+both `(0, 0)` and `(1, -1)`. Check all 64 components on every draw against
+the host calculation. An unused sampler can disappear on the constant
+draw only. All draws must retain the expected block. Texture result
+draws must also use the active sampler at unit eight. Each function earns at most one paired execution.
+
 For the reverse centroid and view-index checks, require a separate control
 draw on each driver. Verify the location-zero centroid input on ES and the
 active `cgl_location_0` input on WebGL. Check the browser's four-sample

@@ -398,6 +398,11 @@ class Result:
     companion_sources: tuple[str, str] = field(
         default=(), kw_only=True, compare=False, repr=False
     )
+    # The original ES fragments write constants. Keep their separately
+    # translated color projections alongside the original pair for execution only.
+    projected_colors: tuple[str, str] = field(
+        default=(), kw_only=True, compare=False, repr=False
+    )
     # The native probe and the translation the validator accepted, which :mod:`.execution` runs; empty otherwise.
     sources: tuple[str, str] = field(default=(), compare=False, repr=False)
     # For invisible mesh probes, keep the separately translated visible
