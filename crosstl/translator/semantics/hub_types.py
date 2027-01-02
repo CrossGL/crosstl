@@ -864,6 +864,11 @@ class TypeScope:
         if name in _SAME_AS_FIRST and name not in self.functions:
             return first
         if name in VECTOR_RELATION_ARITIES and name not in self.functions:
+            # A scalar on the left broadcasts across the right-hand vector.
+            # Leave an unknown width to the target instead of discarding a reduction.
+            if first is not None and lanes == 1 and len(arguments) == 2:
+                second = self.infer(arguments[1])
+                return BOOL.with_lanes(second.lanes) if second is not None else None
             return BOOL.with_lanes(lanes) if first is not None else None
         if name in _BIT_COUNTS and name not in self.functions:
             return INT32.with_lanes(lanes) if first is not None else None
