@@ -155,7 +155,7 @@ class MetalReferenceAliasMixin:
                     working,
                     receiver_parts[0],
                     binding.start(),
-                    set(structs_by_name),
+                    structs_by_name.keys(),
                     type_aliases,
                 )
                 if receiver_declaration is None:
