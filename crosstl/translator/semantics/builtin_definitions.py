@@ -1036,6 +1036,14 @@ class _Calls(ScopedWalker):
             return
         if self.doubles_only and all(value.scalar != _DOUBLE for value in types):
             return
+        if (
+            self.source == "cgl"
+            and name in {"bitfieldExtract", "bitfieldInsert"}
+            and any(value.kind not in {"i", "u"} for value in types)
+        ):
+            # This pass can run before the CrossGL argument check. A helper
+            # cast such as int(1.5) would hide an invalid offset from it.
+            return
         # Some GLSL drivers lower modf to x - trunc(x), losing the sign
         # at negative integers. The signed helper covers binary32 only.
         if (

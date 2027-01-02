@@ -18,6 +18,31 @@ from .test_crossgl_check import program
         ("bitfieldInsert(uvec2(i), uvec2(i), 3, counts)", 4, "ivec2", "a scalar"),
         ("bitfieldInsert(uvec2(i), uvec3(i), 3, 2)", 2, "uvec3", "2 components"),
         ("bitfieldInsert(uvec3(i), uvec2(i), 3, 2)", 2, "uvec2", "3 components"),
+        ("bitfieldInsert(ivec3(i), abs(counts), 1, 2)", 2, "ivec2", "3 components"),
+        (
+            "bitfieldInsert(min(counts, counts.yx), ivec3(i), 1, 2)",
+            2,
+            "ivec3",
+            "2 components",
+        ),
+        ("bitfieldInsert(i, i, bitCount(counts), 1)", 3, "ivec2", "a scalar"),
+        ("bitfieldInsert(i, i, 1, findLSB(abs(counts)))", 4, "ivec2", "a scalar"),
+        (
+            "bitfieldInsert(i, i, 1, floatBitsToUint(outp[i].yx))",
+            4,
+            "uvec2",
+            "a scalar",
+        ),
+        ("bitfieldExtract(i, bitfieldReverse(counts), 2)", 2, "ivec2", "a scalar"),
+        ("bitfieldExtract(i, ~findMSB(counts), 2)", 2, "ivec2", "a scalar"),
+        ("bitfieldExtract(i, 0, 1 + bitCount(counts))", 3, "ivec2", "a scalar"),
+        (
+            "bitfieldExtract(i, 0, i == 0u ? abs(counts) : counts)",
+            3,
+            "ivec2",
+            "a scalar",
+        ),
+        ("bitfieldExtract(i, abs(ivec3(i)).xz, 1)", 2, "ivec2", "a scalar"),
         ("bitfieldExtract(i, 0, mat2(1.0))", 3, "mat2", "a scalar"),
         ("bitfieldExtract(mat2(1.0), 0, 2)", 1, "mat2", "a scalar or vector"),
         ("bitfieldInsert(i, mat2(1.0), 0, 2)", 2, "mat2", "a scalar or vector"),
@@ -140,6 +165,64 @@ def test_insert_broadcasts_once_on_either_side(tmp_path, target):
             (base & ~0xF8) | (((x + 1) & 31) << 3) for base in (9, 124, 503)
         )
         expected.extend((72, 224, 184))
+    actual = kernel_values(
+        tmp_path,
+        source,
+        target,
+        [("I", values), ("I", [guard] * (len(expected) + 4))],
+        len(values),
+        suffix=".cgl",
+    )
+    assert actual == [[x + 2 for x in values], expected + [guard] * 4]
+
+
+def test_bitfield_widths_keep_overloads_and_contextual_reads():
+    crosstl.check(
+        program(
+            "uint n = bitfieldExtract(i, abs(ivec2(i)), 3);"
+            "ivec2 a = bitfieldInsert(ivec2(0), imageLoad(img, ivec2(0)), 1, 2);"
+            "ivec2 b = bitfieldInsert(a, min(imageLoad(img, ivec2(0)), 7), 1, 2);",
+            "int abs(ivec2 x, int first = 0) { return x[first]; }",
+            globals_="iimage2D img;",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "target", ["vulkan", "opengl", "directx", "wgsl", "slang", "rust"]
+)
+def test_nested_integer_calls_do_not_lose_bitfield_lanes(tmp_path, target):
+    source = """shader BitExpressions {
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            buffer uint* values;
+            buffer uint* result;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                uint x = values[i];
+                uvec3 v = uvec3(x ^ 9u, x + 124u, x * 3u + 503u);
+                uvec3 a = bitfieldInsert(x++, min(v, uvec3(9, 124, 503)), 3, 5);
+                uvec3 b = bitfieldInsert(max(v, uvec3(9, 124, 503)), x++, 3, 5);
+                result[6u * i] = a.x;
+                result[6u * i + 1u] = a.y;
+                result[6u * i + 2u] = a.z;
+                result[6u * i + 3u] = b.x;
+                result[6u * i + 4u] = b.y;
+                result[6u * i + 5u] = b.z;
+                values[i] = x;
+            }
+        }
+    }"""
+    values = [0, 1, 31, 32, 127, 0x80000001, 0xFFFFFFFC]
+    guard = 0xDEAD5EED
+    expected = []
+    for x in values:
+        components = (x ^ 9, (x + 124) & 0xFFFFFFFF, (x * 3 + 503) & 0xFFFFFFFF)
+        bounds = (9, 124, 503)
+        for v, n in zip(components, bounds):
+            expected.append((x & ~0xF8) | ((min(v, n) & 31) << 3))
+        for v, n in zip(components, bounds):
+            expected.append((max(v, n) & ~0xF8) | (((x + 1) & 31) << 3))
     actual = kernel_values(
         tmp_path,
         source,
