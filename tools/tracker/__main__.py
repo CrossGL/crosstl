@@ -30,6 +30,7 @@ from .sources import (
     coverage,
     demo,
     determinism,
+    fixture_compilers,
     fixture_latency,
     fixture_support,
     fuzz,
@@ -110,6 +111,15 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                     checks += fixture_support.scan(
                         fixture_reports[0], args.repository, commit
                     )
+                if fixture_reports[0] == fixture_reports[1]:
+                    with _read("fixture compilers", args.allow_partial):
+                        checks += fixture_compilers.scan(
+                            folder,
+                            fixture_reports[0],
+                            args.repository,
+                            commit,
+                            checkout=os.environ.get("GITHUB_SHA", ""),
+                        )
             blocked = set() if args.allow_partial else None
             for path in sorted(folder.rglob("results.jsonl")):
                 if path.parent.name not in ("translated", "reference"):

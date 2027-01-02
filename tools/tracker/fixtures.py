@@ -90,7 +90,7 @@ def measured(folder: Path, *, complete: bool = False) -> dict[str, dict]:
             or not isinstance(program["targets"], dict)
         ):
             continue
-        states = {}
+        states, outputs = {}, {}
         for target, result in by_path[name].items():
             if " crash " in result:
                 if complete:
@@ -102,11 +102,12 @@ def measured(folder: Path, *, complete: bool = False) -> dict[str, dict]:
                 continue
             if result.startswith("ok "):
                 states[target] = None
+                outputs[target] = result.removeprefix("ok ")
             elif " refused " in result:
                 states[target] = result.split()[-1]
         if complete and by_path[name].keys() != targets:
             raise ValueError(f"Incomplete or unstable translations of {name}")
-        rows[name] = {**source, "states": states}
+        rows[name] = {**source, "states": states, "outputs": outputs}
     if complete and (not inputs or rows.keys() != inputs):
         missing = ", ".join(sorted(inputs - rows.keys())[:3]) or "no inputs discovered"
         raise ValueError(
