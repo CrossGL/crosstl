@@ -63,18 +63,19 @@ _CHILD_VALUES = (A.ASTNode, list, A.StageMap)
 
 
 def _children(node):
-    """The field values of ``node`` that can hold nodes, each distinct object once.
+    """Snapshot the fields of ``node`` that can hold nodes, each distinct object once.
 
     A node keeps some children under two field names (``FunctionCallNode.arguments`` and ``args``,
-    ``AssignmentNode.target`` and ``left``); yielding both would make every walk visit them twice, which doubles
+    ``AssignmentNode.target`` and ``left``); including both would make every walk visit them twice, which doubles
     the work with every level of nested calls.
     """
     # Most nodes have at most two distinct children, often under several
     # names. Only larger nodes need an identity set.
+    children = []
     first = second = None
     seen = None
     call = isinstance(node, A.FunctionCallNode)
-    for field, value in vars(node).items():
+    for field, value in node.__dict__.items():
         if value is None or type(value) is str:
             continue
         if field in _SKIPPED:
@@ -103,7 +104,8 @@ def _children(node):
             if key in seen:
                 continue
             seen.add(key)
-        yield value
+        children.append(value)
+    return children
 
 
 def read_names(node):
