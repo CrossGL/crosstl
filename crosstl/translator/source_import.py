@@ -19,6 +19,21 @@ def share_imports(store):
     _STORES[:] = [store]
 
 
+def generate_import(importer, program, language):
+    """Apply the same source checks for CrossGL output and imports for a target."""
+    lower_default_arguments(program, language)
+    if language not in {"cuda", "hip"}:
+        return importer.generate(program)
+
+    from ..backend.CUDA.host_diagnostics import HostOperations
+
+    operations = HostOperations(program, language)
+    importer.host_operations = operations
+    code = importer.generate(program)
+    operations.check(importer)
+    return code
+
+
 def imported_crossgl(
     source_spec,
     source,
@@ -68,8 +83,7 @@ def imported_crossgl(
             importer.target = target
         if kernel_target is not None:
             importer.whole_program_target = kernel_target
-        lower_default_arguments(program, source_spec.name)
-        return importer.generate(program)
+        return generate_import(importer, program, source_spec.name)
 
     if not _STORES:
         return produce()
