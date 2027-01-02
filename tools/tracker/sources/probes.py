@@ -1294,7 +1294,7 @@ def _readback_failure(
         if scalar and message == scalar.MISMATCH:
             return probe.category == "function"
         exact = opencl_compute.exact_words(probe.name, probe.group)
-        if exact and message == exact.MISMATCH:
+        if exact and message == opencl_compute.native_mismatch(exact, probe.name):
             if exact is gles_opencl_calls:
                 return probe.category == exact.category(probe.name)
             return probe.category == "function"

@@ -20,6 +20,7 @@ from pathlib import Path
 from . import (
     compute_words,
     gles_opencl_calls,
+    gles_opencl_ids,
     opencl_atomics,
     opencl_bitcasts,
     opencl_conversions,
@@ -188,10 +189,19 @@ def exact_words(name, group):
     return None
 
 
+def native_mismatch(check, name):
+    if check is gles_opencl_calls and name in gles_opencl_ids.STANDALONE:
+        return "native OpenCL workgroup result differs from the expected output"
+    return check.MISMATCH
+
+
 def accepts(result: Result) -> bool:
     f = result.feature
     if check := exact_words(f.name, f.group):
         return check.accepts(result, _KERNEL)
+    if f.name in gles_opencl_calls.WORKGROUPS:
+        # A mislabeled query cannot fall back to a single generic launch.
+        return False
     if opencl_groups.checked(f.name, f.group):
         from . import execution
 
@@ -354,7 +364,7 @@ def _read_buffers(queue, inputs, initial, output, buffers):
     return output[:-_GUARD_WORDS]
 
 
-def _compare(queue, name, group, sources, started, *, storage_format=""):
+def _compare(queue, name, group, sources, started, *, storage_format="", companion=()):
     import numpy as np
     import pyopencl as cl
 
@@ -376,6 +386,7 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
     subgroup = grouped and group in opencl_subgroups.OPERATIONS
     local_size = 1
     exact = exact_words(name, group)
+    grids = exact is gles_opencl_calls and name in gles_opencl_calls.WORKGROUPS
     if exact in _IMAGES:
         try:
             if exact is opencl_image_texels:
@@ -394,6 +405,16 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
                 1 if name.startswith("write") else 4
             )
         initial = np.resize(initial, buffer_words + _GUARD_WORDS)
+    elif grids:
+        if len(companion) != 2:
+            return {"unrun": "missing OpenCL workgroup comparison"}
+        operand = (
+            _input(name, group, "fin") if name in gles_opencl_ids.STANDALONE else None
+        )
+        values, original = gles_opencl_ids.samples(name, False, values=operand)
+        repeat, larger = gles_opencl_ids.samples(name, True, values=operand)
+        inputs, kind = [values], "uint"
+        expected = np.concatenate((original, larger))
     elif exact:
         if exact is opencl_fp64 and not opencl_fp64.available(queue.device):
             return {"unrun": opencl_fp64.UNAVAILABLE}
@@ -461,13 +482,23 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
             first = _dispatch(queue, source, inputs, initial, local_size)
             if (
                 exact
+                and repeat is None
                 and first is not None
                 and (first.shape != expected.shape or first.dtype != np.uint32)
             ):
                 return incomplete
             if repeat is None or first is None:
                 return first
-            second = _dispatch(queue, source, [repeat], initial, local_size)
+            if grids:
+                second = _dispatch(
+                    queue,
+                    companion[int(translation)],
+                    [repeat],
+                    initial,
+                    grid=gles_opencl_ids.GRID,
+                )
+            else:
+                second = _dispatch(queue, source, [repeat], initial, local_size)
         if first is None or second is None:
             return None
         if any(
@@ -478,6 +509,9 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
         return np.concatenate((first, second))
 
     def location(index):
+        if grids:
+            shape = "1 by 1" if index < count else "4 by 2"
+            return f" {shape} workgroup, lane {index % count}."
         if exact is opencl_image_texels:
             return exact.location(index, count, buffer_words)
         return ""
@@ -500,7 +534,7 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
             i = int(differences[0])
             return {
                 "unrun": (
-                    f"{exact.MISMATCH}\n"
+                    f"{native_mismatch(exact, name)}\n"
                     f"Native word {i} is 0x{reference[i]:08x}, expected 0x{expected[i]:08x}."
                     f"{location(i)}"
                 )
@@ -644,14 +678,15 @@ def _serve(request: Path, answers: Path):
                 from . import opencl_from_gles
 
                 verdict = opencl_from_gles.dispatch(queue, sources, name, started)
-            elif isinstance(sources, dict) and "storage_format" in sources:
+            elif isinstance(sources, dict) and "kernels" in sources:
                 verdict = _compare(
                     queue,
                     name,
                     group,
                     sources["kernels"],
                     started,
-                    storage_format=sources["storage_format"],
+                    storage_format=sources.get("storage_format", ""),
+                    companion=sources.get("companion", ()),
                 )
             else:
                 verdict = _compare(queue, name, group, sources, started)
@@ -739,7 +774,13 @@ def run(items: list[tuple[int, Result]], root: Path, workers: int):
     jobs = []
     for i, row in items:
         sources = row.sources
-        if row.storage_format:
+        if (
+            row.feature.name in gles_opencl_calls.WORKGROUPS
+            and row.direct
+            and row.direct.companion
+        ):
+            sources = {"kernels": sources, "companion": row.direct.companion}
+        elif row.storage_format:
             sources = {"kernels": sources, "storage_format": row.storage_format}
         jobs.append((i, row.feature.name, row.feature.group, sources))
     jobs.sort(key=lambda job: job[1])

@@ -3294,6 +3294,17 @@ def run(
                 result, runtime="", withheld="", unrun="", runtime_failures={}
             )
             results[index] = result
+            if (
+                result.feature.name in gles_opencl_calls.WORKGROUPS
+                and "opencl" in direct
+                and result.direct
+                and result.direct.error
+            ):
+                results[index] = replace(
+                    result,
+                    unrun=f"on {opencl_compute.RUNTIME}, cannot verify 4 by 2 workgroup: {result.direct.error[:350]}",
+                )
+                continue
         elif result.outcome == "supported" and rust_fences.direct(result):
             # A replay without the original pair or a selected runtime cannot
             # establish that either barrier still dominates its marker.

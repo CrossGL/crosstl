@@ -697,6 +697,24 @@ def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, 
         ),
         ("buffer-in-helper", "resource", "OpFunctionCall StorageClass.StorageBuffer"),
         (
+            "local-invocation-id-in-helper",
+            "compute",
+            "OpFunctionCall BuiltIn.LocalInvocationId",
+        ),
+        (
+            "local-invocation-index-in-helper",
+            "compute",
+            "OpFunctionCall BuiltIn.LocalInvocationIndex",
+        ),
+        ("workgroup-id-in-helper", "compute", "OpFunctionCall BuiltIn.WorkgroupId"),
+        ("workgroup-size-in-helper", "compute", "OpFunctionCall BuiltIn.WorkgroupSize"),
+        ("num-workgroups-in-helper", "compute", "OpFunctionCall BuiltIn.NumWorkgroups"),
+        ("local-invocation-id", "compute", "BuiltIn.LocalInvocationId"),
+        ("local-invocation-index", "compute", "BuiltIn.LocalInvocationIndex"),
+        ("workgroup-id", "compute", "BuiltIn.WorkgroupId"),
+        ("workgroup-size", "compute", "BuiltIn.WorkgroupSize"),
+        ("num-workgroups", "compute", "BuiltIn.NumWorkgroups"),
+        (
             "buffer-element-argument",
             "resource",
             "OpFunctionCall OpAccessChain StorageClass.StorageBuffer",
@@ -707,7 +725,8 @@ def test_pocl_helper_mismatch_requires_the_direct_profile_and_device(
     name, category, group
 ):
     device = "opencl-pocl"
-    reason = f"on {device}, native OpenCL helper result differs from the expected output\nNative word 1 is 0x00000000, expected 0x41400000."
+    label = "workgroup" if group.startswith("BuiltIn.") else "helper"
+    reason = f"on {device}, native OpenCL {label} result differs from the expected output\nNative word 1 is 0x00000000, expected 0x41400000."
     failed = _supported(name, category=category, group=group, unrun=[reason])
 
     def scan(**changes):
@@ -724,6 +743,10 @@ def test_pocl_helper_mismatch_requires_the_direct_profile_and_device(
     issue = _issue(finding)
     assert not _plan(scan(), issue)
     assert not _matrix(_runtime_cell("opencl", failed)).findings
+    other = "helper" if label == "workgroup" else "workgroup"
+    assert not scan(
+        unrun=[reason.replace(f" {label} result", f" {other} result")]
+    ).findings
     assert not scan(category="function").findings
     assert not scan(group="other").findings
     assert not scan(unrun=[reason.replace(device, "vulkan-lavapipe")]).findings

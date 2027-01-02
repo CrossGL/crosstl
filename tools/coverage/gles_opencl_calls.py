@@ -1,9 +1,10 @@
-"""Lane-local helper calls shared by the direct OpenCL C and ES probes."""
+"""Lane-local helpers and workgroup queries shared by OpenCL C and ES probes."""
 
 from __future__ import annotations
 
 import re
 
+from . import gles_opencl_ids as ids
 from .model import DirectCompute, Feature
 
 MISMATCH = "native OpenCL helper result differs from the expected output"
@@ -16,27 +17,36 @@ GROUPS = {
         "OpFunctionCall OpAccessChain StorageClass.StorageBuffer"
     ),
 }
-_HELPERS = {"invocation-id-in-helper", "buffer-in-helper", "buffer-element-argument"}
+WORKGROUPS = set(ids.BUILTINS)
+_DIRECT = {
+    "invocation-id-in-helper",
+    "buffer-in-helper",
+    "buffer-element-argument",
+} | WORKGROUPS
 
 
 def category(name):
     if name == "compute":
         return "stage"
-    if name == "invocation-id-in-helper":
+    if name == "invocation-id-in-helper" or name in WORKGROUPS:
         return "compute"
     return "resource"
 
 
 def direct(feature):
-    """The copy already has a direct host. Only the helpers need this layout."""
-    return feature.language == "opencl" and feature.name in _HELPERS
+    """The copy already has a direct host. Keep these checked sources separately."""
+    return feature.language == "opencl" and feature.name in _DIRECT
 
 
 def checked(name, group):
-    return isinstance(name, str) and name in _HELPERS and group == GROUPS[name]
+    return (
+        isinstance(name, str)
+        and name in _DIRECT
+        and group == (ids.BUILTINS if name in WORKGROUPS else GROUPS)[name]
+    )
 
 
-def accepts(row, _kernel):
+def accepts(row, kernel):
     from .execution import THREADS
 
     f = row.feature
@@ -57,6 +67,32 @@ def accepts(row, _kernel):
         return False
     native, translated = row.sources
     # The runner retains the exact native kernel accepted by Clang.
+    if f.name in WORKGROUPS:
+        if (
+            not row.direct
+            or not isinstance(native, str)
+            or not row.direct.companion
+            or len(row.direct.companion) != 2
+        ):
+            return False
+        second = row.direct.companion
+        target = "probe" if row.direction == "input" else "compute_main"
+        return (
+            row.direct == DirectCompute(f, native, second)
+            and second[0] == ids.larger_group(row.direct, "opencl")
+            and all(
+                ids.bounded_query(
+                    text,
+                    kernel,
+                    wide=wide,
+                    entry_name="probe" if i == 0 else target,
+                    standalone=f.name in ids.STANDALONE,
+                    native=i == 0,
+                )
+                for wide, pair in ((False, row.sources), (True, second))
+                for i, text in enumerate(pair)
+            )
+        )
     if row.direct != DirectCompute(f, native):
         return False
     if f.name == "buffer-element-argument":
