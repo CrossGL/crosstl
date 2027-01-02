@@ -257,6 +257,7 @@ class MetalParser(
         self.shadowed_qualified_variables = set()
         self.using_namespace_directives = []
         self.using_declarations = []
+        self.located_using_declarations = []
         self.last_struct_type_aliases = []
         self.last_struct_constructors = []
         self.last_struct_declares_assignment_operator = False
@@ -589,6 +590,8 @@ class MetalParser(
         )
         shader.using_namespace_directives = list(self.using_namespace_directives)
         shader.using_declarations = list(self.using_declarations)
+        if enums and self.located_using_declarations:
+            shader.located_using_declarations = list(self.located_using_declarations)
         shader.namespace_aliases = dict(self.namespace_aliases)
         if self.shadowed_qualified_variables:
             shader.shadowed_qualified_variables = frozenset(

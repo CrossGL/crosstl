@@ -7,6 +7,8 @@ together, so select a distinct name for the calls the source binds to them.
 
 from itertools import chain
 
+from .namespaced_functions import using_directive_visible_at
+
 
 class EnumFunctions:
     """Declaration positions for one name, across namespaces and overloads."""
@@ -14,18 +16,43 @@ class EnumFunctions:
     def __init__(self):
         self.enums = {}
         self.functions = {}
+        self.imports = []
 
-    def lookup(self, groups, names, offset):
+    def visible_targets(self, names, offset, qualified):
+        """Local imports hide outer names. An import binds the overloads already declared there."""
+        targets = dict.fromkeys(names, offset)
+        inner_end = None
+        for local, target, declaration in self.imports:
+            if local not in names or not using_directive_visible_at(
+                declaration, offset
+            ):
+                continue
+            end = declaration.get("scope_end_offset")
+            if end is not None and (qualified or offset is None):
+                continue
+            if inner_end is not None and (end is None or end > inner_end):
+                continue
+            if end is not None and end != inner_end:
+                targets.clear()
+                inner_end = end
+            targets[target] = (declaration.get("source_location") or {}).get("offset")
+        return targets
+
+    def lookup(self, groups, names, offset, *, qualified):
         """Match visible overloads. An empty group ends lookup at an enum."""
+        targets = self.visible_targets(names, offset, qualified)
         matches = {
             signature: declarations
             for signature, declarations in groups.items()
-            if signature[0] in names
-            and (offset is None or self.functions.get(signature, 0) <= offset)
+            if signature[0] in targets
+            and (
+                targets[signature[0]] is None
+                or self.functions.get(signature, 0) <= targets[signature[0]]
+            )
         }
         if matches or any(
-            name in self.enums and (offset is None or self.enums[name] <= offset)
-            for name in names
+            name in self.enums and (pos is None or self.enums[name] <= pos)
+            for name, pos in targets.items()
         ):
             return matches
         return None
@@ -53,4 +80,13 @@ def colliding_enums(converter, ast):
         positions = names[function.name].functions
         offset = converter.alias_source_offset(function) or 0
         positions[signature] = min(offset, positions.get(signature, offset))
+    for declaration in getattr(ast, "located_using_declarations", ()):
+        target = declaration["target"]
+        name = target.rpartition("::")[2]
+        if name not in names:
+            continue
+        group = names[name]
+        scope = declaration["namespace"]
+        local = f"{scope}::{name}" if scope else name
+        group.imports.append((local, target, declaration))
     return names

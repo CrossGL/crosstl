@@ -41,13 +41,17 @@ from .parser_tables import (
 class MetalStatementParsingMixin:
     """Statement members of ``MetalParser``."""
 
-    def _end_using_directives(self, first):
-        if first == len(self.using_namespace_directives):
+    def _end_using_directives(self, first, first_name):
+        if first == len(self.using_namespace_directives) and first_name == len(
+            self.located_using_declarations
+        ):
             return
         end = getattr(self.current_token, "offset", None)
         # A nested block already assigned its own earlier boundary.
         for directive in self.using_namespace_directives[first:]:
             directive.setdefault("scope_end_offset", end)
+        for declaration in self.located_using_declarations[first_name:]:
+            declaration.setdefault("scope_end_offset", end)
 
     def _statement_list(self, first, stop):
         """Keep a lookup position after each change to the visible namespace imports."""
@@ -75,6 +79,7 @@ class MetalStatementParsingMixin:
 
     def parse_block(self):
         first = len(self.using_namespace_directives)
+        first_name = len(self.located_using_declarations)
         initial_scope_names = (
             self.pending_block_scope_names.pop()
             if self.pending_block_scope_names
@@ -85,7 +90,7 @@ class MetalStatementParsingMixin:
         self.eat("LBRACE")
         try:
             statements = self._statement_list(first, ("RBRACE",))
-            self._end_using_directives(first)
+            self._end_using_directives(first, first_name)
             self.eat("RBRACE")
             return statements
         finally:
@@ -104,9 +109,10 @@ class MetalStatementParsingMixin:
             return self.parse_block()
         self.local_type_scopes.append(set())
         first = len(self.using_namespace_directives)
+        first_name = len(self.located_using_declarations)
         try:
             statement = self.parse_statement()
-            self._end_using_directives(first)
+            self._end_using_directives(first, first_name)
             if isinstance(statement, list):
                 return statement
             return [] if statement is None else [statement]
@@ -778,6 +784,7 @@ class MetalStatementParsingMixin:
 
     def parse_switch_body(self, expression):
         first = len(self.using_namespace_directives)
+        first_name = len(self.located_using_declarations)
         self.eat("LBRACE")
         self.local_type_scopes.append(set())
 
@@ -801,7 +808,7 @@ class MetalStatementParsingMixin:
                         f"{self.current_token[0]}"
                     )
 
-            self._end_using_directives(first)
+            self._end_using_directives(first, first_name)
             self.eat("RBRACE")
             return record_default_position(
                 SwitchNode(expression, cases, default), default_index
