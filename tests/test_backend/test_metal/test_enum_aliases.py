@@ -83,3 +83,80 @@ def test_enumerations_from_function_constants(tmp_path, target):
     source = CONSTANT % " [[function_constant(0)]]"
     assert compiled(tmp_path, source, target, ("compute",))
     assert compiled(tmp_path, ALIASES, target, ("compute",))
+
+
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx"])
+@pytest.mark.parametrize(
+    "declarations, shadow, width, converted",
+    [
+        (
+            "namespace source { enum class Word : uint { item = 7 }; }"
+            "namespace a { using Selected = source::Word; }",
+            "namespace source { using Word = ushort; }",
+            4,
+            70003,
+        ),
+        (
+            "namespace source { enum class Word : ushort { item = 7 }; }"
+            "namespace a { typedef ::source::Word Selected; }",
+            "namespace source { using Word = uint; }",
+            2,
+            4467,
+        ),
+        (
+            "enum class Word : uint { item = 7 };"
+            "namespace a { using Selected = ::Word; }",
+            "using Word = ushort;",
+            4,
+            70003,
+        ),
+        (
+            "using Number = ushort;"
+            "namespace a { using Number = uint; enum class Selected : Number { item = 7 }; }",
+            "using Number = ushort;",
+            4,
+            70003,
+        ),
+        (
+            "namespace a { typedef ushort Number; enum class Selected : Number { item = 7 }; }",
+            "using Number = uint;",
+            2,
+            4467,
+        ),
+    ],
+)
+def test_enum_conversions_and_layout_keep_the_declared_width(
+    tmp_path, target, declarations, shadow, width, converted
+):
+    source = (
+        HEADER
+        + declarations
+        + """
+namespace box {
+    """
+        + shadow
+        + """
+    inline uint pick(uint high) {
+        return uint(::a::Selected(high));
+    }
+    inline uint cast_word(uint high) {
+        return uint(static_cast<::a::Selected>(high));
+    }
+    inline uint layout_word() {
+        return uint(sizeof(::a::Selected) * 10 + alignof(::a::Selected));
+    }
+    inline uint item_word() { return uint(::a::Selected::item); }
+}
+kernel void run(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    out[0] = box::pick(in[0]);
+    out[1] = box::cast_word(in[0]);
+    out[2] = box::layout_word();
+    out[3] = box::item_word();
+}
+"""
+    )
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [9] * 5), ("I", [70003])], 1
+    )
+    assert result == [converted, converted, 11 * width, 7, 9]
+    assert inputs == [70003]

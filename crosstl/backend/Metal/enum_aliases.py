@@ -57,12 +57,12 @@ def _without_alias(code, masked, scopes, enums, match):
     """``code`` without the alias that ``match`` declares, or ``None`` when it has to stay."""
     name = match["name"] or match["other"]
     target = match["target"] or match["aliased"]
-    own = target.rpartition("::")[2].strip()
-    path, _qualified = _qualifier(
-        masked, match.end("target" if match["target"] else "aliased") - len(own)
-    )
+    path, separator, own = re.sub(r"\s+", "", target).rpartition("::")
     origin = scopes.namespace_at(match.start())
-    owner = scopes.resolve(path, origin) if path else _visible(enums[own], origin)
+    if not separator:
+        owner = _visible(enums[own], origin)
+    else:
+        owner = scopes.resolve(path, origin) if path else ""
     frame = scopes.innermost(match.start())
     if (
         name == own
@@ -75,7 +75,10 @@ def _without_alias(code, masked, scopes, enums, match):
     local = frame is not None and frame.namespace is None
     if _is_declared(masked[frame.start : frame.end] if local else masked, name):
         return None  # First comes the alias of a block in this one.
-    target = f"{owner}::{own}" if owner else own
+    target = (
+        f"{owner}::{own}" if owner or separator or _is_declared(masked, own) else own
+    )
+    first = owner.partition("::")[0]
     edits = [(match.start(), match.end(), "")]
     end = frame.end if local else len(masked)
     for use in re.compile(rf"(?<![\w.]){name}\b").finditer(masked, match.end(), end):
@@ -83,15 +86,19 @@ def _without_alias(code, masked, scopes, enums, match):
             continue
         qualifier, qualified = _qualifier(masked, use.start())
         place = scopes.namespace_at(use.start())
+        # The namespace named at the alias may be hidden at its use.
+        spelling = (
+            f"::{target}" if first and scopes.resolve(first, place) != first else target
+        )
         if not qualified:
             if local or not origin or f"{place}::".startswith(f"{origin}::"):
-                edits.append((use.start(), use.end(), target))
+                edits.append((use.start(), use.end(), spelling))
         elif not local and qualifier is not None:
             if (
                 scopes.resolve(qualifier, place) if qualifier != "::" else ""
             ) == origin:
                 start = _path_start(masked, use.start())
-                edits.append((start, use.end(), target))
+                edits.append((start, use.end(), spelling))
     for start, stop, text in reversed(edits):
         code = code[:start] + text + code[stop:]
     return code
