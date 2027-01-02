@@ -106,6 +106,7 @@ class MetalProgramRenderingMixin:
         self.scalar_alias_names = set()
         self.parameter_type_contexts = {}
         self.type_alias_enum_declarations = {}
+        self._global_type_contexts = {}
         self.alias_template_cache = {}
         self.alias_template_resolution_stack = []
         self.member_function_owners = MemberFunctionOwners(self)
@@ -522,6 +523,9 @@ class MetalProgramRenderingMixin:
                 previous_type_resolution_context = self.current_type_resolution_context
                 self.current_type_resolution_context = declaration_context
                 if isinstance(declaration_context, VariableNode):
+                    self._global_type_contexts[declaration_context.name] = (
+                        declaration_context
+                    )
                     self.validate_global_constructor_initialization(
                         declaration_context,
                         initialized=isinstance(glob, AssignmentNode),

@@ -147,3 +147,53 @@ def test_unknown_or_parenthesized_type_is_not_folded_to_a_size(operand):
         )
     )
     assert "metal_sizeof(" in code
+
+
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx"])
+def test_an_object_keeps_its_type_across_a_local_type_alias_and_block(tmp_path, target):
+    source = _source(
+        "using Word = uint; constant constexpr Word token = 17u;",
+        """
+        using Word = uchar;
+        float a = float(sizeof(token));
+        float b = 0, c = 0;
+        {
+            Word token = 3;
+            b = float(sizeof(token));
+            c = float(sizeof(::token));
+        }
+        return 1000 * a + 100 * b + 10 * c + float(sizeof(token));
+        """,
+    )
+    (values,) = kernel_values(tmp_path, source, target, [("f", [-1.0, 17.0])], 1)
+    assert values == [4144.0, 17.0]
+
+
+@pytest.mark.parametrize(
+    "declarations, expected",
+    [
+        ("using Word = uint; constant constexpr Word item[2] = {1u, 2u};", 8),
+        ("enum class Word : ushort { a }; constant constexpr Word item = Word::a;", 2),
+        ("struct Word { uint x; }; constant constexpr Word item = {7u};", 4),
+    ],
+)
+def test_a_qualified_global_has_its_namespaces_type(declarations, expected):
+    code = _render(
+        _source(
+            "namespace source {" + declarations + "}",
+            "using Word = uchar; Word item = 2; return float(sizeof(::source::item));",
+        )
+    )
+    assert f"return float({expected});" in code
+
+
+def test_global_object_declarations_are_replaced_for_each_program():
+    converter = MetalToCrossGLConverter()
+    for width, expected in [("uint", 4), ("ushort", 2)]:
+        source = _source(
+            f"using Word = {width}; constant constexpr Word token = 1;",
+            "using Word = uchar; return float(sizeof(::token));",
+        )
+        assert f"return float({expected});" in _render(source, converter)
+    local = _source("", "uchar token = 1; return float(sizeof(token));")
+    assert "return float(1);" in _render(local, converter)

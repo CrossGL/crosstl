@@ -425,10 +425,30 @@ class MetalIdentifierMixin:
         if operand_type is None:
             return None
 
-        # A structure-local alias names its target; any other operand type is resolved as written.
+        # A global object's type is bound where it is declared. A lexical
+        # binding of the same name still wins for unqualified operands.
+        if (
+            isinstance(operand, VariableNode)
+            and not getattr(operand, "vtype", None)
+            and isinstance(operand.name, str)
+            and self.global_variable_types.get(operand.name) == operand_type
+            and (
+                getattr(operand, "globally_qualified", False)
+                or not any(operand.name in scope for scope in self.identifier_maps[1:])
+            )
+        ):
+            declaration = getattr(self, "_global_type_contexts", {}).get(operand.name)
+            if declaration is not None:
+                with self._struct_declaration_scope(declaration):
+                    return self._render_operand_layout(
+                        expr, operator, operand, operand_type
+                    )
         local_alias = operand_type
         if operand_type in self.local_struct_type_aliases:
             local_alias = self.local_struct_type_aliases[operand_type]
+        return self._render_operand_layout(expr, operator, operand, local_alias)
+
+    def _render_operand_layout(self, expr, operator, operand, local_alias):
         resolved_type = self.resolve_type_alias(local_alias)
         array = declarator_array_parts(resolved_type)
         # A qualified alias may name a struct whose short name means
