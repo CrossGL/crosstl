@@ -11,7 +11,7 @@ from .. import ast as A
 from .argument_buffer_data import _type_names
 from .builtin_input_reads import _declared, _fresh, _program_names
 from .hub_types import iter_functions, iter_structs
-from .nested_stage_interfaces import assign, interface_type_names
+from .nested_stage_interfaces import assign, insert_struct_after, interface_type_names
 from .stage_varyings import int_literal
 
 __all__ = [
@@ -59,7 +59,7 @@ def receive_apart(program, structs, entry, parameter, received, value):
         if members:
             used = taken | {s.name for s in program.structs or []} | set(structs)
             other = A.StructNode(_fresh(f"Received{struct.name}", used), members)
-            _insert_after(program, struct, other)
+            insert_struct_after(program, struct, other)
             structs[other.name] = other
             taking = A.ParameterNode(fresh, A.NamedType(other.name))
             taking.attributes = list(parameter.attributes or [])
@@ -82,20 +82,6 @@ def _stores(place, value):
         assign(A.ArrayAccessNode(place, int_literal(index)), element)
         for index, element in enumerate(value)
     ]
-
-
-def _insert_after(program, struct, other):
-    stages = getattr(program, "stages", None) or {}
-    holders = [program.structs]
-    holders += [
-        getattr(stage, "local_structs", None) or []
-        for stage in (stages.values() if isinstance(stages, dict) else stages)
-    ]
-    for holder in holders:
-        for index, candidate in enumerate(holder):
-            if candidate is struct:
-                holder.insert(index + 1, other)
-                return
 
 
 def _containers(program, name):

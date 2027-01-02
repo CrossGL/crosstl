@@ -405,3 +405,56 @@ def test_an_output_that_is_assigned_as_an_array(tmp_path):
     metal = _translated(tmp_path, SIMPLE, 1, body, "")
     assert "V mesh_vertices[6];" in metal
     assert "set_vertex(vertex_index, mesh_vertices[vertex_index]);" in metal
+
+
+def test_shared_matrix_components_are_scalar_stores(tmp_path):
+    structures, threads, body, _, primitive = PROGRAMS["parts_of_a_matrix_in_threads"]
+    metal = _translated(tmp_path, structures, threads, body, primitive)
+    before, after = metal.split("threadgroup_barrier(")
+    # Rows 0 and 1 come from different invocations. Updating a component of
+    # a float3 can load and replace the entire column, losing another row.
+    shared = re.search(r"threadgroup (\w+) mesh_vertices\[6\];", before)
+    assert shared
+    fields = re.search(rf"struct {shared[1]} \{{(.*?)\}};", before, re.S)
+    assert "float m[2][3];" in fields[1]
+    assert "mesh_vertices[(t + 2) % 6].m[1][1]" in before
+    assert "mesh_vertices[t].m[1][0]" in before
+    for col in range(2):
+        assert f"m_{col} = float3(" in after
+        for row in range(3):
+            assert f".m[{col}][{row}]" in after
+
+
+def test_single_invocation_keeps_ordinary_mesh_matrices(tmp_path):
+    structures, threads, body, _, primitive = PROGRAMS["parts_of_a_matrix_and_an_array"]
+    metal = _translated(tmp_path, structures, threads, body, primitive)
+    assert "float2x3 m;" in metal
+    assert "float m[2][3];" not in metal
+    assert "threadgroup_barrier" not in metal
+
+
+def test_shared_scalar_storage_keeps_rectangular_matrix_dimensions(tmp_path):
+    body = (
+        "v[t].p = float4(t, 1, 2, 3);"
+        " v[(t + 2) % 6].m[1] = float3(t, 1, 2);"
+        " v[t].m[0] = float3(1, t, 3);"
+    )
+    structures = "struct VStorage { float k; };\n" + PARTS.replace(
+        "float3x2", "float2x3"
+    )
+    metal = _translated(tmp_path, structures, 6, body, "")
+    assert "threadgroup VStorage1 mesh_vertices[6];" in metal
+    assert "float m[3][2];" in metal
+    assert "m_2 = float2(mesh_value.m[2][0], mesh_value.m[2][1]);" in metal
+
+
+@pytest.mark.parametrize("read", ["float3x2 matrix = v[t].m;", "V whole = v[t];"])
+def test_shared_matrix_or_vertex_read_keeps_the_declared_type(tmp_path, read):
+    body = (
+        "v[t].p = float4(t, 1, 2, 3);"
+        " v[t].m[0] = float2(t, 1); v[t].m[1] = float2(t, 2); v[t].m[2] = float2(t, 3);"
+        " v[(t + 2) % 6].a[0] = float2(0, t); " + read
+    )
+    metal = _translated(tmp_path, PARTS, 6, body, "")
+    assert "threadgroup V mesh_vertices[6];" in metal
+    assert "float m[2][3];" not in metal

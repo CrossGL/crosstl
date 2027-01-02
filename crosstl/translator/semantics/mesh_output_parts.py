@@ -17,7 +17,7 @@ from .nested_stage_interfaces import assign, member_place
 from .rewrite import clone, is_pure, set_child
 from .stage_varyings import literal_int, member_type, type_name
 
-__all__ = ["name_flat_members"]
+__all__ = ["name_flat_members", "shared_matrix_storage", "read_shared_columns"]
 
 _STATEMENT_FIELDS = frozenset({"statements", "body", "then_branch", "else_branch"})
 
@@ -149,3 +149,75 @@ def _member_stores(element, value, parts, path, fresh):
                 )
             statements.append(assign(target, source))
     return A.BlockNode(statements)
+
+
+def shared_matrix_storage(slots, name, struct, fresh):
+    """Scalar storage for the matrices accessed exclusively as individual components.
+
+    Two invocations can write different rows of one vertex. A vector element
+    assignment may read and replace a whole column, overwriting another row.
+    Keep the original types for whole values and column operations.
+    """
+    matrices = {
+        m.name: member_type(m)
+        for m in struct.members
+        if isinstance(member_type(m), A.MatrixType)
+    }
+    if not matrices:
+        return None
+    parents = {id(n): (parent, field) for parent, field, _, n in slots}
+    used = set()
+    for element, field, _, node in slots:
+        if not isinstance(node, A.IdentifierNode) or node.name != name:
+            continue
+        if field != "array_expr" or not is_element(element, name):
+            return None
+        parent, field = parents[id(element)]
+        if not isinstance(parent, A.MemberAccessNode) or field != "object_expr":
+            return None
+        member = parent.member
+        if member not in matrices:
+            continue
+        current = parent
+        for _ in range(2):
+            current, field = parents[id(current)]
+            if not isinstance(current, A.ArrayAccessNode) or field != "array_expr":
+                del matrices[member]
+                break
+        else:
+            used.add(member)
+    matrices = {m: kind for m, kind in matrices.items() if m in used}
+    if not matrices:
+        return None
+    members = []
+    for member in struct.members:
+        kind = clone(member_type(member))
+        if member.name in matrices:
+            column = A.ArrayType(kind.element_type, int(kind.rows))
+            kind = A.ArrayType(column, int(kind.cols))
+        members.append(A.StructMemberNode(member.name, kind))
+    return A.StructNode(fresh(f"{struct.name}Storage"), members), matrices
+
+
+def read_shared_columns(copies, matrices):
+    """Assemble column vectors from scalar rows after the workgroup barrier."""
+    for statement in copies:
+        assignment = statement.expression
+        column = assignment.value
+        if not isinstance(column, A.ArrayAccessNode):
+            continue
+        member = column.array_expr
+        if (
+            not isinstance(member, A.MemberAccessNode)
+            or not isinstance(member.object_expr, A.IdentifierNode)
+            or member.member not in matrices
+        ):
+            continue
+        matrix = matrices[member.member]
+        rows = int(matrix.rows)
+        kind = A.VectorType(clone(matrix.element_type), rows)
+        components = [
+            A.ArrayAccessNode(clone(column), A.LiteralNode(i, A.PrimitiveType("int")))
+            for i in range(rows)
+        ]
+        set_child(assignment, "value", None, A.ConstructorNode(kind, components))

@@ -73,6 +73,7 @@ __all__ = [
     "copies_of",
     "flatten_nested_stage_interfaces",
     "interface_type_names",
+    "insert_struct_after",
     "member_place",
     "replace_returns",
     "split_member",
@@ -225,6 +226,21 @@ def _move(place, attribute, distance, target):
         _refuse(place, "is an array of arrays or matrices", target)
     base, index = re.fullmatch(r"(.*?)(\d*)", name).groups()
     attribute.name = f"{base}{int(index or 0) + distance}"
+
+
+def insert_struct_after(program, struct, other):
+    """Declare a companion structure in the scope of the original, including stage-local types."""
+    stages = getattr(program, "stages", None) or {}
+    holders = [program.structs]
+    holders += [
+        getattr(stage, "local_structs", None) or []
+        for stage in (stages.values() if isinstance(stages, dict) else stages)
+    ]
+    for holder in holders:
+        for index, candidate in enumerate(holder):
+            if candidate is struct:
+                holder.insert(index + 1, other)
+                return
 
 
 def stage_interfaces(program, target):
@@ -489,17 +505,7 @@ class StageInterfaces:
         return self.flat[struct.name]
 
     def _insert_after(self, struct, flat):
-        stages = getattr(self.program, "stages", None) or {}
-        holders = [self.program.structs]
-        holders += [
-            getattr(stage, "local_structs", None) or []
-            for stage in (stages.values() if isinstance(stages, dict) else stages)
-        ]
-        for holder in holders:
-            for index, candidate in enumerate(holder):
-                if candidate is struct:
-                    holder.insert(index + 1, flat)
-                    return
+        insert_struct_after(self.program, struct, flat)
 
     def finish(self):
         """Hand the inputs that became locals to the helpers that read them, and release the flattened structures."""

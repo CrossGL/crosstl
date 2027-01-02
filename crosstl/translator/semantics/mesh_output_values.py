@@ -50,8 +50,12 @@ from .mesh_output_order import (
     _uint,
     _write_out_helpers,
 )
-from .mesh_output_parts import name_flat_members
-from .nested_stage_interfaces import copies_of, stage_interfaces
+from .mesh_output_parts import (
+    name_flat_members,
+    read_shared_columns,
+    shared_matrix_storage,
+)
+from .nested_stage_interfaces import copies_of, insert_struct_after, stage_interfaces
 from .rewrite import clone, set_child
 from .single_exit import single_exit_body
 from .stage_varyings import (
@@ -187,6 +191,7 @@ class _Mesh:
         self.function = stage.entry_point
         self.fresh = FreshNames(program)
         self.is_single = _has_one_invocation(stage)
+        self.shared_matrices = {}
         self.outputs = {
             role: parameter
             for role, parameter in _outputs(self.function).items()
@@ -374,16 +379,26 @@ class _Mesh:
         declared, copies = [], []
         for role, parameter in outputs:
             values = self.fresh(f"mesh_{role}")
-            for parent, field, key, node in list(slots_under(body)):
-                if isinstance(node, A.IdentifierNode) and node.name == parameter.name:
-                    set_child(parent, field, key, _name(values))
+            slots = list(slots_under(body))
             qualifiers = [] if self.is_single else ["groupshared"]
             kind = clone(parameter.param_type)
-            declared.append(A.VariableNode(values, kind, qualifiers=qualifiers))
             index = self.fresh(f"{_ROLES[role]}_index")
-            copy = _store(
-                _element(parameter.name, _name(index)), _element(values, _name(index))
-            )
+            element = _element(values, _name(index))
+            if self.target == "metal" and not self.is_single:
+                struct = self.structs[_element_name(parameter)]
+                storage = shared_matrix_storage(
+                    slots, parameter.name, struct, self.fresh
+                )
+                if storage:
+                    stored, matrices = storage
+                    insert_struct_after(self.program, struct, stored)
+                    kind.element_type = A.NamedType(stored.name)
+                    self.shared_matrices[id(element)] = stored.name, matrices
+            for parent, field, key, node in slots:
+                if isinstance(node, A.IdentifierNode) and node.name == parameter.name:
+                    set_child(parent, field, key, _name(values))
+            declared.append(A.VariableNode(values, kind, qualifiers=qualifiers))
+            copy = _store(_element(parameter.name, _name(index)), element)
             copies.append(_for_each(index, clone(parameter.param_type.size), [copy]))
         if not self.is_single:
             copies = [_call("workgroupBarrier"), *self.shared_out(copies)]
@@ -442,12 +457,16 @@ class _Mesh:
                 ):
                     continue
                 stored, before = self.fresh("mesh_stored"), []
+                storage, matrices = self.shared_matrices.get(id(value), (name, None))
                 if not isinstance(value, A.IdentifierNode):
                     local = self.fresh("mesh_value")
-                    before.append(A.VariableNode(local, A.NamedType(name), value))
+                    before.append(A.VariableNode(local, A.NamedType(storage), value))
                     value = _name(local)
                 before.append(A.VariableNode(stored, A.NamedType(flat)))
-                before += copies_of(value.name, stored, places)
+                copies = copies_of(value.name, stored, places)
+                if matrices:
+                    read_shared_columns(copies, matrices)
+                before += copies
                 block = A.BlockNode([*before, _store(target, _name(stored))])
                 set_child(parent, field, key, block)
             interfaces.release_members()
