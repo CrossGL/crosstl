@@ -121,6 +121,7 @@ from . import (
     hlsl_barrier,
     hlsl_multisample,
     hlsl_texels,
+    hlsl_texture_table,
     lanes,
     lowering,
     memory_fences,
@@ -1510,6 +1511,7 @@ def _case(
     out_init=None,
     paired=None,
     bit_query=None,
+    texture_slot=None,
     slots=None,
     omitted_input=False,
     word_reference=None,
@@ -1617,6 +1619,7 @@ def _case(
         out_count=out_count,
         out_init=out_init,
         writable_inputs=receiver.writable_inputs if receiver else (),
+        d3d12_texture_slot=texture_slot,
         d3d12_queue=(
             receiver.uav(identity.endswith("-translated"))
             if language == "hlsl" and isinstance(receiver, CounterProbe)
@@ -2104,6 +2107,15 @@ def _execute(
             )
         read_again = alternate_read(result, runtime) if via_spirv else None
         extra = None
+        texture_table = hlsl_texture_table.accepts(result, runtime)
+        if texture_table:
+            launches = hlsl_texture_table.readbacks(
+                names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            if launches is None:
+                skipped[index] = "cannot verify the HLSL texture array selector"
+                continue
+            (data, word_reference), extra = launches
         if read_again:
             payload = read_again.inputs()
             reference = None
@@ -2271,6 +2283,12 @@ def _execute(
             if role == "translated" and index in rebound:
                 continue
             identity = f"{index:05d}-{role}"
+            texture_slot = None
+            if texture_table:
+                # DirectX output places the SRV after the two storage buffers.
+                texture_slot = (
+                    2 if role == "translated" and result.direction == "output" else 4
+                )
             view = write
             if (
                 role == "translated"
@@ -2294,6 +2312,7 @@ def _execute(
                 out_init=out_init,
                 paired=paired if role == "native" else None,
                 bit_query=bit_query if role == "native" else None,
+                texture_slot=texture_slot,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=omitted in (role, "both"),
                 word_reference=word_reference if role == "native" else None,
@@ -2357,6 +2376,8 @@ def _execute(
                 # Reuse the exact modules and bindings, retaining the entire
                 # first dispatch. Only the native shader supplies a reference.
                 prefix = "texels" if typed else "halfway"
+                if texture_table:
+                    prefix = "descriptor"
                 if read_again:
                     prefix = (
                         "bytes" if read_again.byte_offset is not None else "dimensions"
@@ -2365,10 +2386,12 @@ def _execute(
                 second = f"{prefix}-{identity}"
                 supplemental.setdefault(length, {})[identity] = second
                 payload, reference = extra
-                if typed or read_again:
+                if typed or read_again or texture_table:
                     # Both launches must use the same compiled source. Verify
-                    # every uploaded buffer on each launch.
-                    assembly = runner.digest(text.encode())
+                    # the emitted bytes including Windows newlines, and each upload.
+                    assembly = runner.digest(
+                        path.read_bytes() if texture_table else text.encode()
+                    )
                     for key, buffers in ((identity, data), (second, payload)):
                         receipts[key] = {
                             "sourceSHA256": assembly,
@@ -2385,16 +2408,19 @@ def _execute(
                         outputs,
                         group,
                         slots=case.slots,
+                        texture_slot=texture_slot,
                         word_reference=reference if role == "native" else None,
                         receiver=read_again,
                         allow_zero_sign=not read_again
                         and not typed
+                        and not texture_table
                         and not nearest_even.PRESERVES_ZERO.search(text),
                     )
                 )
                 environments[second] = environments[identity]
         if (
-            index in rebound
+            texture_table
+            or index in rebound
             or checked_layout
             or heap
             or sample_query
@@ -2444,7 +2470,7 @@ def _execute(
     ]
     for length, launches in supplemental.items():
         records = nearest_even.combine(
-            records, outputs, launches, length, receipts=receipts
+            records, outputs, launches, length, receipts=receipts, runtime=runtime
         )
     if repeats:
         records = gles_vulkan.combine(records, outputs, repeats)
@@ -2612,6 +2638,14 @@ def _judge(
             return replace(
                 result, unrun=f"the translation did not run (harness-error)\n{rebound}"
             )
+    if not via_spirv and hlsl_texture_table.accepts(result, "d3d12-warp"):
+        if translated["outcome"] == "interface-changed":
+            return replace(result, unrun=_unran("the translation", translated))
+        if (
+            translated["outcome"] == "preserved"
+            and native["execution"]["device"] != translated["execution"]["device"]
+        ):
+            return replace(result, unrun="conflicting texture table devices")
     if glsl_exchange:
         host = "opengl-llvmpipe" if desktop else "vulkan-lavapipe"
         for role, record in (("native", native), ("translated", translated)):

@@ -82,7 +82,9 @@ def alternate(feature, names, data, threads, words, unwritten):
     return (payload,), reference
 
 
-def combine(records, outputs, repeats, length, *, receipts=None):
+def combine(
+    records, outputs, repeats, length, *, receipts=None, runtime="vulkan-lavapipe"
+):
     """Require two complete readbacks per role, preserving a failed dispatch verbatim."""
     import numpy as np
 
@@ -99,7 +101,7 @@ def combine(records, outputs, repeats, length, *, receipts=None):
             if len(cases[key]) != 1:
                 break
             record = cases[key][0]
-            if record.get("runtime") != "vulkan-lavapipe":
+            if record.get("runtime") != runtime:
                 break
             if record["outcome"] in {"preserved", "diverged"} and (
                 key not in outputs
@@ -124,7 +126,7 @@ def combine(records, outputs, repeats, length, *, receipts=None):
             if record["outcome"] != "preserved":
                 yield {**record, "case": first}
                 break
-            if not workgroup_barrier.verified(record, key, "vulkan-lavapipe"):
+            if not workgroup_barrier.verified(record, key, runtime):
                 break
         else:
             outputs[first] = np.concatenate((outputs[first], outputs.pop(second)))

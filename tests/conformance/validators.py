@@ -164,6 +164,10 @@ def _hlsl(path, output, entry, config, profile, *, dxil_barrier=None):
     )
     if cbvs:
         reflection["cbvs"] = cbvs
+    if dump.status == "accepted" and "unbounded" in dump.log:
+        from .directx_texture_table import reflected_slot
+
+        reflection["boundedTextureSlot"] = reflected_slot(dump.log)
     dump = replace(dump, log=dump.log[-6000:])
     if dump.status != "accepted":
         return [
