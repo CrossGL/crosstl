@@ -8,6 +8,7 @@ from crosstl.backend.HIP.HipLexer import TOKENS as HIP_TOKENS
 from crosstl.backend.HIP.HipLexer import Token
 from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.refusals import OpenCLSyntaxError
+from crosstl.translator.token_dispatch import ordered_pattern_dispatch
 
 from .preprocessor import OpenCLPreprocessor
 
@@ -165,7 +166,7 @@ class OpenCLLexer:
                 max_expansion_depth=max_expansion_depth,
             )
             code = preprocessor.preprocess(code, file_path=file_path)
-        self._token_patterns = [(name, re.compile(pattern)) for name, pattern in TOKENS]
+        self._token_dispatch = ordered_pattern_dispatch(TOKENS)
         self.code = code
         self._length = len(code)
         self.reserved_keywords = KEYWORDS
@@ -269,12 +270,14 @@ class OpenCLLexer:
         self.column = len(text.rsplit("\n", 1)[1]) + 1
 
     def _next_token(self, pos: int):
-        for token_type, pattern in self._token_patterns:
-            match = pattern.match(self.code, pos)
-            if match:
-                text = match.group(0)
-                return match.end(), token_type, text
-        return None
+        # Keep table precedence, including OpenCL literals and the atom_ aliases.
+        if pos >= self._length:
+            return None
+        result = self._token_dispatch.match(self.code, pos)
+        if result is None:
+            return None
+        token_type, match = result
+        return match.end(), token_type, match.group(0)
 
 
 def parse_opencl_code(code: str, file_path=None):
