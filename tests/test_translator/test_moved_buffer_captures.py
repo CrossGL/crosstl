@@ -146,3 +146,86 @@ def test_buffer_builtins_access_the_current_element(tmp_path):
         values,
         [-7, 19, -1],
     ]
+
+
+_HELPER_MOVES = """shader Probe {
+    compute {
+        layout(local_size_x=1, local_size_y=1, local_size_z=1) in;
+        buffer int* source;
+        buffer int* dest;
+        int fetch() {
+            device int* old = source;
+            source += 1;
+            return old[0];
+        }
+        void store() { dest[0] = fetch(); dest += 1; }
+        void main() {
+            store();
+            store();
+            dest[0] = source[0];
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "advance", ["source += 1;", "source++;", "source = source + 1;"]
+)
+def test_helper_only_moves_propagate_through_calls(tmp_path, advance):
+    source = _HELPER_MOVES.replace("source += 1;", advance)
+    code = _translate(tmp_path, source)
+    assert "inout int source_passed" in code
+    assert "inout int dest_passed" in code
+    values = [-7, 12, 19, 31]
+    assert _execute(tmp_path, code, [("i", values), ("i", [-1] * 4)]) == [
+        values,
+        [-7, 12, 19, -1],
+    ]
+
+
+def test_helper_can_pass_a_capture_to_an_inout_pointer():
+    source = _HELPER_MOVES.replace(
+        "int fetch()", "void move(inout device int* p) { p += 1; } int fetch()"
+    ).replace("source += 1;", "move(source);")
+    program = parse(source)
+    memory_pointers._point_moved_buffers(program)
+    stage = next(iter(program.stages.values()))
+    assert [s.name for s in stage.entry_point.body.statements[:2]] == [
+        "dest_moved",
+        "source_moved",
+    ]
+
+
+def test_uncalled_and_shadowed_moves_do_not_create_a_capture():
+    program = parse("""shader Probe {
+        compute {
+            buffer int* source;
+            buffer int* dest;
+            void unused() { source += 1; }
+            int readAt(uint i) {
+                int value = source[i];
+                { int source = 0; source++; value += source; }
+                return value;
+            }
+            void store(int source) { source++; dest[0] = source; }
+            void main() { store(readAt(0u)); }
+        }
+    }""")
+    memory_pointers._point_moved_buffers(program)
+    stage = next(iter(program.stages.values()))
+    assert len(stage.entry_point.body.statements) == 1
+    assert [len(f.parameters) for f in stage.local_functions] == [0, 1, 1]
+
+
+def test_helper_only_updates_leave_multiple_entries_alone():
+    program = parse(
+        _HELPER_MOVES.replace(
+            "shader Probe {", "shader Probe { vertex { void main() {} }"
+        )
+    )
+    memory_pointers._point_moved_buffers(program)
+    vertex, compute = program.stages.values()
+    assert not vertex.entry_point.body.statements
+    assert len(compute.entry_point.body.statements) == 3
+    assert all(not f.parameters for f in compute.local_functions)
