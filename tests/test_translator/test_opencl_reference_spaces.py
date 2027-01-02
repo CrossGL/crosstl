@@ -702,3 +702,69 @@ def test_hidden_array_parameter_keeps_function_and_type_visible(
     )
     assert code.count("int reader(int p_value_[2])") == 2
     _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_buffer_array_copy_preserves_qualifiers_and_index(tmp_path, saved):
+    code = _opencl(
+        tmp_path,
+        """#version 450
+        layout(local_size_x=1) in;
+        struct Slot { int p[2]; };
+        layout(std430, binding=0) readonly volatile buffer Inp { Slot a[]; };
+        layout(std430, binding=1) buffer Outp { Slot b[]; };
+        int readValue(int q[2]) { return q[0]; }
+        void grow(inout int q[2], int x) { q[1] += x; }
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            int x = readValue(a[i].p);
+            grow(b[i++].p, x);
+        }""",
+        "opengl",
+        saved=saved,
+    )
+    assert "__global const volatile int src[2]" in code
+    assert "__global int dst[2]" in code
+    assert (
+        "#if defined(POCL_DEVICE_ADDRESS_BITS) && defined(__clang__)\n"
+        "__attribute__((noinline))\n#endif\nvoid cgl_store_argument_2_int" in code
+    )
+    assert code.count("__attribute__((noinline))") == 1
+    assert code.count("i++") == 1
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("qualifier", ["device", "storage"])
+def test_explicit_pointer_to_buffer_member_stays_direct(tmp_path, qualifier):
+    code = _opencl(
+        tmp_path,
+        f"""shader Program {{
+            struct Cell {{ int p[2]; }};
+            compute {{
+                layout(local_size_x=1, local_size_y=1, local_size_z=1) in;
+                buffer Cell* result;
+                void change(inout {qualifier} int p[2]) {{ p[0] = 5; }}
+                void main() {{ change(result[0].p); }}
+            }}
+        }}""",
+    )
+    assert "change(result[0].p)" in code
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize(
+    ("access", "reason"),
+    [("readonly", "read-only"), ("volatile", "discard volatile")],
+)
+def test_buffer_array_write_cannot_bypass_qualifiers(tmp_path, access, reason):
+    with pytest.raises(ValueError, match=reason):
+        _opencl(
+            tmp_path,
+            f"""#version 450
+            layout(local_size_x=1) in;
+            struct Cell {{ int p[2]; }};
+            layout(std430, binding=0) {access} buffer Output {{ Cell a[]; }};
+            void setValue(inout int p[2]) {{ p[0] = 5; }}
+            void main() {{ setValue(a[0].p); }}""",
+            "opengl",
+        )

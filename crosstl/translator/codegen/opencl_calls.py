@@ -23,7 +23,7 @@ __all__ = ["OpenCLCallMixin"]
 class OpenCLCallMixin:
     """Renders calls of program functions and the variables they need."""
 
-    def temporary(self, node, role, t, *, private_array_address=False):
+    def temporary(self, node, role, t, *, array_address=""):
         """A variable of the function being written that serves ``node`` alone."""
         key = (id(node), role)
         if key not in self.temporaries:
@@ -31,9 +31,9 @@ class OpenCLCallMixin:
             name = f"cgl_{role}{len(self.temporaries)}"
             # An array parameter already decays to a pointer to its first
             # element. Parentheses keep the inner dimensions of a row.
-            if private_array_address:
+            if array_address:
                 # Qualify the array storage, even when each element is itself a pointer.
-                decl = declaration(t.element, f"__private (*{name})")
+                decl = declaration(t.element, f"{array_address} (*{name})")
             else:
                 decl = declaration(t, name)
             self.temporaries[key] = (name, decl, node)
@@ -86,17 +86,10 @@ class OpenCLCallMixin:
                         after,
                         parameter=source_name,
                     )
-                # A written value parameter already has a copy in the callee.
-                # Explicit pointers and shared storage retain their own rules.
-                if t.kind == "array" and mode != "copy":
-                    captured = self._captures_private(name, argument)
-                    if captured or (
-                        mode == "in"
-                        and self._overlaps_output(name, argument, arguments)
-                    ):
-                        text = self._array_argument(
-                            argument, text, t, mode, before, after
-                        )
+                if t.kind == "array":
+                    text = self._array_argument(
+                        name, arguments, index, text, before, after
+                    )
                 texts.append(text)
         for resource in self.captures[name]:
             texts.append(self._captured_argument(name, resource))
@@ -134,18 +127,37 @@ class OpenCLCallMixin:
             for (source, _, t, mode), other in zip(parameters, arguments)
         )
 
-    def _array_argument(self, argument, text, t, mode, before, after):
-        """Snapshot a private array that the callee can access through another path."""
-        helper = self.array_copy_helper(t)
+    def _array_argument(self, name, arguments, index, text, before, after):
+        """Pass an independent array value when aliasing or address spaces require it."""
+        argument = arguments[index]
+        _, _, t, mode = self.signatures[name][1][index]
+        root = root_name(argument)
+        symbol = self.lookup(root) if root is not None else None
+        buffer = symbol is not None and symbol.kind == "buffer"
+        if not buffer:
+            # Written inputs already have a private copy inside the callee.
+            if mode == "copy" or not (
+                self._captures_private(name, argument)
+                or (mode == "in" and self._overlaps_output(name, argument, arguments))
+            ):
+                return text
+
+        # A fixed-size array in a buffer cannot decay to a private pointer.
+        # Cross the address-space boundary only for the actual buffer member.
         copy = self.temporary(argument, "argument", t)
-        if mode != "in":
-            # Locate the destination once, even for an indexed subarray.
-            saved = self.temporary(argument, "address", t, private_array_address=True)
+        if mode in ("out", "inout"):
+            space = "__global" if buffer else "__private"
+            saved = self.temporary(argument, "address", t, array_address=space)
             before.append(f"{saved} = {text}")
-            after.append(f"{helper}({saved}, {copy})")
+            write = self.array_copy_helper(t, "store" if buffer else "copy")
+            after.append(f"{write}({saved}, {copy})")
             text = saved
         if mode != "out":
-            before.append(f"{helper}({copy}, {text})")
+            op = "copy"
+            if buffer:
+                op = "load_volatile" if symbol.type.volatile else "load"
+            read = self.array_copy_helper(t, op)
+            before.append(f"{read}({copy}, {text})")
         return copy
 
     def _pointer_reference(self, argument, text, t, before):
