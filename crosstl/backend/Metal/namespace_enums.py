@@ -19,7 +19,7 @@ import re
 
 from .enum_declarations import namespace_enums
 from .name_patterns import any_name
-from .struct_homonyms import _qualifier, _Scopes
+from .struct_homonyms import _path_edit, _qualified_path, _Scopes
 from .text_scanners import mask_comments_and_literals
 
 __all__ = ["unqualified_enumerations"]
@@ -53,15 +53,14 @@ def unqualified_enumerations(code: str) -> str:
         return code
     edits = []
     for match in re.finditer(rf"::\s*(?P<name>{any_name(spellings)})(?!\w)", masked):
-        qualifier, _qualified = _qualifier(masked, match.start("name"))
+        qualifier, start = _qualified_path(masked, match.start("name"))
         if not qualifier:
             continue
         origin = scopes.namespace_at(match.start())
         namespace = scopes.resolve(qualifier, origin)
         spelling = spellings[match["name"]].get(namespace)
         if spelling is not None:
-            start = _qualifier_start(masked, match.start())
-            edits.append((start, match.end(), spelling))
+            edits.append(_path_edit(masked, start, match.end(), spelling))
     for start, end, spelling in reversed(edits):
         code = code[:start] + spelling + code[end:]
     return code
@@ -73,12 +72,3 @@ def _is_declared(masked, name, qualified):
         return False
     declared = rf"\b(?!(?:return|else|case|class|struct|enum)\b){_IDENT}[\s*&]+{name}\s*[=;,)\[({{]"
     return re.search(declared, masked) is not None
-
-
-def _qualifier_start(masked, end):
-    """Where the path ``::a::b`` that ends at ``end`` starts."""
-    path = re.search(
-        rf"(?:(?<!\w)|::\s*)(?:{_IDENT}\s*::\s*)*{_IDENT}\s*\Z",
-        masked[max(0, end - 500) : end],
-    )
-    return end - len(path.group())

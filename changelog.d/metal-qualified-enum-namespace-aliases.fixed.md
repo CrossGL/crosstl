@@ -1,0 +1,1 @@
+Qualified Metal enum constructors now follow namespace aliases to the original integer type. An inner alias can hide an outer one without changing earlier references or explicitly global paths. The importer also preserves the `return` or `using` before a qualified enum name.

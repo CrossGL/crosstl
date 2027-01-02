@@ -93,6 +93,21 @@ class EnumFunctions:
             pending.extend(self._qualified_imports(name, position))
         return targets
 
+    def qualified_members(self, name: str, offset: int) -> set[str]:
+        """Find the declarations behind a qualified name before flattening namespaces."""
+        targets = self.visible_targets([name], offset, True)
+        found = {
+            target
+            for target, at in targets.items()
+            if target in self.enums and self.enums[target] <= at
+        }
+        found.update(
+            target
+            for (target, _), position in self.functions.items()
+            if target in targets and position <= targets[target]
+        )
+        return found
+
     def lookup(self, groups, names, offset, *, qualified):
         """Match visible overloads. An empty group ends lookup at an enum."""
         targets = self.visible_targets(names, offset, qualified)

@@ -217,3 +217,32 @@ kernel void run(device uint* out [[buffer(0)]], const device uint* in [[buffer(1
     )
     assert result == [4467, 70003, 9]
     assert inputs == [70003]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_global_enum_paths_preserve_return_and_using(tmp_path, target):
+    source = """
+#include <metal_stdlib>
+using namespace metal;
+namespace ops {
+    enum class Word : ushort { item = 7 };
+    enum Plain : uint { value = 11 };
+    using Alias = Word;
+}
+inline ops::Word make(uint x) { return ::ops::Word(x); }
+inline ops::Word via_alias(uint x) { return::ops::Alias(x); }
+inline uint via_import(uint x) { using ::ops::Word; return uint(Word(x)); }
+inline uint plain() { return::ops::value; }
+kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    uint x = in[0];
+    out[0] = uint(make(x));
+    out[1] = uint(via_alias(x + 1u));
+    out[2] = via_import(x + 2u);
+    out[3] = plain();
+}
+"""
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [42] * 5), ("I", [70003])], 1
+    )
+    assert result == [4467, 4468, 4469, 11, 42]
+    assert inputs == [70003]

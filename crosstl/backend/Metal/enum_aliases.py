@@ -12,7 +12,7 @@ import re
 
 from .enum_declarations import namespace_enums
 from .name_patterns import any_name
-from .struct_homonyms import _qualifier, _Scopes
+from .struct_homonyms import _path_edit, _qualified_path, _Scopes
 from .text_scanners import mask_comments_and_literals
 
 __all__ = ["name_aliased_enumerations"]
@@ -90,7 +90,7 @@ def _without_alias(code, masked, scopes, enums, match):
     for use in re.compile(rf"(?<![\w.]){name}\b").finditer(masked, match.end(), end):
         if masked[: use.start()].endswith("->"):
             continue
-        qualifier, qualified = _qualifier(masked, use.start())
+        qualifier, start = _qualified_path(masked, use.start())
         place = scopes.namespace_at(use.start())
         # The namespace named at the alias may be hidden at its use.
         spelling = (
@@ -106,15 +106,14 @@ def _without_alias(code, masked, scopes, enums, match):
                 )
             if hidden:
                 spelling = f"static_cast<{spelling}>"
-        if not qualified:
+        if start == use.start():
             if local or not origin or f"{place}::".startswith(f"{origin}::"):
                 edits.append((use.start(), use.end(), spelling))
         elif not local and qualifier is not None:
             if (
                 scopes.resolve(qualifier, place) if qualifier != "::" else ""
             ) == origin:
-                start = _path_start(masked, use.start())
-                edits.append((start, use.end(), spelling))
+                edits.append(_path_edit(masked, start, use.end(), spelling))
     for start, stop, text in reversed(edits):
         code = code[:start] + text + code[stop:]
     return code
@@ -127,13 +126,6 @@ def _visible(namespaces, origin):
         if "::".join(parts[:depth]) in namespaces:
             return "::".join(parts[:depth])
     return None
-
-
-def _path_start(masked, end):
-    path = re.search(
-        rf"(?:::\s*)?(?:{_IDENT}\s*::\s*)+\Z|::\s*\Z", masked[max(0, end - 500) : end]
-    )
-    return end - len(path.group())
 
 
 def _alias_target(masked, scopes, name, owner, origin, position):
