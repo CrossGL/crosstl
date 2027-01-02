@@ -854,6 +854,17 @@ jobs:
           tests/coverage/test_rust_glam.py::test_only_output_addressing_is_removed_from_matrix_semantics
           tests/coverage/test_rust_glam.py::test_glam_translation_in_the_last_column_reaches_lavapipe
 
+      - name: Check Rust triangle hit stages on lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_vulkan_rust_triangles.py
+
   metal:
     name: Coverage (Metal)
     needs: plan

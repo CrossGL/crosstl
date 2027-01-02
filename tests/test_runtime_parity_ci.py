@@ -75,6 +75,30 @@ def test_rust_matrix_installs_both_drivers_and_draws_before_measuring():
     ]
 
 
+def test_rust_triangle_checks_use_the_matrix_toolchain_after_upload():
+    workflow = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    rust = workflow["jobs"]["rust"]
+    steps = rust["steps"]
+    check = _step(rust, "Check Rust triangle hit stages on lavapipe")
+    measure = _step(rust, "Measure the translation matrix")
+    upload = next(s for s in steps if s.get("with", {}).get("name") == "coverage-rust")
+    assert steps.index(measure) < steps.index(upload) < steps.index(check)
+    assert check["if"] == measure["if"]
+    assert check["timeout-minutes"] == 3 and not check.get("continue-on-error")
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    assert check["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
+    assert check["run"].split() == [
+        "python",
+        "-m",
+        "tools.pytest_required",
+        "-q",
+        "-rs",
+        "tests/coverage/test_vulkan_rust_triangles.py",
+    ]
+
+
 def test_rust_matrix_runs_the_wgsl_reference_and_checks_a_mutated_translation():
     workflow = yaml.safe_load(
         WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
