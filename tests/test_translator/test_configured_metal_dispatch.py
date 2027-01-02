@@ -13,9 +13,11 @@ _KERNEL = """\
 using namespace metal;
 template<typename T>
 kernel void report_width(device T* output [[buffer(0)]],
-                         uint index [[thread_position_in_grid]],
+                         uint3 index [[thread_position_in_grid]],
+                         uint3 grid [[threads_per_grid]],
                          uint3 size [[threads_per_threadgroup]]) {
-    output[index + 1u] = T(size.x + 100u * size.y + 10000u * size.z);
+    uint offset = index.x + grid.x * (index.y + grid.y * index.z);
+    output[offset + 1u] = T(size.x + 100u * size.y + 10000u * size.z);
 }
 template [[host_name("report_float")]] [[kernel]]
 decltype(report_width<float>) report_width<float>;
@@ -119,7 +121,9 @@ def test_metal_selected_variants_preserve_launch_identity_and_dispatch(tmp_path)
         assert "rule" not in entry
         outputs.add((tmp_path / artifact["path"]).read_text(encoding="utf-8"))
     (output,) = outputs
-    assert "[[threads_per_threadgroup]]" in output
+    assert "uint3 index [[thread_position_in_grid]]" in output
+    assert "uint3 grid [[threads_per_grid]]" in output
+    assert "uint3 size [[threads_per_threadgroup]]" in output
     assert "numthreads" not in output and "local_size_" not in output
 
     units = list(_load(tmp_path, manifest))
@@ -196,18 +200,19 @@ def test_metal_configured_variants_execute(tmp_path):
     from tests.runtime_helpers import _validate
     from tests.test_translator.test_native_loader_dispatch_integration import _executor
 
-    _, manifest = _translate(tmp_path, _VARIANTS)
+    sizes = {"w32": [32, 1, 1], "w64": [64, 1, 1], "tile": [8, 2, 3]}
+    variants = _VARIANTS + "\n[project.variants.tile]\nworkgroup_size = [8, 2, 3]\n"
+    _, manifest = _translate(tmp_path, variants)
     units = list(_load(tmp_path, manifest))
-    assert len(units) == 2
+    assert len(units) == len(sizes)
+    assert {variant for variant, _, _ in units} == set(sizes)
     executor = _executor("metal")
     try:
         for variant, descriptor, package in units:
             work = tmp_path / variant
             work.mkdir()
             _validate(package / descriptor["artifact"]["packagePath"], work, "metal")
-            request, name, expected = _request(
-                descriptor, package, [int(variant[1:]), 1, 1]
-            )
+            request, name, expected = _request(descriptor, package, sizes[variant])
             assert executor.is_available(request).available
             result = executor.run(request)
             assert result.status == "ok", result.details
