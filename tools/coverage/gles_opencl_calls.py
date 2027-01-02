@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from . import gles_opencl_ids as ids
 from .model import DirectCompute, Feature
 
 MISMATCH = "native OpenCL helper result differs from the expected output"
@@ -16,13 +17,18 @@ GROUPS = {
         "OpFunctionCall OpAccessChain StorageClass.StorageBuffer"
     ),
 }
-_HELPERS = {"invocation-id-in-helper", "buffer-in-helper", "buffer-element-argument"}
+WORKGROUPS = {name for name in ids.BUILTINS if name.endswith("-in-helper")}
+_HELPERS = {
+    "invocation-id-in-helper",
+    "buffer-in-helper",
+    "buffer-element-argument",
+} | WORKGROUPS
 
 
 def category(name):
     if name == "compute":
         return "stage"
-    if name == "invocation-id-in-helper":
+    if name == "invocation-id-in-helper" or name in WORKGROUPS:
         return "compute"
     return "resource"
 
@@ -33,10 +39,14 @@ def direct(feature):
 
 
 def checked(name, group):
-    return isinstance(name, str) and name in _HELPERS and group == GROUPS[name]
+    return (
+        isinstance(name, str)
+        and name in _HELPERS
+        and group == (ids.BUILTINS if name in WORKGROUPS else GROUPS)[name]
+    )
 
 
-def accepts(row, _kernel):
+def accepts(row, kernel):
     from .execution import THREADS
 
     f = row.feature
@@ -57,6 +67,25 @@ def accepts(row, _kernel):
         return False
     native, translated = row.sources
     # The runner retains the exact native kernel accepted by Clang.
+    if f.name in WORKGROUPS:
+        if (
+            not row.direct
+            or not isinstance(native, str)
+            or not row.direct.companion
+            or len(row.direct.companion) != 2
+        ):
+            return False
+        second = row.direct.companion
+        target = "probe" if row.direction == "input" else "compute_main"
+        return (
+            row.direct == DirectCompute(f, native, second)
+            and second[0] == ids.larger_group(row.direct, "opencl")
+            and all(
+                ids.bounded_helper(text, kernel, wide=wide, entry_name=entry)
+                for wide, pair in ((False, row.sources), (True, second))
+                for text, entry in zip(pair, ("probe", target))
+            )
+        )
     if row.direct != DirectCompute(f, native):
         return False
     if f.name == "buffer-element-argument":

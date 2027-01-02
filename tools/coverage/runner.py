@@ -18,6 +18,7 @@ from . import (
     execution,
     gles_extensions,
     gles_opencl_calls,
+    gles_opencl_ids,
     glsl_fences,
     linking,
     lowering,
@@ -580,6 +581,39 @@ def _check_glsl_fence(result: Result, text: str, *, native: bool) -> Result | No
     )
 
 
+def _opencl_workgroup(direct: DirectCompute, direction: str) -> DirectCompute:
+    """Keep the original checked row and independently port the 4 by 2 program."""
+    f = direct.feature
+    native = gles_opencl_ids.larger_group(direct, "opencl")
+    if not native:
+        return replace(direct, error="missing workgroup layout or address")
+    _keep(f, direction, "opencl", "workgroup.cl", native)
+    check = _validated("opencl", native, "compute", "probe")
+    if not check.accepted:
+        return replace(direct, error=f"native compiler: {check.log}")
+    try:
+        if direction == "input":
+            source = translate(native, ".cl", "cgl", "opencl", **probe_options(f))
+            _keep(f, direction, "opencl", "workgroup.cgl", source)
+            translated = translate(source, ".cgl", "opencl", "cgl")
+        else:
+            probe = _row_probe(f, "crossgl")
+            source = gles_opencl_ids.larger_group(probe, "crossgl")
+            if not source:
+                return replace(
+                    direct, error="missing CrossGL workgroup layout or address"
+                )
+            _keep(f, direction, "opencl", "workgroup.cgl", source)
+            translated = _checked_translation(replace(probe, source=source), "opencl")
+    except (probes.ProbeError, Refused, Broken) as error:
+        return replace(direct, error=str(error))
+    _keep(f, direction, "opencl", "translated-workgroup.cl", translated)
+    check = _validated("opencl", translated, "compute")
+    if not check.accepted:
+        return replace(direct, error=f"target compiler: {check.log}")
+    return replace(direct, companion=(native, translated))
+
+
 def _with_sources(
     result: Result,
     native: str,
@@ -613,11 +647,10 @@ def _with_sources(
     if gles_opencl_calls.direct(result.feature):
         if not original or not original.accepted or not generated.accepted:
             return result
-        return replace(
-            result,
-            sources=(native, translated),
-            direct=DirectCompute(result.feature, native),
-        )
+        direct = DirectCompute(result.feature, native)
+        if result.feature.name in gles_opencl_calls.WORKGROUPS:
+            direct = _opencl_workgroup(direct, result.direction)
+        return replace(result, sources=(native, translated), direct=direct)
     row = _graphics_sources(result, native, translated)
     if execution.opengl_sampler_pairs.direct(row):
         return _sampler_draw(row)
