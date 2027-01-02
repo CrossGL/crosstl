@@ -1,7 +1,7 @@
 """The host interface of a Metal library's entry points, read from its AIR, and how two libraries' interfaces differ.
 
-A graphics probe is compiled but never run, so a translation that moves a buffer to another argument-table index,
-drops a vertex attribute or writes another render target still compiles. The Metal compiler records the interface of
+A translation that moves a buffer to another argument-table index, drops a vertex attribute
+or writes another render target can still compile and may even draw the expected pixels. The Metal compiler records the interface of
 every entry point in the metadata of the AIR it writes (``metal -S -emit-llvm``), the data a pipeline's reflection
 (``MTLRenderPipelineReflection``, ``MTLComputePipelineReflection``) is built from: ``!air.vertex``, ``!air.fragment``,
 ``!air.kernel``, ``!air.mesh``, ``!air.object`` and ``!air.intersection`` list the entry points, and each lists the
@@ -354,9 +354,9 @@ def output_difference(feature, translated: str) -> str:
     """How the interfaces of ``translated``, the Metal that CrossTL writes from ``feature``'s CrossGL probe, differ
     from those of ``feature``'s native Metal probe, for a probe of a graphics stage.
 
-    A graphics probe is compiled but never run, so only its interface shows that a translation drives the pipeline
-    as the native probe does. A compute probe runs, and the harness binds each probe's own resources, so its result
-    words, not its interface, are compared (``tools/coverage/execution.py``). Empty for a compute probe, when the
+    Graphics probes must preserve their interfaces even when the vertex draw also checks the rendered image.
+    For compute the harness binds each probe's own resources and compares its result words
+    (``tools/coverage/execution.py``). Empty for a compute probe, when the
     feature has no native Metal probe, and where :func:`round_trip_difference` is.
     """
     from . import probes

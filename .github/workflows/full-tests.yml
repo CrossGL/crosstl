@@ -468,6 +468,7 @@ jobs:
         if: matrix.adapter == 'metal'
         run: >-
           python -m tools.pytest_required -q -rs
+          tests/coverage/test_metal_draws.py::test_vertex_draws_match_the_native_image_and_catch_a_changed_scale
           tests/test_translator/test_metal_double_addition.py::test_addition_on_metal
           tests/test_translator/test_metal_double_word_kernels.py::test_word_kernels_on_metal
           tests/test_translator/test_metal_double_word_values.py::test_word_values_on_metal

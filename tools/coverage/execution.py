@@ -127,6 +127,7 @@ from . import (
     lanes,
     lowering,
     memory_fences,
+    metal_draws,
     nearest_even,
     opencl_compute,
     opencl_from_gles,
@@ -437,7 +438,7 @@ def _writes_floats(native: str, language: str = "spirv") -> bool:
 
 def executable(result: Result) -> bool:
     """Whether a native host can evaluate this row, or the compute harness can supply its input buffers.
-    WebGL 2 runs graphics probes on its browser host. GLES draws selected graphics rows.
+    WebGL 2 runs graphics probes on its browser host. GLES and Metal draw selected graphics rows.
 
     A translation matrix cell runs both modules as SPIR-V (:func:`runs_pair`), so :func:`_execute` compares the
     inputs the two modules bind there (:func:`bound_inputs`) instead of the names in the sources. A translation need
@@ -455,6 +456,12 @@ def executable(result: Result) -> bool:
         return opengl_sampler_pairs.accepts(result)
     if opengl_pairs.applies(result):
         return opengl_pairs.accepts(result)
+    if metal_draws.accepts(result):
+        return all(result.sources) and result.metal_draw == (
+            result.feature,
+            result.direction,
+            result.sources,
+        )
     if result.feature.language == "webgl":
         if result.into in webgl_pairs.DEVICES:
             return webgl_pairs.accepts(result)
@@ -3271,10 +3278,36 @@ def run(
     mixed_draws = []
     gl_pairs = []
     samplers = []
+    metal_vertices = []
     draws = []
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
     for index, result in enumerate(results):
+        if (
+            result.outcome == "supported"
+            and result.feature.language == "metal"
+            and result.feature.stage == "vertex"
+            and (metal_draws.accepts(result) or result.runtime == metal_draws.RUNTIME)
+        ):
+            # A previous vertex readback cannot stand in for missing sources
+            # or for an unrelated device selected on replay.
+            result = replace(result, runtime="", withheld="", runtime_failures={})
+            if not metal_draws.accepts(result):
+                results[index] = replace(
+                    result, unrun="the previous Metal draw no longer applies"
+                )
+            elif "available" not in selected and metal_draws.RUNTIME not in selected:
+                results[index] = replace(result, unrun=metal_draws.NOT_SELECTED)
+            elif not executable(result):
+                results[index] = replace(
+                    result,
+                    unrun=result.unrun
+                    or "the Metal vertex probe changed or is missing",
+                )
+            else:
+                results[index] = replace(result, unrun="")
+                metal_vertices.append((index, results[index]))
+            continue
         if (
             result.outcome == "supported"
             and opengl_pairs.counter_fence(result.feature)
@@ -3459,6 +3492,11 @@ def run(
                 results[index] = checked
                 if checked.runtime:
                     used.update((webgl.RUNTIME, webgl_pairs.DEVICES[checked.into]))
+        if metal_vertices:
+            for index, checked in metal_draws.run(metal_vertices):
+                results[index] = checked
+                if checked.runtime:
+                    used.add(checked.runtime)
         if draws:
             records, device, skipped = vulkan_draws.run(
                 draws, runtimes, Path(scratch, "draws")
@@ -3672,11 +3710,15 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
     # A vertex capture, a fragment draw and a compute dispatch use different
     # pipelines. A result from one cannot prove that the others ran.
     def path(r):
+        if metal_draws.accepts(r):
+            return _label(r), "Metal vertex"
         if wgsl_samples.accepts(r):
             return _label(r), "WebGPU fragment"
         return _label(r), r.feature.stage if vulkan_draws.accepts(r) else ""
 
     def ran_here(r):
+        if metal_draws.accepts(r):
+            return r.runtime == metal_draws.RUNTIME
         if wgsl_samples.accepts(r):
             return r.runtime == _WEBGPU
         return r.runtime and not (
@@ -3697,6 +3739,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         and r.unrun != wgsl_samples.NOT_SELECTED
         and all(r.unrun != host.NOT_SELECTED for host in DIRECT_PAIRS.values())
         and _attempted(r)
+        and r.unrun != metal_draws.NOT_SELECTED
         and r.unrun != vulkan_draws.NOT_SELECTED
     }
     return sorted({label for label, _ in tried - ran if label not in skipped})
