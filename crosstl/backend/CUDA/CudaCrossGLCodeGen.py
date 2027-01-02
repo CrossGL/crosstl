@@ -63,6 +63,7 @@ from .function_templates import (
 )
 from .generated_matrix_functions import drop_generated_matrix_functions
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
+from .host_diagnostics import note_call
 from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
 from .lambda_functions import lower_lambdas
@@ -851,30 +852,10 @@ class CudaToCrossGLConverter(
             return False
         if self.is_user_defined_function(stmt.name):
             return False
-        if self.in_device_code:
-            if self.format_cuda_runtime_expression(stmt) is not None:
-                return True
+        runtime = self.format_cuda_runtime_expression(stmt)
+        if runtime is None:
             return False
-
-        runtime_wrapper = self.format_cuda_runtime_wrapper_expression(stmt)
-        if runtime_wrapper is not None:
-            comments, _ = runtime_wrapper
-            for comment in comments:
-                self.emit(comment)
-            return True
-
-        runtime_value = self.format_cuda_runtime_value_expression(stmt)
-        if runtime_value is not None:
-            comments, _ = runtime_value
-            for comment in comments:
-                self.emit(comment)
-            return True
-
-        comments = self.format_cuda_runtime_call(stmt)
-        if comments is None:
-            return False
-
-        for comment in comments:
+        for comment in runtime[0]:
             self.emit(comment)
         return True
 
@@ -888,6 +869,12 @@ class CudaToCrossGLConverter(
                 runtime = self.format_cuda_runtime_status_expression(value)
         if runtime is not None and self.in_device_code:
             return [], self.refuse_device_runtime_call(value)
+        if runtime is not None:
+            if isinstance(value, KernelLaunchNode):
+                note_call(self, f"{value.kernel_name}<<<...>>>")
+            elif value.name not in self.CUDA_RUNTIME_ERROR_WRAPPER_NAMES:
+                # The wrapped expression has already named the operation.
+                note_call(self, f"{value.name}()")
         return runtime
 
     def refuse_device_runtime_call(self, value):
@@ -932,6 +919,8 @@ class CudaToCrossGLConverter(
 
     def visit_FunctionNode(self, node):
         """Render a CUDA function node as a CrossGL function, tracking whether its body is device code."""
+        owner = getattr(self, "current_function", None)
+        self.current_function = node
         previous = self.in_device_code
         self.in_device_code = previous or "__device__" in (
             getattr(node, "qualifiers", None) or []
@@ -939,6 +928,7 @@ class CudaToCrossGLConverter(
         try:
             return self.render_function_node(node)
         finally:
+            self.current_function = owner
             self.in_device_code = previous
 
     def render_function_node(self, node):
@@ -1150,6 +1140,7 @@ class CudaToCrossGLConverter(
         if self.in_device_code:
             self.refuse_device_runtime_call(node)
             return
+        note_call(self, f"{node.kernel_name}<<<...>>>")
         for comment in self.format_kernel_launch_comments(node):
             self.emit(comment)
 

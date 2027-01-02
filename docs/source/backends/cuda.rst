@@ -32,14 +32,27 @@ The backend focuses on CUDA compute code:
 * shared and constant memory declarations
 * CUDA vector constructors, atomics, synchronization functions, pointers, and
   array declarators
-* runtime calls surfaced as comments during reverse translation when there is no
-  direct CrossGL statement equivalent
 * storage buffers marked ``@buffer_layout(metal)`` or
   ``@buffer_layout(hlsl_structured)`` whose element C++ lays out differently,
   such as a Metal ``float3`` followed by a ``float``, declared as 32-bit words
   and read and written at the marked offsets; an element the words cannot
   carry (an HLSL-layout matrix, a 16- or 64-bit value) is refused with
   ``project.translate.structured-layout-unsupported``
+
+Host code during import
+-----------------------
+
+When a file contains a kernel and a host function that launches it,
+``crosstl.translate`` emits a ``HostRuntimeWarning`` naming the launch and
+any runtime calls kept on the host. For example, ``cudaMalloc`` and
+``cudaFree`` still belong in your application. The warning's
+``diagnostic.code`` is ``project.translate.cuda-host-code``. The target
+shader contains the kernel. CrossGL text can also show the host function
+as ``@host_function`` with comments describing the calls.
+
+An import with runtime calls and no kernel raises ``CudaImportRefused``.
+The same applies if the importer cannot separate a runtime call from
+the shader. Device functions cannot call the host runtime.
 
 Implementation Notes
 --------------------

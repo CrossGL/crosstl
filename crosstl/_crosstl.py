@@ -54,7 +54,7 @@ from .translator.semantics.word_view_fallback import (
     request_word_views,
 )
 from .translator.semantics.written_stage_inputs import copy_written_uniform_arguments
-from .translator.source_import import imported_crossgl
+from .translator.source_import import generate_import, imported_crossgl
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     SOURCE_REGISTRY,
@@ -347,8 +347,7 @@ def _crossgl_text(source_spec, ast, source, file_path):
         raise ValueError(f"Reverse translation not supported for: {file_path}")
     if source_spec.name == "opencl":
         codegen.normalize_target_safe_cgl = True
-    lower_default_arguments(ast, source_spec.name)
-    generated_code = codegen.generate(ast)
+    generated_code = generate_import(codegen, ast, source_spec.name)
     pragma = rule_pragma(source_spec.name)
     if pragma is None:
         return generated_code

@@ -30,6 +30,7 @@ from ..CUDA.function_templates import (
 )
 from ..CUDA.generated_matrix_functions import drop_generated_matrix_functions
 from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
+from ..CUDA.host_diagnostics import note_call
 from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.lambda_functions import lower_lambdas
@@ -1141,6 +1142,8 @@ class HipToCrossGLConverter(
         if comments is not None and self.in_device_code:
             self.refuse_device_runtime_call(f"runtime call {node.name}()")
             return []
+        if comments is not None:
+            note_call(self, f"{node.name}()")
         return comments
 
     def refuse_device_runtime_call(self, what):
@@ -1307,6 +1310,8 @@ class HipToCrossGLConverter(
         value = self.describe_hip_runtime_expression_call(node, args)
         if value is not None and self.in_device_code:
             return self.refuse_device_runtime_call(f"runtime call {node.name}()")
+        if value is not None and node.name not in self.HIP_RUNTIME_ERROR_WRAPPER_NAMES:
+            note_call(self, f"{node.name}()")
         return value
 
     def describe_hip_runtime_expression_call(self, node, args):
@@ -1356,6 +1361,8 @@ class HipToCrossGLConverter(
                     self.visit_kernel_as_compute_shader(stmt)
                 else:
                     if has_kernel and stmt.name == "main":
+                        if getattr(self, "host_operations", None) is not None:
+                            self.host_operations.skipped_main(stmt, self)
                         continue
                     self.emit_function_local_record_definitions(stmt)
                     self.emit(f"// Function: {stmt.name}")
@@ -1391,6 +1398,8 @@ class HipToCrossGLConverter(
 
     def visit_FunctionNode(self, node):
         """Render a HIP function node as a CrossGL function, tracking whether its body is device code."""
+        owner = getattr(self, "current_function", None)
+        self.current_function = node
         previous = self.in_device_code
         self.in_device_code = previous or "__device__" in (
             getattr(node, "qualifiers", None) or []
@@ -1398,6 +1407,7 @@ class HipToCrossGLConverter(
         try:
             return self.render_function_node(node)
         finally:
+            self.current_function = owner
             self.in_device_code = previous
 
     def render_function_node(self, node):
@@ -1698,6 +1708,7 @@ class HipToCrossGLConverter(
         if self.in_device_code:
             self.refuse_device_runtime_call(f"kernel launch {kernel_name}<<<...>>>")
             return
+        note_call(self, f"{kernel_name}<<<...>>>")
         config = [self.visit(node.blocks), self.visit(node.threads)]
         if node.shared_mem is not None:
             config.append(self.visit(node.shared_mem))
@@ -2076,6 +2087,7 @@ class HipToCrossGLConverter(
         elif node.sync_type == "hipDeviceSynchronize" and self.in_device_code:
             self.refuse_device_runtime_call("runtime call hipDeviceSynchronize()")
         elif node.sync_type == "hipDeviceSynchronize":
+            note_call(self, "hipDeviceSynchronize()")
             self.emit("// HIP device synchronize")
         elif node.sync_type == "__syncwarp" and self.is_full_warp_mask(node.args):
             # __syncwarp over the whole warp waits for every lane and orders their memory accesses, as
