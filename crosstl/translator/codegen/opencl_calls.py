@@ -117,7 +117,7 @@ class OpenCLCallMixin:
         symbol = self.lookup(root) if root is not None else None
         if (
             symbol is None
-            or symbol.kind not in ("local", "private", "param")
+            or symbol.kind not in ("local", "private", "param", "array_input")
             or symbol.space
             or symbol.type.kind not in ("array", "struct")
         ):
@@ -261,6 +261,13 @@ class OpenCLCallMixin:
         # including in a nested call. Its value-result parameter must stay
         # independent until copy-out (GLSL 4.60 section 6.1.1).
         value_result = parameter is not None and not space
+        if value_result:
+            # A helper can write its own input array through an output
+            # parameter without assigning to it directly in its body.
+            root = root_name(argument)
+            symbol = self.lookup(root) if root is not None else None
+            if symbol is not None and symbol.kind == "array_input":
+                self.forwarded_array_writes.add(root)
         captured = (
             value_result
             and t.kind in ("value", "struct", "matrix")
