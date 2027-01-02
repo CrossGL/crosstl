@@ -234,11 +234,12 @@ class OpenCLCallMixin:
     def _captured_value(self, name, argument, own_space):
         """Keep a value-result parameter separate from the helper's captures."""
         captures = self.captures[name]
-        if own_space == "__local":
-            # A helper can also take a different shared array at another
-            # call site. Use a private copy for both so its parameter never
-            # needs generic pointers just to accept those two arrays.
-            return any(self.resources[key].kind == "shared" for key in captures)
+        if own_space in ("__local", "__global"):
+            # The same helper can receive different buffers or shared arrays.
+            # Keep the formal private across calls to avoid requiring generic
+            # pointers when one of those arguments aliases a capture.
+            kind = "shared" if own_space == "__local" else "buffer"
+            return any(self.resources[key].kind == kind for key in captures)
         return self._captures_private(name, argument)
 
     def _captures_private(self, name, argument):

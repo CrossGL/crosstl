@@ -73,10 +73,14 @@ void forwardElement(inout int q[2]) { setElement(q[0]); }
 int readUpdated(int p[2]) { overwrite(p); return p[0] + 20; }
 int readStored(int p[2]) { setElement(p[1]); return p[1] + 21; }
 int readForwarded(int p[2]) { forwardElement(p); return p[0] + 23; }
+void resetBuffer(uint k) { o[k] = 5; }
+void growBuffer(inout int p, uint k) { resetBuffer(k); p += 38; }
+void storeBuffer(out int p, uint k) { p = 7; p = o[k] + 39; }
+int swapBuffer(inout int p, uint k) { p = 40; return o[k]; }
 void main() {
     uint i = gl_GlobalInvocationID.x;
     uint l = gl_LocalInvocationIndex;
-    uint b = 37u * i;
+    uint b = 40u * i;
     int x = a[i];
     state = x; update(state); o[b] = state;
     state = x; forwarded(state); o[b + 1u] = state;
@@ -122,6 +126,11 @@ void main() {
     localSlots[0] = x; localSlots[1] = x - 1;
     o[b + 35u] = x + readForwarded(localSlots);
     o[b + 36u] = localSlots[0] + 37;
+    o[b + 37u] = x; growBuffer(o[b + 37u], b + 37u);
+    o[b + 38u] = x; storeBuffer(o[b + 38u], b + 38u);
+    o[b + 39u] = x;
+    int previous = swapBuffer(o[b + 39u], b + 39u);
+    o[b + 39u] += previous;
 }
 """
 
@@ -138,6 +147,8 @@ def test_saved_crossgl_keeps_the_private_argument_separate():
     assert "elementUpdate(cgl_argument" in code
     for name in ("readUpdated", "readStored", "readForwarded"):
         assert f"{name}(int p_value[2])" in code
+    for name in ("growBuffer", "storeBuffer", "swapBuffer"):
+        assert f"{name}(&cgl_argument" in code
     assert code.count("= &state,") == 3
 
 
@@ -166,7 +177,7 @@ def _run():
     # Each invocation owns one shared slot. No input equals any of the
     # intermediate writes, so even a single leaked write changes the result.
     words = np.arange(-64, 64, dtype=np.int32) * 128 + 23
-    expected = (words[:, None] + np.arange(1, 38, dtype=np.int32)).ravel()
+    expected = (words[:, None] + np.arange(1, 41, dtype=np.int32)).ravel()
     initial = np.full(expected.size + opencl_compute._GUARD_WORDS, 0x5873CAB1, np.int32)
 
     api, major, minor = linking.CONTEXTS["glsl"]

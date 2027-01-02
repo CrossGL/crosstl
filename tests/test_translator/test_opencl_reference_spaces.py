@@ -142,6 +142,65 @@ def test_workgroup_capture_keeps_both_calls_private(tmp_path, reverse):
     _without_generic_addresses(code)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_buffer_capture_keeps_both_calls_private(tmp_path, reverse):
+    program = _PROGRAM.replace(
+        "void main()",
+        """
+        buffer uint* other;
+        void grow(inout uint x, uint i) { words[i] = 3u; x += 1u; }
+        void forward(inout uint y, uint i) { grow(y, i); }
+        void main()""",
+    )
+    calls = ["grow(words[i++], 0u);", "grow(other[0], 0u);", "forward(words[0], 0u);"]
+    if reverse:
+        calls.reverse()
+    code = _opencl(tmp_path, program % " ".join(calls))
+    assert code.count("grow(&cgl_argument") == 2
+    assert "forward(&cgl_argument" in code
+    assert code.count("i++") == 1
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize(
+    ("kind", "member"), [("vec2", ".x"), ("Pair", ".lo"), ("mat2", "[0][0]")]
+)
+def test_captured_buffer_keeps_composite_argument_private(tmp_path, kind, member):
+    code = _opencl(
+        tmp_path,
+        f"""#version 450
+        layout(local_size_x=1) in;
+        struct Pair {{ float lo; float hi; }};
+        layout(std430, binding=0) buffer Output {{ {kind} v[]; }};
+        void grow(inout {kind} p, uint i) {{
+            v[i]{member} = 3.0;
+            p{member} += 1.0;
+        }}
+        void main() {{
+            uint i = gl_GlobalInvocationID.x;
+            grow(v[i], i);
+        }}""",
+        "opengl",
+    )
+    assert "grow(&cgl_argument" in code
+    assert "*cgl_address0 = cgl_argument" in code
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("qualifier", ["device", "storage", "buffer"])
+def test_explicit_buffer_reference_keeps_its_address(tmp_path, qualifier):
+    program = _PROGRAM.replace(
+        "void main()",
+        f"""
+        void grow(inout {qualifier} uint x) {{ words[0] = 3u; x += 1u; }}
+        void main()""",
+    )
+    code = _opencl(tmp_path, program % "grow(words[0]);")
+    assert code.count("void grow(__global uint* x, __global uint* words)") == 2
+    assert "grow(&words[0], words);" in code
+    _without_generic_addresses(code)
+
+
 @pytest.mark.parametrize(
     ("kind", "member", "initial"),
     [("Pair", ".value", "Pair(3.0)"), ("mat2", "[0][0]", "mat2(3.0)")],
