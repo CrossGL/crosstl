@@ -3,6 +3,7 @@
 import pytest
 
 import crosstl
+from crosstl.project.directx_toolchain import dxc_profile_for_source
 from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.codegen.hlsl_shared_array_outputs import (
     DirectXSharedArrayOverflow,
@@ -36,21 +37,40 @@ _BOTH = _entry("combined", "first", "second")
 _SEPARATE = _entry("one", "first", "first") + _entry("other", "second", "second")
 
 
-def _translate(tmp_path, source, entry=None):
+def _translate(tmp_path, source, entry=None, *, backend="dx11"):
+    # Exercise the fixed storage limit on Direct3D 11, which cannot request more.
     path = tmp_path / "tiles.cu"
     path.write_text(source)
     return crosstl.translate(
         str(path),
-        backend="directx",
+        backend=backend,
         entry_point=entry,
         source_options={"threadgroup_size": [4, 1, 1]},
         format_output=False,
     )
 
 
-def test_report_only_the_oversized_entry_even_after_a_pointer_retry(tmp_path):
+@pytest.mark.parametrize("backend, entry", [("directx", None), ("dx12", "combined")])
+def test_only_combined_requests_more_group_memory(tmp_path, backend, entry):
+    code = _translate(tmp_path, _HELPERS + _SEPARATE + _BOTH, entry, backend=backend)
+    assert code.count("GroupSharedLimit") == 1
+    # The combined kernel is last, or the only entry if selected.
+    _, limit, tail = code.partition("[GroupSharedLimit(32784)]")
+    assert limit and tail.count("[numthreads(") == 1
+    assert dxc_profile_for_source("cs_6_0", code) == "cs_6_10"
+
+
+def test_the_default_target_keeps_the_old_profile_at_32_kib(tmp_path):
+    helpers = _HELPERS.replace("4100", "4096")
+    code = _translate(tmp_path, helpers + _BOTH, backend="directx")
+    assert "GroupSharedLimit" not in code
+    assert dxc_profile_for_source("cs_6_0", code) == "cs_6_0"
+
+
+@pytest.mark.parametrize("backend", ["dx11", "hlsl-vulkan"])
+def test_report_only_the_oversized_entry_after_a_pointer_retry(tmp_path, backend):
     with pytest.raises(DirectXSharedArrayOverflow) as error:
-        _translate(tmp_path, _HELPERS + _SEPARATE + _BOTH)
+        _translate(tmp_path, _HELPERS + _SEPARATE + _BOTH, backend=backend)
     assert "32768 bytes in combined (32784 bytes)" in str(error.value)
     assert "other" not in str(error.value)
 
@@ -191,14 +211,15 @@ def test_converted_or_reduced_arguments_are_not_full_width_inputs(
         combined(src, dst, {argument});
     }}
     """
-    _translate(tmp_path, _HELPERS + helper + kernel)
+    # The SPIR-V path also checks the fixed limit and supports exact 16-bit types.
+    _translate(tmp_path, _HELPERS + helper + kernel, backend="hlsl-vulkan")
 
 
 @pytest.mark.parametrize("entry", ["one", "other", "combined"])
 def test_selected_entry_executes_at_or_below_the_limit(tmp_path, entry):
     # 'other' reuses a 16,400 byte allocation. 'combined' uses exactly 32 KiB.
     helpers = _HELPERS.replace("4100", "4096") if entry == "combined" else _HELPERS
-    code = _translate(tmp_path, helpers + _SEPARATE + _BOTH, entry)
+    code = _translate(tmp_path, helpers + _SEPARATE + _BOTH, entry, backend="directx")
     _, dst = run_code(tmp_path, "hlsl", code, [("i", [1, 2, 3, 4]), ("i", [-1] * 5)], 1)
     extra = 10 if entry == "combined" else 20
     assert dst == [extra + 4, extra + 2, extra + 8, extra + 6, -1]

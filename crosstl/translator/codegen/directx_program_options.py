@@ -667,9 +667,12 @@ class DirectXProgramOptionMixin:
             ast,
         )
         try:
-            # Entry selection, shared storage lowering and metadata validation
-            # are complete. An oversized entry cannot fit in any access variant.
-            if (getattr(ast, "annotations", None) or {}).get("cuda_shared_arrays"):
+            # Default HLSL and Direct3D 12 can state a larger GroupSharedLimit
+            # once all arrays of an entry have been emitted. Keep the early
+            # refusal for targets that cannot use that Shader Model 6.10 attribute.
+            if self.target_profile not in {None, "dx12"} and (
+                getattr(ast, "annotations", None) or {}
+            ).get("cuda_shared_arrays"):
                 check_shared_array_outputs(
                     ast, self.hlsl_software_subgroup_stage_entries(ast, target_stage)
                 )

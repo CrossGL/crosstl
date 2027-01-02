@@ -1,0 +1,1 @@
+CUDA kernels that access more than 32 KiB of shared arrays through helper pointers can now translate to HLSL for Direct3D 12. The generated entry points request the memory they need with Shader Model 6.10's `GroupSharedLimit` attribute (#7340).
