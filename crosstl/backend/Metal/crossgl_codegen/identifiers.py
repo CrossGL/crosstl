@@ -9,12 +9,18 @@ from ..bit_field_members import storage_members
 from ..initialized_array_extents import declarator_array_parts
 from ..MetalAst import (
     EnumNode,
+    ForNode,
     FunctionCallNode,
     FunctionNode,
+    IfNode,
+    LambdaNode,
+    RangeForNode,
     StaticAssertNode,
     StructNode,
+    SwitchNode,
     TypeAliasNode,
     VariableNode,
+    WhileNode,
 )
 from ..narrow_float_constants import (
     narrow_float_constant,
@@ -113,6 +119,66 @@ class MetalIdentifierMixin:
             candidate = f"{candidate}_"
         return candidate
 
+    def _hides_qualified_call(self, name):
+        """Would a parameter or local hide a call such as ``::scale(scale)`` after flattening?"""
+        function = self.current_function
+        if not any(
+            self.function_output_name(f) == name
+            for f in self.user_function_overloads_by_name[name]
+        ):
+            return False
+
+        suffix = f"::{name}"
+        scopes = (
+            list,
+            tuple,
+            FunctionNode,
+            LambdaNode,
+            ForNode,
+            IfNode,
+            SwitchNode,
+            WhileNode,
+            RangeForNode,
+        )
+        hidden = False
+        seen = set()
+
+        def visit(node):
+            nonlocal hidden
+            if node is None or isinstance(node, (str, int, float, bool)):
+                return False
+            key = id(node), hidden
+            if key in seen:
+                return False
+            seen.add(key)
+            if (
+                isinstance(node, FunctionCallNode)
+                and hidden
+                and str(node.name).endswith(suffix)
+            ):
+                return True
+            outer = hidden
+            if isinstance(node, VariableNode) and node.vtype and node.name == name:
+                hidden = True
+            elif isinstance(node, (FunctionNode, LambdaNode)):
+                hidden = hidden or any(
+                    getattr(p, "name", None) == name for p in node.params or ()
+                )
+            for child in self.iter_ast_children(node):
+                if (
+                    isinstance(node, RangeForNode)
+                    and child is node.body
+                    and node.name == name
+                ):
+                    hidden = True
+                if visit(child):
+                    return True
+            if isinstance(node, scopes):
+                hidden = outer
+            return False
+
+        return visit(function)
+
     def declare_identifier(self, name):
         if not name:
             return name
@@ -127,8 +193,19 @@ class MetalIdentifierMixin:
         base = self.sanitize_identifier(name)
         candidate = base
         used = self.used_identifier_names[-1]
+        # Keep the original helper's overload set. Reserve the local's new spelling
+        # against later declarations as well as names already used in this scope.
+        shadow = (
+            self.current_function is not None
+            and name in self.user_function_overloads_by_name
+            and self._hides_qualified_call(name)
+        )
+        if shadow:
+            used.add(base)
         suffix = 2
-        while candidate in used:
+        while candidate in used or (
+            shadow and candidate in self.wide_vector_reserved_names
+        ):
             candidate = f"{base}_{suffix}"
             suffix += 1
         used.add(candidate)
