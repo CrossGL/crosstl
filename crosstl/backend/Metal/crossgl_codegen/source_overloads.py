@@ -80,6 +80,12 @@ class MetalSourceOverloadMixin:
             precise_math_name = self.map_metal_precise_math_function_name(name, args)
             if precise_math_name is not None:
                 return precise_math_name
+            # An enum named from global scope cannot be a nearer scalar alias.
+            if name != source_name and any(
+                self.declaration_visible_at_current_offset(enum)
+                for enum in self.type_alias_enum_declarations.get(name, ())
+            ):
+                return self.sanitize_identifier(name.rsplit("::", 1)[-1])
             metal_type_constructor = self.map_metal_type_constructor_name(name)
             if metal_type_constructor is not None:
                 return metal_type_constructor

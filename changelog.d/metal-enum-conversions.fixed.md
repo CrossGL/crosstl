@@ -1,0 +1,1 @@
+Metal enum aliases and their storage types now resolve in the namespace where they were declared. A nearer type with the same name no longer changes the result of a constructor, cast, `sizeof` or `alignof`.

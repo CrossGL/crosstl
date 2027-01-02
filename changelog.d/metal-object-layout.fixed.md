@@ -1,0 +1,1 @@
+Metal `sizeof` now measures a global object using the type visible at its declaration, even if the caller declares another type with the same name. A local variable of the same name still has its own size.

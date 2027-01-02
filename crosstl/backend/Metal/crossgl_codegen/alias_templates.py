@@ -321,16 +321,23 @@ class MetalAliasTemplateMixin:
 
     @contextmanager
     def _struct_declaration_scope(self, struct_node):
-        """Member types and extents see the struct's imports, even inside sizeof."""
+        """Resolve a layout in the declaration's scope, including aliases and extents."""
         previous = self.current_type_resolution_context
         local = self.local_type_alias_names
         self.current_type_resolution_context = struct_node
+        aliases = self.type_aliases
         self.local_type_alias_names = set()
         try:
+            if local:
+                # A function-local alias also lives in the flat alias table.
+                self.type_aliases = aliases.copy()
+                for name in local:
+                    self.type_aliases.pop(name, None)
             yield
         finally:
             self.current_type_resolution_context = previous
             self.local_type_alias_names = local
+            self.type_aliases = aliases
 
     def alias_resolution_offset(self):
         # Looking up an alias target temporarily enters its declaration context.
@@ -353,7 +360,9 @@ class MetalAliasTemplateMixin:
         parts = [part for part in str(namespace or "").split("::") if part]
         return ["::".join(parts[:index]) for index in range(len(parts), -1, -1)]
 
-    def visible_using_namespace_targets(self, scope, *, use_offset=None):
+    def visible_using_namespace_targets(
+        self, scope, *, use_offset=None, qualified=False
+    ):
         if use_offset is None:
             use_offset = self.alias_resolution_offset()
         context = self.current_type_resolution_context
@@ -368,7 +377,9 @@ class MetalAliasTemplateMixin:
             if self.normalize_qualified_type_name(directive.get("namespace")) != scope:
                 continue
             declaration_context = directive.get("declaration_context")
-            if declaration_context and declaration_context not in context_labels:
+            if declaration_context and (
+                qualified or declaration_context not in context_labels
+            ):
                 continue
             if not using_directive_visible_at(directive, use_offset):
                 continue
@@ -435,8 +446,8 @@ class MetalAliasTemplateMixin:
         """Return the complete list of lookup tiers in the current declaration context."""
         return list(self._alias_lookup_tiers(name))
 
-    def _alias_lookup_tiers(self, name):
-        """Search direct declarations before resolving any imported namespaces."""
+    def _alias_lookup_tiers(self, name, *, qualified_scope=None):
+        """Search direct declarations before imports, staying in a named scope when qualified."""
         raw_name = self.normalize_qualified_type_name(name)
         globally_qualified = raw_name.startswith("::")
         raw_name = raw_name.lstrip(":")
@@ -444,8 +455,12 @@ class MetalAliasTemplateMixin:
             yield [raw_name]
             return
 
-        namespace = self.alias_resolution_namespace()
-        for scope in self.namespace_lookup_scopes(namespace):
+        scopes = (
+            self.namespace_lookup_scopes(self.alias_resolution_namespace())
+            if qualified_scope is None
+            else (qualified_scope,)
+        )
+        for scope in scopes:
             direct = f"{scope}::{raw_name}" if scope else raw_name
             yield [direct]
             if "::" in raw_name:
@@ -462,7 +477,9 @@ class MetalAliasTemplateMixin:
                 yield declared
             imported = [
                 f"{target}::{raw_name}"
-                for target in self.visible_using_namespace_targets(scope)
+                for target in self.visible_using_namespace_targets(
+                    scope, qualified=qualified_scope is not None
+                )
             ]
             if imported:
                 yield imported

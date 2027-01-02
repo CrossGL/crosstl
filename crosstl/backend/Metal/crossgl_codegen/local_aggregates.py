@@ -649,8 +649,17 @@ class MetalLocalAggregateMixin:
             result = self.resolve_type_alias(result)
         return f"{result}{suffix}"
 
+    def _declared_enum_storage(self, enum):
+        """A storage alias names the type visible at the enum declaration."""
+        storage = getattr(enum, "underlying_type", None)
+        if storage and getattr(enum, "namespace", None):
+            binding = self.scalar_alias_binding(storage, context=enum)
+            if binding is not None:
+                return binding[0]
+        return storage
+
     def register_metal_enum_arithmetic_contract(self, enum):
-        arithmetic_type = getattr(enum, "underlying_type", None) or "int"
+        arithmetic_type = self._declared_enum_storage(enum) or "int"
         enum_name = getattr(enum, "name", None)
         if enum_name:
             self.metal_enum_storage_types[self.normalized_metal_type(enum_name)] = (
@@ -678,7 +687,7 @@ class MetalLocalAggregateMixin:
 
     def enum_storage_suffix(self, enum):
         """`` : type`` for an enumeration that is stored as another type than ``int``, which CrossGL assumes."""
-        storage = getattr(enum, "underlying_type", None)
+        storage = self._declared_enum_storage(enum)
         if not storage:
             return ""
         storage = self.map_type(storage)

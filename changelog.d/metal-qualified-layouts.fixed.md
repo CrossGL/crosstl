@@ -1,0 +1,1 @@
+Metal `sizeof` and `alignof` now distinguish a global type such as `::base::Word` from a nearer `base::Word`. Qualified struct, enum and array typedefs keep their declared layout when local names shadow them.

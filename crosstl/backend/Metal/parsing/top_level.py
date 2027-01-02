@@ -254,6 +254,9 @@ class MetalTopLevelParsingMixin:
         """Bind a namespace at the directive, before later declarations can hide it."""
         absolute = self.current_token[0] == "SCOPE"
         name = self.parse_scoped_identifier(expand_alias=False)
+        return self.resolve_namespace_target(name, absolute)
+
+    def resolve_namespace_target(self, name, absolute):
         head, *parts = name.split("::")
         aliases = self.qualified_namespace_aliases
         owner = self.current_namespace()

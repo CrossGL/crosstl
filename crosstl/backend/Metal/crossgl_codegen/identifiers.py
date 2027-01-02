@@ -425,18 +425,46 @@ class MetalIdentifierMixin:
         if operand_type is None:
             return None
 
-        # A structure-local alias names its target; any other operand type is resolved as written.
+        # A global object's type is bound where it is declared. A lexical
+        # binding of the same name still wins for unqualified operands.
+        if (
+            isinstance(operand, VariableNode)
+            and not getattr(operand, "vtype", None)
+            and isinstance(operand.name, str)
+            and self.global_variable_types.get(operand.name) == operand_type
+            and (
+                getattr(operand, "globally_qualified", False)
+                or not any(operand.name in scope for scope in self.identifier_maps[1:])
+            )
+        ):
+            declaration = getattr(self, "_global_type_contexts", {}).get(operand.name)
+            if declaration is not None:
+                with self._struct_declaration_scope(declaration):
+                    return self._render_operand_layout(
+                        expr, operator, operand, operand_type
+                    )
         local_alias = operand_type
         if operand_type in self.local_struct_type_aliases:
             local_alias = self.local_struct_type_aliases[operand_type]
+        return self._render_operand_layout(expr, operator, operand, local_alias)
+
+    def _render_operand_layout(self, expr, operator, operand, local_alias):
         resolved_type = self.resolve_type_alias(local_alias)
         array = declarator_array_parts(resolved_type)
+        # A qualified alias may name a struct whose short name means
+        # something else at this use, or a typedef with array extents.
+        layout_type = (
+            local_alias
+            if isinstance(local_alias, str) and "::" in local_alias and array is None
+            else resolved_type
+        )
         while (
             operator == "alignof" and array is not None
         ):  # An array is aligned as its elements are.
             resolved_type = self.resolve_type_alias(array[0])
             array = declarator_array_parts(resolved_type)
-        layout = self.metal_concrete_type_layout(resolved_type)
+            layout_type = resolved_type
+        layout = self.metal_concrete_type_layout(layout_type)
         if layout is None:
             layout = metal_operand_layout(str(resolved_type))
         if layout is not None:
@@ -478,7 +506,59 @@ class MetalIdentifierMixin:
         size = self.metal_sizeof_bytes(self.resolve_type_alias(element))
         return extent * size if isinstance(extent, int) and size else None
 
+    def _qualified_layout(self, name, resolving):
+        """Find the unique visible declaration and measure it in its own scope."""
+        if name.startswith("::"):
+            scope, _, short = name[2:].rpartition("::")
+            tiers = self._alias_lookup_tiers(short, qualified_scope=scope)
+        else:
+            tiers = self._alias_lookup_tiers(name)
+        for tier in tiers:
+            visible = [
+                decl
+                for key in tier
+                for decl in (
+                    *self.alias_template_plain_declarations.get(key, ()),
+                    *self.alias_template_structs_by_qualified_name.get(key, ()),
+                    *self.type_alias_enum_declarations.get(key, ()),
+                )
+                if self.declaration_visible_at_current_offset(decl)
+            ]
+            if visible:
+                if len(visible) != 1:
+                    return None
+                declaration = visible[0]
+                break
+        else:
+            return None
+
+        with self._struct_declaration_scope(declaration):
+            if isinstance(declaration, StructNode):
+                return self._declared_struct_layout(
+                    declaration, declaration.name, resolving
+                )
+            if isinstance(declaration, EnumNode):
+                storage = getattr(declaration, "underlying_type", None) or "int"
+                return metal_type_layout(self.resolve_type_alias(storage))
+            if (
+                id(declaration) in (resolving or ())
+                or getattr(declaration, "is_function_type", False)
+                or getattr(declaration, "declarator_type_suffix", "")
+            ):
+                return None
+            target = str(declaration.alias_type)
+            if getattr(declaration, "alias_type_globally_qualified", False):
+                target = "::" + target
+            layout = self.metal_concrete_type_layout(
+                target, {*(resolving or ()), id(declaration)}
+            )
+            return self._layout_with_extents(layout, declaration)
+
     def metal_concrete_type_layout(self, metal_type, resolving=None):
+        if isinstance(metal_type, str) and "::" in metal_type and "<" not in metal_type:
+            layout = self._qualified_layout(metal_type, resolving)
+            if layout is not None:
+                return layout
         resolved_type = self.resolve_type_alias(metal_type)
         vector = self.metal_vector_type_parts(resolved_type)
         if vector is not None:
@@ -620,6 +700,9 @@ class MetalIdentifierMixin:
         layout = self.metal_concrete_type_layout(
             self.metal_nested_member_type(owner, member_type), resolving
         )
+        return self._layout_with_extents(layout, member)
+
+    def _layout_with_extents(self, layout, member):
         if layout is None:
             return None
         member_size, member_alignment = layout
@@ -674,12 +757,40 @@ class MetalIdentifierMixin:
                 operand,
                 self.global_variable_types.get(operand),
             )
+            if not variable_type and "::" in operand and not operand.startswith("::"):
+                # Resolve the qualifier once. A missing member cannot
+                # come from an outer namespace with the same name.
+                first = operand.partition("::")[0]
+                namespaces = getattr(self, "alias_template_namespaces", ())
+                for scope in self.namespace_lookup_scopes(
+                    self.alias_resolution_namespace()
+                ):
+                    prefix = f"{scope}::" if scope else ""
+                    if prefix + first in namespaces:
+                        return f"::{prefix}{operand}"
             return variable_type or operand
         if (
             isinstance(operand, VariableNode)
             and not getattr(operand, "vtype", None)
             and isinstance(operand.name, str)
         ):
+            if getattr(operand, "globally_qualified", False):
+                name = operand.name
+                if (
+                    name not in self.alias_template_plain_declarations
+                    and name not in self.type_alias_enum_declarations
+                    and name not in self.alias_template_structs_by_qualified_name
+                ):
+                    if name in self.global_variable_types:
+                        return self.global_variable_types[name]
+                    if "::" in name:
+                        inferred = self.expression_metal_type(operand)
+                        if inferred is not None:
+                            return inferred
+                # An extra pair of parentheses requires a value expression.
+                if len(getattr(operand, "group_source_locations", ())) > 1:
+                    return None
+                return "::" + name
             # The parser reads a type the lexer has no keyword for (``bfloat4``) as a variable reference.
             variable_type = self.expression_metal_type(operand)
             return variable_type or self.metal_sizeof_operand_type(operand.name)
