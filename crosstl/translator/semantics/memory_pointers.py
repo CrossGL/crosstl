@@ -1964,8 +1964,27 @@ def _move_targets(function, helpers, calls, own=None):
             yield node.operand
 
 
-def _helper_moves(program, entry, entries, helpers, calls, candidates):
-    """Find buffer positions changed only by helpers reachable from this compute entry."""
+def _captured_moves(function, helpers, calls, candidates, already_moved=()):
+    """Buffers moved here, or read here after a possible move in the caller."""
+    targets = {
+        node
+        for node in _move_targets(function, helpers, calls)
+        if getattr(node, "name", None) in candidates
+    }
+    if not targets and not already_moved:
+        return set()
+    # A local and a real buffer can have the same name in the same function.
+    reads = FreeReads(function, candidates).reads
+    return {
+        name
+        for name, uses in reads.items()
+        if name in already_moved or not targets.isdisjoint(uses)
+    }
+
+
+def _helper_moves(program, entry, entries, helpers, calls, candidates, shadowed):
+    """Find moved buffer positions that reachable helpers need, even under a local shadow."""
+    direct = _captured_moves(entry, helpers, calls, shadowed) if shadowed else set()
     functions = program_function_nodes(program)
     by_name = defaultdict(list)
     for f in functions:
@@ -1975,17 +1994,7 @@ def _helper_moves(program, entry, entries, helpers, calls, candidates):
     moved = set()
     while calls:
         for f in by_name.pop(calls.pop(), ()):
-            targets = {
-                node
-                for node in _move_targets(f, helpers, calls)
-                if getattr(node, "name", None) in candidates
-            }
-            if targets:
-                # A shadow can be moved in a helper that also reads the real buffer.
-                reads = FreeReads(f, candidates).reads
-                moved.update(
-                    name for name, uses in reads.items() if not targets.isdisjoint(uses)
-                )
+            moved.update(_captured_moves(f, helpers, calls, candidates, direct))
     if moved and any(f is not entry and _is_entry(f, entries) for f in functions):
         return set()  # _pass_moved_captures needs one unambiguous entry.
     return moved
@@ -2002,7 +2011,8 @@ def _moved_buffers(program, function, helpers=None, entries=None):
         entries = _entry_ids(program)
     if not _is_entry(function, entries) or not getattr(function, "body", None):
         return []
-    own = {parameter.name for parameter in function.parameters or []}
+    parameters = {parameter.name for parameter in function.parameters or []}
+    own = parameters.copy()
     calls = set()
     moved = {
         getattr(node, "name", None)
@@ -2013,25 +2023,33 @@ def _moved_buffers(program, function, helpers=None, entries=None):
     shared = [*(getattr(program, "global_variables", None) or [])]
     for stage in _stages(program):
         shared.extend(getattr(stage, "local_variables", None) or [])
+    captured = set()
     if calls and shared and _is_compute_entry(program, function):
         captures = {
             v.name
             for v in shared
-            if v.name not in own
-            and v.name not in moved
+            if v.name not in parameters
+            and (v.name not in moved or v.name in own)
             and isinstance(v, A.VariableNode)
             and isinstance(v.var_type, A.PointerType)
             and storage_buffer(v, "var_type", True)
         }
         if captures:
-            moved.update(
-                _helper_moves(program, function, entries, helpers, calls, captures)
+            captured = _helper_moves(
+                program,
+                function,
+                entries,
+                helpers,
+                calls,
+                captures,
+                captures & own & moved,
             )
+            moved.update(captured)
     if not moved:
         return []
     candidates = [
         *((p, "param_type") for p in function.parameters or []),
-        *((v, "var_type") for v in shared if v.name not in own),
+        *((v, "var_type") for v in shared if v.name not in own or v.name in captured),
     ]
     found = [
         (buffer, storage_buffer(buffer, field, True))
@@ -2141,6 +2159,9 @@ def _pass_moved_captures(program, entry, moved, entries, *, check=False):
         return bool(needs[entry.name])
 
     fresh = FreshNames(program)
+    # A call inside a shadowed scope must still pass the buffer, and renaming
+    # its offset later must leave the shadow's reads and writes alone.
+    fresh.hide(entry.body, *needs[entry.name])
     for f in functions:
         names = {}
         for buffer in sorted(needs[f.name]):

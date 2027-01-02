@@ -229,3 +229,73 @@ def test_helper_only_updates_leave_multiple_entries_alone():
     assert not vertex.entry_point.body.statements
     assert len(compute.entry_point.body.statements) == 3
     assert all(not f.parameters for f in compute.local_functions)
+
+
+_SHADOWED_CALL = """shader Probe {
+    compute {
+        layout(local_size_x=1, local_size_y=1, local_size_z=1) in;
+        buffer int* source;
+        buffer int* dest;
+        int fetch(int offset) { source += offset; return source[0]; }
+        void main() {
+            %s
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("step", [1, 2])
+def test_entry_shadow_keeps_helper_position_and_local_distinct(tmp_path, step):
+    body = """
+            int first = fetch(dest[2]);
+            {
+                int source_1 = 2;
+                int source = source_1;
+                source++;
+                int second = fetch(dest[2]);
+                dest[0] = first + 2 * second + source;
+            }
+            dest[1] = source[0];
+    """
+    code = _translate(tmp_path, _SHADOWED_CALL % body)
+    assert "inout int source_passed" in code
+    values = [-7, 12, 19, 31, 43]
+    first, second = values[step], values[step * 2]
+    assert _execute(tmp_path, code, [("i", values), ("i", [-1, -1, step, -1])]) == [
+        values,
+        [first + 2 * second + 3, second, step, -1],
+    ]
+
+
+def test_entry_move_reaches_a_read_only_helper_inside_a_shadow(tmp_path):
+    source = _CAPTURED.replace(
+        "store(0u);",
+        "{ int source = 3; store(0u); dest[0] += source; }",
+    )
+    code = _translate(tmp_path, source)
+    assert "source_passed" in code
+    values = [-7, 12, 19, 31]
+    assert _execute(tmp_path, code, [("i", values), ("i", [-1] * 3)]) == [
+        values,
+        [-4, 22, -1],
+    ]
+
+
+_LOOP = "for (int source = 0; source < 2; source++) { dest[source] = fetch(1); }"
+
+
+def test_helper_move_survives_an_entry_loop_counter(tmp_path):
+    code = _translate(tmp_path, _SHADOWED_CALL % _LOOP)
+    assert "inout int source_passed" in code
+    values = [-7, 12, 19, 31]
+    assert _execute(tmp_path, code, [("i", values), ("i", [-1] * 3)]) == [
+        values,
+        [12, 19, -1],
+    ]
+
+
+def test_updating_the_counter_alone_does_not_move_the_captured_buffer():
+    program = parse((_SHADOWED_CALL % _LOOP).replace("source += offset;", ""))
+    stage = next(iter(program.stages.values()))
+    assert not memory_pointers._moved_buffers(program, stage.entry_point)
