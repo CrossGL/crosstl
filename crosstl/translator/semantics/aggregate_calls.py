@@ -31,6 +31,7 @@ from .hub_types import (
     element_type_node,
     is_pure_callee,
     iter_functions,
+    type_from_node,
 )
 from .rewrite import (
     child_slots,
@@ -318,10 +319,28 @@ class _CallStorer(StatementHoister):
             return all(map(self._is_harmless, node.elements or []))
         return is_pure(node, self.pure)
 
+    def _index_type(self, node):
+        """Keep a known integer index type when copying an array requires a temporary."""
+        if isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
+            held = self._path_type(node.operand, ())
+        elif call_name(node) in ("uint", "int"):
+            held = A.PrimitiveType(call_name(node))
+        elif isinstance(node, A.CastNode):
+            held = node.target_type
+        elif isinstance(node, A.ConstructorNode):
+            held = node.constructor_type
+        else:
+            held = None
+        if isinstance(held, (A.PrimitiveType, A.NamedType)):
+            value = type_from_node(held)
+            if value and value.kind in ("i", "u") and value.lanes == 1:
+                return held
+        # An ambiguous declaration (including a shadowed name) has no known type.
+        return A.PrimitiveType("int")
+
     def _stored(self, node, hoisted):
         name = self._fresh_name("cgl_result")
-        # An index of an array fits into 32 bits.
-        held = self._result_type(node) or A.PrimitiveType("int")
+        held = self._result_type(node) or self._index_type(node)
         local = A.VariableNode(name, clone(held), node)
         local.source_location = getattr(node, "source_location", None)
         hoisted.append(local)
