@@ -4049,6 +4049,23 @@ _METAL_ENTRY_STAGE_PATTERNS = (
 )
 
 
+def _metal_patch_vertex(preprocessor, header, parameters):
+    """A [[patch]] vertex runs after tessellation, including in a mixed library."""
+    if "patch" not in header:
+        return False
+    # Function attributes can precede the signature or follow the parameter
+    # list. Parameter attributes such as [[patch_id]] do not select a stage.
+    if parameters is not None:
+        close = preprocessor._find_matching_delimiter(header, parameters, "(", ")")
+        suffix = "" if close is None else header[close + 1 :]
+        header = header[:parameters] + suffix
+    return any(
+        re.match(r"\s*patch\s*\(", item)
+        for block in preprocessor._metal_attributes(header)
+        for item in preprocessor._split_top_level_commas(block[2:-2])
+    )
+
+
 def _metal_entry_stage(
     preprocessor: MetalPreprocessor, declaration: str
 ) -> Optional[str]:
@@ -4058,6 +4075,10 @@ def _metal_entry_stage(
     parameters = preprocessor._function_parameter_start(masked)
     for pattern, stage in _METAL_ENTRY_STAGE_PATTERNS:
         if pattern.search(masked, 0, len(masked) if parameters is None else parameters):
+            if stage == "vertex" and _metal_patch_vertex(
+                preprocessor, masked, parameters
+            ):
+                return "tessellation_evaluation"
             return stage
     return None
 

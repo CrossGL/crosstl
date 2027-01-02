@@ -1,0 +1,1 @@
+Metal patch vertex functions now report the tessellation evaluation stage when CrossTL lists entry points or emits one GLSL file per entry. Build tools can compile these shaders with the right stage alongside ordinary vertex, fragment and compute shaders.

@@ -108,6 +108,29 @@ control points at the locations of their ``[[attribute]]`` numbers; the levels
 that Metal reads from the tessellation factor buffer come from
 ``glPatchParameterfv`` or a tessellation control shader.
 
+When a library contains several entries of one stage, ``translate_artifacts``
+can emit a separate GLSL file for each entry. Use the artifact's ``stage``
+to select the compiler stage. For a Metal ``[[patch]]`` vertex function the
+value is ``tessellation_evaluation`` (glslang ``-S tese``). For an ordinary
+vertex function it is ``vertex`` (glslang ``-S vert``).
+
+For example, a terrain pipeline that uses fractional odd partitioning
+and clockwise winding can be translated with the following options.
+
+.. code-block:: python
+
+   import crosstl
+
+   artifacts = crosstl.translate_artifacts(
+       "AAPLTerrainRenderer.metal",
+       backend="opengl",
+       format_output=False,
+       source_options={
+           "domain_partitioning": "fractional_odd",
+           "domain_output_topology": "triangle_cw",
+       },
+   )
+
 Primitive ``using`` and ``typedef`` chains retain their declaration context,
 including namespace imports, qualified names, declaration order and local
 shadowing. Scalar ``half`` and ``bfloat`` aliases retain their logical types
