@@ -33,6 +33,23 @@ _ENABLER_DEFAULT_RE = re.compile(
 _REMOVE_CV_ALIAS = re.compile(r"using\s+remove_cv_t\s*=")
 _PARAMETER_ANGLE_STOP = re.compile(r"[\"'(<>]|//|/\*")
 
+# Give each scan a literal prefix. A leading boundary would make the engine
+# try every character in a materialized library. Check it after the keyword.
+_REMOVE_CV_DECLARATIONS = tuple(
+    re.compile(rf"{keyword}(?<=\b{keyword}){suffix}")
+    for keyword, suffix in (
+        ("struct", r"\s+remove_cv_t\b"),
+        ("class", r"\s+remove_cv_t\b"),
+        ("union", r"\s+remove_cv_t\b"),
+        ("using", r"\s+remove_cv_t\s*="),
+        ("typedef", r"\b[^;{}]*\bremove_cv_t\s*;"),
+    )
+)
+
+
+def _declares_cv_alias(masked: str) -> bool:
+    return any(pattern.search(masked) for pattern in _REMOVE_CV_DECLARATIONS)
+
 
 class MetalTemplateParameterMixin:
     """Members of ``MetalPreprocessor``: standard type aliases, template parameter lists, defaults and constraints, and namespace scans."""
@@ -74,12 +91,7 @@ class MetalTemplateParameterMixin:
 
     def _declares_remove_cv_t(self, code, ignored_spans):
         masked = self._mask_comments_and_literals(code)
-        if re.search(
-            r"\b(?:struct|class|union)\s+remove_cv_t\b"
-            r"|\busing\s+remove_cv_t\s*="
-            r"|\btypedef\b[^;{}]*\bremove_cv_t\s*;",
-            masked,
-        ):
+        if _declares_cv_alias(masked):
             return True
         # The template scan can only find a shadow when the same alias
         # spelling occurs in the raw source after a template parameter list.

@@ -19,7 +19,13 @@ from .process import CommandResult, require_artifact, run
 from .toolchains import tool
 
 TARGETS = {"metal": ".metal", "hlsl": ".hlsl", "glsl": ".comp", "spirv": ".spvasm"}
-BACKENDS = {"metal": "metal", "hlsl": "directx", "glsl": "opengl", "spirv": "vulkan"}
+BACKENDS = {
+    "metal": "metal",
+    "hlsl": "directx",
+    "glsl": "opengl",
+    "spirv": "vulkan",
+    "wgsl": "wgsl",
+}
 SOURCE_BACKENDS = {"glsl": "opengl", "hlsl": "directx"}
 BINARIES = {"metal": ".air", "hlsl": ".dxil", "glsl": ".spv", "spirv": ".spv"}
 HLSL_PROFILE = "cs_6_6"
@@ -147,6 +153,10 @@ def _hlsl(path, output, entry, config, profile, *, dxil_barrier=None):
     # before the diagnostic excerpt is shortened.
     if dxil_barrier is not None and dump.status == "accepted":
         reflection["dxilBarrier"] = dxil_barrier(dump.log)
+    if dump.status == "accepted" and "Texture2DMS" in dump.log:
+        from .directx_resources import reflected_sample_query
+
+        reflection["sampleQuery"] = reflected_sample_query(dump.log)
     # Keep the binding before shortening the signed module's resource table.
     cbvs = re.findall(
         r"^;[ \t]+\S+[ \t]+cbuffer[ \t]+(?:\S+[ \t]+){2}CB\d+[ \t]+"

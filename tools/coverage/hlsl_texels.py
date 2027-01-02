@@ -267,13 +267,13 @@ def verified(record, case, outputs):
     )
 
 
-def complete(record, case, outputs, length):
+def complete(record, case, outputs, length, runtime="vulkan-lavapipe"):
     """Require every dispatched word, including untouched padding."""
     import numpy as np
 
     words = outputs.get(case)
     return (
-        workgroup_barrier.verified(record, case, "vulkan-lavapipe")
+        workgroup_barrier.verified(record, case, runtime)
         and bool(record["execution"].get("device"))
         and isinstance(words, np.ndarray)
         and words.dtype == np.uint32

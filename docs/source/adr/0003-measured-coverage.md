@@ -609,6 +609,22 @@ one in workgroup memory and one in the output buffer. Each lane returns both in
 separate halves of its result. The checker verifies that both writes precede the
 wait and both reads follow it. A workgroup barrier between storage fences also
 satisfies this check. None of these exchanges tests image ordering.
+
+The HLSL Shader Model 6.8 [`Barrier` memory-type overload](https://microsoft.github.io/DirectX-Specs/d3d/WorkGraphs.html#barrier)
+uses the same two-word exchange. `Barrier(3u, 3u)` orders UAV and groupshared
+memory with group visibility and synchronizes the group. The input round trip
+can use the stronger `AllMemoryBarrierWithGroupSync()`. Direct output keeps
+the flag pair. The DXIL check requires both flags on the native call.
+This measures one workgroup and says nothing about device-wide visibility,
+resource-specific barriers or node records.
+
+The original one-lane `Barrier(1u, 1u)` requests synchronization without group
+memory visibility. It cannot safely publish another lane's value. A separate
+regression checks signed DXIL for that shader and both translations. DXC's
+Vulkan lowering uses invocation memory scope with acquire-release ordering,
+which fails validation (VUID-StandaloneSpirv-None-04641). That case earns no
+Vulkan execution credit.
+
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
 The direct desktop GLSL `barrier()` rows check the same published word on OpenGL llvmpipe.
@@ -722,6 +738,19 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+The HLSL and Slang `HitKind()` rows and their two translation pairs retain their storage
+probes. In a second closest-hit shader the three normal components and the unsigned
+query result return through the ray payload. Pack the seven procedural kind bits into
+the low bits of `0x3f800000` before reinterpreting the word as a float. This preserves
+every bit without a subnormal value or integer-to-float rounding. Check that the
+validated SPIR-V reads `HitKindKHR` and writes the packed value into the payload.
+
+The intersection shader reports kind 29 on one launch and 98 on the other. These
+are seven-bit complements, so each bit is set once and clear once.
+Each launch also sends a masked ray that must miss. Compare both replies, the hit and
+miss records and every guard word against the host prediction. The ordinary custom
+attribute check continues to report kind 29 on both launches.
+
 The Vulkan `discard` probe checks the 4×4 RGBA32F image and the D32 depth attachment.
 Fragments in the left half must leave both clears intact. The right half must store
 the expected color and the raster depth of 0.375. Writing the background color
@@ -747,6 +776,15 @@ transform feedback declarations to record every original clip position in order.
 Both sides must pass all three checks, including the untouched tail of the capture
 buffer. Without Vulkan transform feedback the result stays unmeasured. The extra
 draws do not add features or increase the denominator.
+
+The HLSL and Slang `clip(float2)` rows and their two translation pairs keep their
+storage-buffer compiler probes. Drawing those would give every fragment the same inputs
+and output slot. Instead, draw the same overload with the interpolated coordinates of
+a 4 × 4 image shifted by (0.375, 0.625). Either negative component must discard the
+fragment. Zero survives. Check all 64 color words and 16 depth words against the host
+before comparing the translation. The six surviving pixels write their coordinates
+and the raster depth. Returning the clear color at a discarded pixel would still write
+depth and fail this check.
 
 Derivative rows and pairs keep their ordinary compiler and IR probes. Uniform input would give
 zero gradients and drawing them would race on a single output buffer element. The Vulkan check
@@ -784,6 +822,15 @@ form, `Bias` from `fin[3]`. Hold the numerator fixed while changing the divisor 
 one to two. Divide before applying repeat addressing. In the varying companion the same
 change halves the gradient from two texels per pixel to one. Check the corresponding
 mip transition, then use opposite biases at the two divisors to reverse it.
+
+The Rust shadow probes run `sample_depth_reference` and `sample_depth_reference_with`
+with a separate D32_SFLOAT image and comparison sampler. Require one
+`OpImageSampleDrefImplicitLod` using the reference from `fin[2]` and the optional bias
+from `fin[3]`. Vulkan compares the reference to the nearest texel using less than or
+equal. Draw with the reference equal to that depth and with the adjacent binary32
+values on either side. Repeat a wrapped coordinate with two sets of depth data. Hold
+all references fixed across the varying bias trials. Only the first scalar in the
+output buffer may change.
 
 GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
 samples separately. Check two explicit sample indices or two signed offsets per fragment,
@@ -923,6 +970,13 @@ render targets and discard against the same independent pixel expectations.
 An incorrect native image leaves the translation unmeasured. Replay this
 direction with `--runtimes opengles-llvmpipe-to-webgl2-swiftshader`.
 
+For the reverse centroid and view-index checks, require a separate control
+draw on each driver. Verify the location-zero centroid input on ES and the
+active `cgl_location_0` input on WebGL. Check the browser's four-sample
+buffer for centroid interpolation and the two layers starting at index zero
+for multiview. Mesa uses layers 1 and 2 with guard layers on either side.
+An inconclusive control leaves the pair unmeasured.
+
 The same direction checks the vertex stage, vertex and instance indices,
 point size and invariant position. Both drivers must bind a four-component
 position at location zero and capture the expected transform feedback for
@@ -944,7 +998,7 @@ the comparison unmeasured, even if both images happen to agree.
 For view indices, Chromium and Mesa each draw both views in a single call.
 Mesa must expose `GL_OVR_multiview2` and at least two views. The host verifies
 that logical views 0 and 1 map to layers 1 and 2, then checks a control draw
-before running the translated fragment. Compare all 128 components from
+before running the Mesa fragment. Compare all 128 components from
 each program against the expected UV coordinates, view index and alpha.
 Layers 0 and 3 and every guard pixel must remain untouched. A missing
 extension or inconclusive control leaves the pair unmeasured.
@@ -1697,6 +1751,14 @@ or 16 and 20. The host places the same two pairs of coefficients in each
 shader's prescribed locations, with different values in the other locations.
 Both native runs must agree with the expected words for all 64 lanes before the
 translated results are compared. Vulkan checks its own push constants separately.
+
+On WARP, the read-only HLSL `Texture2DMS` and `Texture2DMSArray` queries use a
+7 by 3 texture with four samples and, for arrays, two layers. The distinct
+dimensions make a swapped output observable. The host checks all 64 results
+against that shape or the standard four-sample positions at the uploaded
+indices. Both signed DXIL modules must query the expected view. A buffer copy
+cannot initialize a multisample texture, so any texel load still requires a
+separate fixture. Writable multisample textures also remain outside this check.
 
 ### 4. The CrossGL IR is measured as its own row
 

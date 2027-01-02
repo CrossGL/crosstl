@@ -40,7 +40,16 @@ from .parser_tables import (
 class MetalStatementParsingMixin:
     """Statement members of ``MetalParser``."""
 
+    def _end_using_directives(self, first):
+        if first == len(self.using_namespace_directives):
+            return
+        end = getattr(self.current_token, "offset", None)
+        # A nested block already assigned its own earlier boundary.
+        for directive in self.using_namespace_directives[first:]:
+            directive.setdefault("scope_end_offset", end)
+
     def parse_block(self):
+        first = len(self.using_namespace_directives)
         statements = []
         initial_scope_names = (
             self.pending_block_scope_names.pop()
@@ -57,6 +66,7 @@ class MetalStatementParsingMixin:
                     statements.extend(statement)
                 elif statement is not None:
                     statements.append(statement)
+            self._end_using_directives(first)
             self.eat("RBRACE")
             return statements
         finally:
@@ -74,8 +84,10 @@ class MetalStatementParsingMixin:
         if self.current_token[0] == "LBRACE":
             return self.parse_block()
         self.local_type_scopes.append(set())
+        first = len(self.using_namespace_directives)
         try:
             statement = self.parse_statement()
+            self._end_using_directives(first)
             if isinstance(statement, list):
                 return statement
             return [] if statement is None else [statement]
@@ -746,6 +758,7 @@ class MetalStatementParsingMixin:
             self.local_variable_scopes.pop()
 
     def parse_switch_body(self, expression):
+        first = len(self.using_namespace_directives)
         self.eat("LBRACE")
         self.local_type_scopes.append(set())
 
@@ -782,6 +795,7 @@ class MetalStatementParsingMixin:
                         f"{self.current_token[0]}"
                     )
 
+            self._end_using_directives(first)
             self.eat("RBRACE")
             return record_default_position(
                 SwitchNode(expression, cases, default), default_index

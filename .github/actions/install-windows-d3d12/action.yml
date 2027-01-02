@@ -5,6 +5,11 @@ description: >-
   in-box WARP. Both downloads are checked against pinned SHA-256 digests, the ones conformance.yml pins. Run it after
   actions/setup-python, on a Windows runner.
 
+inputs:
+  dxc-only:
+    description: Leave WARP selection to the caller, including the system library.
+    default: "false"
+
 runs:
   using: composite
   steps:
@@ -45,6 +50,7 @@ runs:
     # D3D12 loads d3d10warp.dll from the application directory first, and the harness's adapter then refuses any other
     # WARP build (CROSSTL_CONFORMANCE_WARP_VERSION). WARP 1.0.19 is the build conformance.yml pins.
     - name: Install pinned WARP
+      if: inputs.dxc-only != 'true'
       shell: pwsh
       env:
         WARP_VERSION: "1.0.19"

@@ -240,6 +240,8 @@ OpBitcast OpReturn
 
 # Both replies are exactly representable and each component is distinct.
 _SEEDS = (9.25, -5.0)
+# The kind query and custom attributes both select the closest-hit entry.
+_LAUNCH_STAGE = {"plain-miss": "miss", "callee": "callable", "kind": "attributes"}
 
 
 def _failure(reason):
@@ -409,7 +411,7 @@ def _readback(runtime, launches, records, *, stage="callable"):
     """A discrepancy is only a measurement after both replies from the same device."""
     import numpy as np
 
-    audit_name = {"plain-miss": "miss", "callee": "callable"}.get(stage, stage)
+    audit_name = _LAUNCH_STAGE.get(stage, stage)
     output_words = 12 if audit_name == "miss" or stage in vulkan_hits.STAGES else 8
     oracle = {
         "callable": expected,
@@ -419,6 +421,7 @@ def _readback(runtime, launches, records, *, stage="callable"):
         "payload": vulkan_payloads.expected,
         "report": lambda seed: vulkan_hits.expected("report", seed),
         "attributes": lambda seed: vulkan_hits.expected("attributes", seed),
+        "kind": lambda seed: vulkan_hits.expected("kind", seed),
     }[stage]
     size = output_words + 34
     if (
@@ -501,6 +504,11 @@ def _fixtures(root, stage, fixture):
             ("rmiss", vulkan_hit.MISS),
             ("rint", vulkan_hit.INTERSECTION),
         ],
+        "kind": [
+            ("rgen", vulkan_hit.CALLER),
+            ("rmiss", vulkan_hit.MISS),
+            ("rint", vulkan_hit.KIND_INTERSECTION),
+        ],
     }[stage]
     fixed = []
     for index, (suffix, shader) in enumerate(sources):
@@ -535,7 +543,7 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
             closest,
             symbol,
             seed,
-            stage=stage,
+            stage=_LAUNCH_STAGE.get(stage, stage),
             vulkan_memory_model=rust,
         )
 

@@ -9,11 +9,13 @@ import pytest
 
 from tests.conformance import native, runner, validators
 from tools.coverage import execution, hlsl_barrier, probes
-from tools.coverage.model import VOID, Feature, Result, Signature
+from tools.coverage import runner as coverage
+from tools.coverage.model import VOID, Feature, Param, Result, Signature, Type
 
 WARP = "d3d12-warp"
 ALL = "AllMemoryBarrierWithGroupSync"
 WAIT = "call void @dx.op.barrier(i32 80, i32 11)"
+FLAGGED = "call void @dx.op.barrierByMemoryType(i32 244, i32 3, i32 3)"
 # Abridged DXC listing. The names and SSA numbers are irrelevant, but the
 # two distinct structured UAVs, published words and control paths are not.
 MODULE = f"""
@@ -66,12 +68,82 @@ def test_signed_module_requires_ordered_reads_of_the_published_words():
         assert change != MODULE and inspect(change) is None
 
 
+def test_flagged_barrier_needs_both_memory_classes_and_group_visibility():
+    def inspect(source, native=True):
+        return hlsl_barrier.synchronized(
+            source, operation="Barrier", threads=64, native=native
+        )
+
+    source = MODULE.replace(WAIT, FLAGGED)
+    assert inspect(source)
+    assert inspect(MODULE) is None and inspect(MODULE, native=False)
+    assert hlsl_barrier.synchronized(source, operation=ALL, threads=64) is None
+    for flags in ("1, i32 3", "2, i32 3", "3, i32 1", "3, i32 2"):
+        assert inspect(source.replace("3, i32 3)", f"{flags})")) is False
+    for unknown in (
+        source.replace(FLAGGED, "; " + FLAGGED),
+        source.replace(FLAGGED, "; " + WAIT),
+        source.replace("i32 244", "i32 243"),
+        source.replace("3, i32 3)", "15, i32 3)"),
+        source.replace(FLAGGED, FLAGGED + "\n  " + WAIT),
+        source.replace(FLAGGED, "").replace("ret void", FLAGGED + "\n  ret void"),
+    ):
+        assert inspect(unknown, native=False) is None
+
+
+def test_sync_without_visibility_still_compiles_as_signed_dxil(tmp_path):
+    """Preserve the original one-lane probe separately from the two-word exchange."""
+    if not validators.tool("dxc").available:
+        pytest.skip("requires DXC")
+    source = """RWStructuredBuffer<float> fin : register(u0);
+RWStructuredBuffer<uint> outp : register(u1);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    Barrier(1u, 1u);
+    outp[i] = 0u;
+}
+"""
+    cgl = coverage.translate(source, ".hlsl", "cgl", "directx")
+    imported = coverage.translate(cgl, ".cgl", "directx", "cgl")
+    assert "DeviceMemoryBarrierWithGroupSync();" in imported
+    original_cgl = """shader Probe {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* fin;
+        buffer uint* outp;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            Barrier(1u, 1u);
+            outp[i] = 0u;
+        }
+    }
+}
+"""
+    direct = coverage.translate(original_cgl, ".cgl", "directx", "cgl")
+    assert "Barrier(1u, 1u);" in direct
+    original_wait = "call void @dx.op.barrierByMemoryType(i32 244, i32 1, i32 1)"
+    for name, shader, entry, wait in (
+        ("original", source, "main", original_wait),
+        ("input", imported, "CSMain", "call void @dx.op.barrier(i32 80, i32 3)"),
+        ("output", direct, "CSMain", original_wait),
+    ):
+        path = tmp_path / f"{name}.hlsl"
+        binary = path.with_suffix(".dxil")
+        path.write_text(shader)
+        checks, _ = validators.validate(path, "hlsl", binary, entry)
+        assert all(check.status == "accepted" for check in checks), checks
+        assert validators.dxil_is_signed(binary)
+        assert wait in checks[-1].log
+
+
 def _feature(name):
+    params = (Param(Type("uint"), "const"),) * 2 if name == "Barrier" else ()
     return Feature(
         "hlsl",
         "function",
         name,
-        Signature(VOID, ()),
+        Signature(VOID, params),
         group="intrinsics",
         crossgl="barrier" if name.startswith("Group") else name,
     )
@@ -124,17 +196,27 @@ def test_only_missing_synchronization_with_a_verified_native_exchange_is_wrong()
         assert checked.unrun and not checked.runtime and checked.outcome == "supported"
 
 
-@pytest.mark.parametrize("scope", ["Group", "Device", "All"])
+@pytest.mark.parametrize("scope", ["Group", "Device", "All", "Flagged"])
 def test_only_synchronized_signed_modules_reach_the_d3d12_host(monkeypatch, scope):
     """Compile real DXIL and model the D3D12 wire protocol without a Windows device."""
     if not validators.tool("dxc").available:
         pytest.skip("requires DXC")
-    feature = _feature(f"{scope}MemoryBarrierWithGroupSync")
+    feature = _feature(
+        "Barrier" if scope == "Flagged" else f"{scope}MemoryBarrierWithGroupSync"
+    )
     source = probes.build(feature, "hlsl").source
-    call = f"{feature.name}();"
+    call = "Barrier(3u, 3u);" if scope == "Flagged" else f"{feature.name}();"
     missing = source.replace(call, "")
     other = "Device" if scope == "Group" else "Group"
-    weaker = source.replace(call, f"{other}MemoryBarrierWithGroupSync();")
+    weaker = source.replace(
+        call,
+        (
+            "Barrier(3u, 1u);"
+            if scope == "Flagged"
+            else f"{other}MemoryBarrierWithGroupSync();"
+        ),
+    )
+    combined = scope in ("All", "Flagged")
     sent = set()
 
     def execute(runtime, paths, root):
@@ -153,10 +235,10 @@ def test_only_synchronized_signed_modules_reach_the_d3d12_host(monkeypatch, scop
             for index in range(64):
                 value = int(data[index]) + 16 * index
                 output[index] = value ^ published ^ 1
-                if scope == "All":
+                if combined:
                     output[index] += (published ^ 2) * 65536
             if scope != "Group":
-                output[64] = published ^ (2 if scope == "All" else 1)
+                output[64] = published ^ (2 if combined else 1)
             if case == "00004-native":
                 output[-1] ^= 1
             output.tofile(folder / files[-1])

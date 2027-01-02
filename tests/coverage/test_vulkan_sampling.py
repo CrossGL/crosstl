@@ -126,11 +126,12 @@ def test_failed_device_profile_cannot_supply_a_draw(monkeypatch, rejected):
     assert not result.rust_profile and "profile rejected" in result.unrun
 
 
+@pytest.mark.parametrize("route", ["texture", "shadow"])
 def test_single_writer_draw_uses_both_storage_files_and_the_texture_manifest(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, route
 ):
     def capture(job, args):
-        assert args[1:5] == ["--draw-texture", "vertex.spv", "shader.spv", "probe"]
+        assert args[1:5] == [f"--draw-{route}", "vertex.spv", "shader.spv", "probe"]
         assert args[6:] == [
             f"0:inout:{tmp_path / 'input.bin'}",
             f"1:inout:{tmp_path / 'output.bin'}",
@@ -144,7 +145,7 @@ def test_single_writer_draw_uses_both_storage_files_and_the_texture_manifest(
     job = dict(
         directory=str(tmp_path),
         colors=1,
-        route="texture",
+        route=route,
         vertex="vertex.spv",
         binary="shader.spv",
         entry="probe",
@@ -165,7 +166,7 @@ def test_single_writer_draw_uses_both_storage_files_and_the_texture_manifest(
 
 def _results(directory):
     jobs, results = [], {}
-    assert sampling._DRAWS == ((0, None, None), (2, None, None))
+    assert sampling._DRAWS == ((0, None, None, False), (2, None, None, False))
     for level, draw in enumerate(sampling._DRAWS):
         for frame in sampling._FRAMES:
             path = directory / str(len(jobs)) / "execute.json"

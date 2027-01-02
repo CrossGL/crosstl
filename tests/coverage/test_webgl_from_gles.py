@@ -20,7 +20,7 @@ def _row():
     )
 
 
-def test_only_the_eight_exact_fragment_profiles_are_eligible():
+def test_only_the_exact_fragment_profiles_are_eligible():
     row = _row()
     feature = row.feature
     partner = replace(feature, language="webgl")
@@ -29,9 +29,8 @@ def test_only_the_eight_exact_fragment_profiles_are_eligible():
     for name, category in webgl_pairs.FRAGMENTS.items():
         left = replace(feature, name=name, category=category)
         right = replace(partner, name=name, category=category)
-        expected = name not in {"centroid-interpolation", "view-index"}
-        assert host.matches(left, right) == expected
-        assert execution.executable(replace(row, feature=left)) == expected
+        assert host.matches(left, right)
+        assert execution.executable(replace(row, feature=left))
     for option in (
         {"stage": "vertex"},
         {"category": "function"},
@@ -218,3 +217,71 @@ def test_es_vertex_and_browser_target_evidence_cannot_substitute_for_one_another
     for directive in ("#ifdef GL_VENDOR", "#pragma STDGL invariant(all)"):
         other = replace(row, sources=(native_source + "\n" + directive, target))
         assert webgl_invariant.native_position(other) is None
+
+
+@pytest.mark.parametrize(
+    "name, flag", [("view-index", "multiview"), ("centroid-interpolation", "centroid")]
+)
+def test_each_special_draw_requires_its_own_controls(monkeypatch, name, flag):
+    from tools.coverage import gles_qualifiers
+
+    row = replace(
+        _row(),
+        feature=Feature("gles", "graphics", name, None, stage="fragment"),
+    )
+    values = list(webgl._pixels(name))
+    native = {"values": values, flag: True}
+    translated = {**native, "control": values}
+    trees = {}
+    for source, version, field in zip(
+        row.sources, (320, 300), ("'uv' (layout( location=0)", "'cgl_location_0' (")
+    ):
+        varying = field + " centroid smooth in highp 2-component vector of float)"
+        trees[source] = (
+            f"Shader version: {version}\n"
+            "0:6  Function Definition: main( ( global void)\n"
+            f"0:7          {varying}\n"
+            f"0:?   Linker Objects\n0:?     {varying}\n"
+        )
+
+    monkeypatch.setattr(
+        gles_qualifiers, "intermediate_tree", lambda source, stage: trees[source]
+    )
+
+    def judge(first=native, second=translated):
+        return webgl._judge(
+            row, "Mesa and Chromium", [first, second], device=host.RUNTIME
+        )
+
+    matched = judge()
+    assert matched.runtime == host.RUNTIME and matched.outcome == "supported"
+    (disabled,), used = execution.run([matched], "none")
+    assert not used and not disabled.runtime
+    for record in (native, translated):
+        for bad in (None, 1, False):
+            broken = {**record, flag: bad}
+            result = judge(first=broken) if record is native else judge(second=broken)
+            assert result.unrun and not result.runtime
+    for bad in (None, values[:-4], [99.0, *values[1:]]):
+        result = judge(second=dict(translated, control=bad))
+        assert "inconclusive WebGL" in result.unrun and not result.runtime
+    if name == "view-index":
+        for role in ("first", "second"):
+            result = judge(**{role: {"unrun": "no two-view OVR_multiview2 support"}})
+            assert "OVR_multiview2" in result.unrun and not result.runtime
+        return
+    for source, role in zip(row.sources, ("native probe", "translation")):
+        tree = trees[source]
+        for old, new in (
+            ("Shader version: 3", "Shader version: 4"),
+            ("centroid smooth", "smooth"),
+            ("main(", "unused("),
+            ("highp ", ""),
+            ("location=0" if source == row.sources[0] else "cgl_location_0", "other"),
+        ):
+            trees[source] = tree.replace(old, new, 1)
+            result = judge()
+            assert role in result.unrun and not result.runtime
+        trees[source] = "".join(tree.rsplit("centroid ", 1))
+        assert not judge().runtime
+        trees[source] = tree

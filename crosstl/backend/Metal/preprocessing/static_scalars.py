@@ -13,6 +13,7 @@ from typing import (
     Union,
 )
 
+from ..name_patterns import USING_PREFIX
 from .support import (
     IDENTIFIER_RE,
     _MetalConstexprAggregateValue,
@@ -574,7 +575,8 @@ class MetalStaticScalarMixin:
         ignored_spans = self._find_comment_and_literal_spans(code)
         directives: List[_MetalUsingNamespaceDirective] = []
         pattern = re.compile(
-            r"(?<![A-Za-z0-9_])using\s+namespace\s+"
+            # Only the character before "using" uses the ASCII identifier rule.
+            rf"(?a:{USING_PREFIX})\s+namespace\s+"
             r"(?P<name>(?:::)?\s*[A-Za-z_]\w*"
             r"(?:\s*::\s*[A-Za-z_]\w*)*)\s*;"
         )

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 COMBINED = "AllMemoryBarrierWithGroupSync"
 DEVICE = "DeviceMemoryBarrierWithGroupSync"
-STORAGE = frozenset({"storageBarrier", DEVICE, COMBINED})
+FLAGGED = "Barrier"
+BOTH = frozenset({COMBINED, FLAGGED})
+STORAGE = frozenset({"storageBarrier", DEVICE, *BOTH})
 HLSL_BARRIERS = {
     "GroupMemoryBarrierWithGroupSync": "barrier",
     DEVICE: DEVICE,
@@ -46,7 +48,7 @@ def reference(operation, names, data, threads, words, unwritten):
     if operation in STORAGE:
         if len(expected) <= threads:
             return None
-        if operation == COMBINED:
+        if operation in BOTH:
             # Independent payloads: one workgroup word in the low half and
             # a different storage word in the high half of every result.
             storage = tagged[threads // 2] ^ 2
@@ -217,7 +219,7 @@ def _ordered(steps, defined, operation):
     # publications even if the fences themselves only cover the buffer.
     uniform, workgroup = 0x40, 0x100
     required = uniform if operation in STORAGE else workgroup
-    if operation == COMBINED:
+    if operation in BOTH:
         required |= workgroup
     return (semantics | rendezvous) & required == required
 
@@ -283,7 +285,7 @@ def synchronized(
         return None
     store, read = access
     first_read = read
-    if operation == COMBINED:
+    if operation in BOTH:
         # One invocation publishes both words, in the same basic block.
         # Check synchronization after the last write and before either read.
         shared = _exchange(code, _workgroup_cells(defined))
@@ -305,7 +307,7 @@ def synchronized(
         return None
     steps = path[path.index(label) + 1 :]
     if storage:
-        if operation == COMBINED:
+        if operation in BOTH:
             # Reading the second word must take the same straight-line path
             # (possibly with rust-gpu's bound check), without another wait.
             between = _checked_read(code[first_read + 1 : read], defined, code[read][4])

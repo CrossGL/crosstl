@@ -681,13 +681,16 @@ def scan(
                 run["conclusion"] in _FAILED for run in latest
             ):
                 batches = [current] + [jobs(run["id"]) for run in latest[1:]]
+                # Align the window with the first job batch. Ignore newer cancelled workflows,
+                # but keep any cancellations between measurements in the interruption check.
+                start = history.index(latest[0])
                 findings = _repeated(
                     path,
                     batches,
                     shards,
                     repository,
                     _examples(latest[0], current, repository),
-                    _interrupted(path, history, batches, jobs),
+                    _interrupted(path, history[start:], batches, jobs),
                 )
                 findings = _prefer_repeated(
                     path, repository, findings, history[:STREAK], batches, active

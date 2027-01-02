@@ -52,7 +52,15 @@ class _Constructors(MatrixWalker):
         else:
             return node
         arguments = list(node.arguments or [])
-        if shape is None or len(arguments) < 2:
+        if shape is None or not arguments:
+            return node
+        # A four-component vector can supply both columns of a 2x2 matrix.
+        # The other targets already accept it or build the columns themselves.
+        if len(arguments) == 1 and (
+            self.target not in {"wgsl", "webgpu", "cuda", "hip"}
+            or shape.columns != 2
+            or shape.rows != 2
+        ):
             return node
         if any(self.matrix(argument) is not None for argument in arguments):
             return node

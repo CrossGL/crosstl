@@ -13,7 +13,12 @@ import re
 from functools import lru_cache
 from typing import Any, Iterable
 
-__all__ = ["any_name", "identifier_branches"]
+__all__ = ["TYPEDEF_PREFIX", "USING_PREFIX", "any_name", "identifier_branches"]
+
+# A leading boundary makes re test each offset of a large source. Start with
+# the literal so it can skip to the keyword, then check where the word began.
+TYPEDEF_PREFIX = r"typedef(?<=\btypedef)"
+USING_PREFIX = r"using(?<=\busing)"
 
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 # The regular expression compiler recurses into nested groups, so a deeper branch lists the rest of its names.

@@ -863,8 +863,8 @@
     "artifacts": {
       "directx": {
         "target_entry_point": "CSMain",
-        "sha256": "36a0b18c1c73ccf58c8addc3077551b68e8010fcb74e48268b16ef850309c765",
-        "size_bytes": 5725,
+        "sha256": "811eba70e44f300aa5b12cd1e2d7a0ed5b84ce7372a7d395c75f888a9e930b55",
+        "size_bytes": 5715,
         "subgroup_enforcement": "hlsl-wave-size-attribute",
         "subgroup_id_lowering": "workgroup-synchronized-physical-wave-allocation",
         "native_runtime": {
@@ -876,8 +876,8 @@
       },
       "opengl": {
         "target_entry_point": "main",
-        "sha256": "ef69a757339fe09897a38804c27be279a19a7db146e2e02f85f0349c59f3168d",
-        "size_bytes": 5188,
+        "sha256": "0c6e68a6a3728911211e4eb48e5c433309dcbb8c889fd428197f7a534a252ea7",
+        "size_bytes": 4252,
         "subgroup_enforcement": "glsl-subgroup-size-guard",
         "toolchain_validation": {
           "platform": "ubuntu-latest",
@@ -889,8 +889,8 @@
         "native_runtime_executed": false,
         "software_runtime_artifact": {
           "target_entry_point": "main",
-          "sha256": "2b378330ecee1f440abdb7705e1eff91b7ce370fea4c14ea2d0f6ae4c7d6d130",
-          "size_bytes": 6385,
+          "sha256": "be4e8e84335beadc087b608f4ebe7a32d73a57498c81aa76886255588c3f5a52",
+          "size_bytes": 5449,
           "subgroup_enforcement": "explicit-32-lane-software-subgroup",
           "software_subgroup_width": 32,
           "software_subgroup_count": 16,
@@ -917,8 +917,8 @@
       "metal": {
         "target_entry_point": "dot_product_float32_it32_tg512_sg16",
         "status": "translated-and-compiled",
-        "sha256": "1008434054b323e8845546b6c4133793f9341a15786ee08dfcc745d493fc1c90",
-        "size_bytes": 2887,
+        "sha256": "6c3c2dd0dfac58f2ec425fec7f744e9fce2858645be38be0a56ee3ce5295b588",
+        "size_bytes": 3011,
         "storage_view_lowering": "native-metal-vector-pointer-view",
         "toolchain_validation": {
           "platform": "macos-latest",

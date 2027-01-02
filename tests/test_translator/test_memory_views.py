@@ -23,7 +23,7 @@ from crosstl.translator.codegen.opengl_values import OpenGLPrivatePointerParamet
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.resource_aggregates import ResourceAggregateError
 from tests.conformance.runtimes import provision
-from tests.kernel_value_helpers import vulkan_environment
+from tests.kernel_value_helpers import link_workgroup_tile, vulkan_environment
 from tools.coverage import execution, lowering
 
 from .test_memory_pointers import _buffer_arguments
@@ -242,6 +242,8 @@ def _results(tmp_path, target, source, suffix, buffers):
         pytest.skip("no host Vulkan runtime with vkrun")
     assembly = _assembly(target, code)
     assert assembly, code
+    if target == "wgsl" and "OpTypePointer Workgroup" in assembly:
+        assembly = link_workgroup_tile(tmp_path, assembly)
     packed = [struct.pack(f"<{len(b)}I", *b) for b in buffers]
     return [
         list(struct.unpack(f"<{len(data) // 4}I", data))

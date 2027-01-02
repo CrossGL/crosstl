@@ -18,6 +18,7 @@ import sys
 
 import pytest
 
+from crosstl.backend.Metal import integral_constant_locals
 from crosstl.backend.Metal.integral_constant_arithmetic import (
     fold_integral_constant_parameter_arithmetic,
 )
@@ -246,6 +247,32 @@ def test_a_parameter_of_the_same_name_keeps_the_local_unfolded():
     body = "{ const Int<1> a{}; y = a * Int<4>{}; }"
     assert (
         fold_integral_constant_parameter_arithmetic(preprocessor, "int a", body) == body
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "auto x = ns::inner::Int < 3 >{};",
+        "auto v = ::integral_constant<int, 32>{};",
+        "return Int<Frag::kRows>{};",
+        "return ns::Int<1>{} + ns::Int<2>{};",
+        "/* integral_constant<0> */",
+        "notInt<1>",  # The full scan also considers suffixes at this stage.
+        "using Index = Int;",
+        "return integral_constant < 3;",
+        "Int<1;> Int<{}> Int<<x>>",
+        "int i = 0; i < 8; ++i;",
+        "",
+    ],
+)
+def test_concrete_body_scan_preserves_integral_constant_candidates(body):
+    prefix = "Int<7> outside; "
+    text = prefix + body + " integral_constant<int, 9> after;"
+    start, end = len(prefix), len(prefix) + len(body)
+    reference = integral_constant_locals._TEMPLATE_ID.search(text, start, end)
+    assert integral_constant_locals._has_constant_tag(text, start, end) == (
+        reference is not None
     )
 
 

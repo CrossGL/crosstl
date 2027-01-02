@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.backend.Metal.MetalParser import MetalParserError
 from crosstl.backend.Metal.namespaced_functions import (
     declared_in_several_namespaces,
     nominated_namespaces_in_scope,
@@ -175,6 +176,105 @@ def test_same_signature_functions_compile_on_every_target(tmp_path):
     assert len(set(definitions) - {"g"}) == 3
 
 
+_LOCAL_LIBRARY = "namespace lib { inline float scale(float x) { return x + 3.0f; } }"
+
+
+def _check_using_namespace_call(tmp_path, before, inside, offset):
+    source = HEADER + f"""
+namespace lib {{ inline float scale(float x) {{ return x + 17.0f; }} }}
+{before}
+namespace area {{
+    {inside}
+    inline float pick(float x) {{ return scale(x); }}
+}}
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
+    out[i] = area::pick(float(i));
+}}
+"""
+    crossgl = _translate(tmp_path, source, "cgl")
+    expected = _definition_name(crossgl, "float x", f"x + {offset}.0f")
+    assert _body(crossgl, "pick") == f"{expected}(x)"
+
+
+@pytest.mark.parametrize(
+    ("before", "inside", "offset"),
+    [
+        ("", _LOCAL_LIBRARY + " using namespace lib;", 3),
+        ("namespace area { " + _LOCAL_LIBRARY + " }", "using namespace lib;", 3),
+        (
+            "",
+            "using namespace lib; namespace lib { struct Later { float value; }; } "
+            + _LOCAL_LIBRARY,
+            17,
+        ),
+        ("", _LOCAL_LIBRARY + " namespace chosen = lib; using namespace chosen;", 3),
+        (
+            "namespace root { namespace nest { namespace chosen = ::lib; } } "
+            "namespace first = root;",
+            _LOCAL_LIBRARY + " using namespace first::nest::chosen;",
+            17,
+        ),
+        (
+            "namespace other { inline float scale(float x) { return x + 3.0f; } } "
+            "namespace sibling { namespace lib = other; }",
+            "using namespace lib;",
+            17,
+        ),
+    ],
+    ids=[
+        "local",
+        "reopened",
+        "declared-later",
+        "alias",
+        "alias-chain",
+        "sibling-alias",
+    ],
+)
+def test_using_directive_binds_the_namespace_visible_at_the_directive(
+    tmp_path, before, inside, offset
+):
+    _check_using_namespace_call(tmp_path, before, inside, offset)
+
+
+@pytest.mark.parametrize(
+    ("before", "inside"),
+    [
+        ("", _LOCAL_LIBRARY + " using namespace ::lib;"),
+        (
+            "namespace chosen = lib;",
+            "namespace chosen = other; using namespace ::chosen;",
+        ),
+        ("", "namespace lib = other; using namespace ::lib;"),
+        (
+            "namespace names { namespace chosen = ::lib; }",
+            _LOCAL_LIBRARY + " using namespace ::names::chosen;",
+        ),
+    ],
+    ids=["namespace", "alias", "local-alias", "qualified-alias"],
+)
+def test_global_using_directive_ignores_shadowing(tmp_path, before, inside):
+    other = "namespace other { inline float scale(float x) { return x + 5.0f; } }"
+    _check_using_namespace_call(tmp_path, other + before, inside, 17)
+
+
+def test_globally_qualified_metal_import_keeps_the_library_overloads(tmp_path):
+    source = LIBRARY_OVERLOADS.replace(
+        "using namespace metal;", "using namespace ::metal;"
+    )
+    assert _translate(tmp_path, source, "cgl") == _translate(
+        tmp_path, LIBRARY_OVERLOADS, "cgl"
+    )
+
+
+@pytest.mark.parametrize(
+    "target", ["::", "::::metal", "::lib::", "::5", "::lib extra", "::lib<int>"]
+)
+def test_invalid_global_namespace_targets_are_refused(tmp_path, target):
+    source = HEADER + f"namespace lib {{}} using namespace {target};"
+    with pytest.raises(MetalParserError):
+        _translate(tmp_path, source, "cgl")
+
+
 def test_namespace_member_hides_better_global_overload(tmp_path):
     crossgl = _translate(tmp_path, HIDING, "cgl")
     in_a = _definition_name(crossgl, "float x", "x + 0.5f")
@@ -286,3 +386,71 @@ def test_library_math_wrappers_round_trip_through_metal(tmp_path):
     assert expected[:3] == (0.125, 0.75, 2.5)
     translated = _translate(tmp_path, LIBRARY_MATH_OVERLOADS, "metal")
     assert _run_metal_kernel(translated, 8) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "lookups"),
+    [
+        (
+            "float a = scale(x); using namespace small; return a + scale(x);",
+            ["global", "small"],
+        ),
+        (
+            "float a; { using namespace small; a = scale(x); } "
+            "{ using namespace other; a += scale(x); } return a + scale(x);",
+            ["small", "other", "global"],
+        ),
+        (
+            "using namespace small; float a; { a = scale(x); } "
+            "return a + ::scale(x) + scale(x);",
+            ["small", "global", "small"],
+        ),
+        (
+            "float a; switch (int(x)) { case 0: using namespace small; "
+            "a = scale(x); break; default: a = 0.0f; break; } return a + scale(x);",
+            ["small", "global"],
+        ),
+        ("if (x < 1.0f) using namespace small; return scale(x);", ["global"]),
+    ],
+    ids=["before", "siblings", "nested", "switch", "unbraced"],
+)
+def test_local_directives_bind_calls_in_source_order(tmp_path, body, lookups):
+    source = HEADER + f"""
+namespace small {{ inline float scale(float x) {{ return x + 3.0f; }} }}
+namespace other {{ inline float scale(float x) {{ return x + 5.0f; }} }}
+inline float scale(int x) {{ return float(x) + 17.0f; }}
+inline float pick(float x) {{ {body} }}
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
+    out[i] = pick(float(i));
+}}
+"""
+    crossgl = _translate(tmp_path, source, "cgl")
+    names = {
+        "small": _definition_name(crossgl, "float x", "x + 3.0f"),
+        "other": _definition_name(crossgl, "float x", "x + 5.0f"),
+        "global": _definition_name(crossgl, "int x", "float(x) + 17.0f"),
+    }
+    _, marker, pick = crossgl.partition("float pick(float x) @metal_inline {")
+    assert marker, crossgl
+    calls = re.findall(r"\b(\w+)\(x\)", pick)
+    assert [name for name in calls if name in names.values()] == [
+        names[key] for key in lookups
+    ]
+
+
+def test_calls_without_arguments_use_the_directives_of_their_own_overload(tmp_path):
+    source = HEADER + """
+namespace small { inline float value() { return 3.0f; } }
+namespace other { inline float value() { return 5.0f; } }
+namespace helpers { using namespace small; }
+inline float pick() { using namespace helpers; return value(); }
+inline float pick(int x) { using namespace other; return value(); }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    out[i] = 10.0f * pick() + pick(int(i));
+}
+"""
+    crossgl = _translate(tmp_path, source, "cgl")
+    assert re.findall(r"return (\w+)\(\);", crossgl) == [
+        _definition_name(crossgl, "", "3.0f"),
+        _definition_name(crossgl, "", "5.0f"),
+    ]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import vulkan_derivatives, vulkan_interpolants
+from . import vulkan_clip, vulkan_derivatives, vulkan_interpolants
 from .model import DIRECTIONS, PAIR, Feature, Result
 
 
@@ -10,15 +10,19 @@ def supports(feature: Feature, *, draw=False, paired=False) -> bool:
     # The direct ES rows already have their own driver-side projections.
     if feature.language == "gles" and not paired:
         return False
-    return vulkan_derivatives.supports(
-        feature, draw=draw
-    ) or vulkan_interpolants.supports(feature)
+    return (
+        vulkan_clip.supports(feature)
+        or vulkan_derivatives.supports(feature, draw=draw)
+        or vulkan_interpolants.supports(feature)
+    )
 
 
 def counterpart(language: str, name: str, target: str) -> str:
-    return vulkan_derivatives.counterpart(
-        language, name, target
-    ) or vulkan_interpolants.counterpart(language, name, target)
+    return (
+        vulkan_clip.counterpart(language, name, target)
+        or vulkan_derivatives.counterpart(language, name, target)
+        or vulkan_interpolants.counterpart(language, name, target)
+    )
 
 
 def partners(source: Feature, target: Feature) -> bool:
@@ -52,6 +56,8 @@ def accepts(result: Result) -> bool:
 
 
 def family(feature: Feature):
+    if vulkan_clip.supports(feature):
+        return vulkan_clip
     if vulkan_interpolants.opcode(feature.language, feature.name):
         return vulkan_interpolants
     return vulkan_derivatives

@@ -515,6 +515,56 @@ def test_unverified_profile_stays_in_scope_for_legacy_reports(tmp_path, monkeypa
     assert "m_half_mul" in scan.observed
 
 
+@pytest.mark.parametrize(
+    "outcome", ["diverged", "memory-corruption", "driver-rejected", "runtime-error"]
+)
+def test_compile_only_profiles_cannot_report_device_failures(
+    tmp_path, outcome, monkeypatch
+):
+    monkeypatch.setattr(conformance, "SCOREBOARDS", tmp_path / "boards")
+    args = SimpleNamespace(conformance=tmp_path, repository="o/r", allow_partial=True)
+    good = dict(compiled(checked("hlsl")), runtime="compile-only@linux")
+    folder = tmp_path / "translated"
+    rows(tmp_path / "reference", [])
+    rejected = dict(good["validation"][0], status="rejected", returncode=1)
+    rows(folder, [dict(good, outcome="invalid", validation=[rejected])])
+    actions, _ = engine.plan(cli._conformance(args), [])
+    issues = engine.applied([], [(a, n, n) for n, a in enumerate(actions, 1)])
+
+    # A real device report in the same file remains actionable, even without a readback.
+    device = dict(
+        compiled(checked("hlsl", case="other")), runtime="d3d12-warp", outcome=outcome
+    )
+    rows(folder, [dict(good, outcome=outcome), device])
+    with pytest.raises(ValueError, match="compile-only"):
+        check_reports.conformance(tmp_path, {"hlsl"}, [])
+    with pytest.raises(ValueError, match="compile-only"):
+        conformance.results(folder / "results.jsonl")
+    (scan,) = cli._conformance(args)
+    assert {f.key for f in scan.findings} == {"conformance/other", "conformance"}
+    assert all("g_add_wrap" not in item for item in scan.observed)
+    assert not any(a.kind == "close" for a in engine.plan([scan], issues)[0])
+
+    rows(folder, [good])
+    assert {
+        a.key
+        for a in engine.plan(cli._conformance(args), issues)[0]
+        if a.kind == "close"
+    } == {"conformance/g_add_wrap", "conformance"}
+
+
+def test_compile_only_profiles_keep_early_failures(tmp_path):
+    failures = [
+        dict(compiled(checked("hlsl", case=name)), outcome=name)
+        for name in ("translator-error", "interface-changed", "timeout", "worker-error")
+    ]
+    rows(tmp_path / "translated", failures)
+    rows(tmp_path / "reference", [])
+    check_reports.conformance(tmp_path, {"hlsl"}, [])
+    records = conformance.results(tmp_path / "translated/results.jsonl")
+    assert list(records.values()) == failures
+
+
 def test_observations_compiles_and_refusals_have_distinct_evidence(tmp_path):
     observed = passed(
         outcome="observed",

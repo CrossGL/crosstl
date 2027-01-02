@@ -18,8 +18,8 @@ import crosstl
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from tests.conformance import vulkan_resources
 from tests.conformance.runtimes import provision
-from tests.kernel_value_helpers import implicit_tile_layout, vulkan_environment
-from tools.coverage import execution, lowering, validators
+from tests.kernel_value_helpers import link_workgroup_tile, vulkan_environment
+from tools.coverage import execution, lowering
 
 LOCAL = """shader Probe {
     compute {
@@ -474,23 +474,6 @@ def _run(tmp_path, env, assembly, buffers, groups=1):
     ]
 
 
-def _link_workgroup_tile(tmp_path, assembly):
-    """Check Naga's original SPIR-V first and the linked module under Vulkan rules."""
-    linked = implicit_tile_layout(assembly)
-    if validator := shutil.which("spirv-val"):
-        vulkan = validators.spirv_environment([linked])
-        for name, source, flags in (
-            ("naga", assembly, []),
-            ("linked", linked, ["--target-env", vulkan]),
-        ):
-            path = tmp_path / f"{name}.spv"
-            subprocess.run(
-                ["spirv-as", "-o", str(path), "-"], input=source, text=True, check=True
-            )
-            subprocess.run([validator, *flags, str(path)], check=True)
-    return linked
-
-
 @pytest.mark.parametrize("target", TARGETS)
 def test_kernel_pointers_reach_the_memory_they_reach_in_c(tmp_path, target):
     if not shutil.which("spirv-as") or not lowering.can_lower(target):
@@ -504,7 +487,7 @@ def test_kernel_pointers_reach_the_memory_they_reach_in_c(tmp_path, target):
     assembly = execution.as_spirv(target, code)
     assert assembly, code
     if target == "wgsl":
-        assembly = _link_workgroup_tile(tmp_path, assembly)
+        assembly = link_workgroup_tile(tmp_path, assembly)
     parts, data, counters, outp = _run(tmp_path, env, assembly, _BUFFERS)
     assert parts[12] == _PARTS[12] + 2.0  # parts[1].pos.x
     assert struct.pack("<f", parts[18]) == struct.pack("<i", 3)  # parts[1].hits[1]

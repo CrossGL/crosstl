@@ -22,7 +22,13 @@ _BUFFER = re.compile(
 _SHARED = re.compile(
     rf"(load i32|store i32 {_ID}), i32 addrspace\(3\)\* (@[^,]+), align 4"
 )
-_WAIT = re.compile(r"call void @dx\.op\.barrier\(i32 80, i32 ([0-9]{1,2})\)")
+_WAIT = re.compile(
+    r"^ *call void @dx\.op\.barrier\(i32 80, i32 ([0-9]{1,2})\)", re.MULTILINE
+)
+_FLAGGED_WAIT = re.compile(
+    r"^ *call void @dx\.op\.barrierByMemoryType\(i32 244, i32 ([0-3]), i32 ([0-3])\)",
+    re.MULTILINE,
+)
 
 
 def _paths(body, threads):
@@ -134,12 +140,15 @@ def ordered(assembly: str, *, operation: str, native: bool) -> bool | None:
     return mask & required == required
 
 
-def synchronized(assembly: str, *, operation: str, threads: int) -> bool | None:
+def synchronized(
+    assembly: str, *, operation: str, threads: int, native: bool = False
+) -> bool | None:
     """True orders both sides of the known exchange, False lacks its wait, None is unrecognized."""
     body = _entry(assembly, threads)
     if not body:
         return None
-    if operation not in workgroup_barrier.HLSL_BARRIERS:
+    flagged = operation == workgroup_barrier.FLAGGED
+    if not flagged and operation not in workgroup_barrier.HLSL_BARRIERS:
         return None
     flow = _paths(body, threads)
     if not flow:
@@ -151,6 +160,7 @@ def synchronized(assembly: str, *, operation: str, threads: int) -> bool | None:
     if sorted(roots.values()) != ["0", "1"] or body.count("@dx.op.createHandle") != 2:
         return None
     views = {handle: roots.get(root) for handle, root in _VIEW.findall(body)}
+    flagged_waits = _FLAGGED_WAIT.findall(body) if flagged else []
     # An additional operation could touch the words outside the two known
     # paths. Only dispatch if every call is accounted for.
     if None in views.values() or body.count("call ") != (
@@ -159,6 +169,7 @@ def synchronized(assembly: str, *, operation: str, threads: int) -> bool | None:
         + len(views)
         + len(_BUFFER.findall(body))
         + len(_WAIT.findall(body))
+        + len(flagged_waits)
     ):
         return None
 
@@ -193,6 +204,15 @@ def synchronized(assembly: str, *, operation: str, threads: int) -> bool | None:
         for pos in (read.find("addrspace(3)"), read.find("@dx.op.rawBufferLoad"))
         if pos >= 0
     )
+    if flagged_waits:
+        if body.count("@dx.op.barrier") != 1 or not _FLAGGED_WAIT.search(read[:first]):
+            return None
+        # SM 6.8 needs both memory classes (UAV and groupshared) and both
+        # semantics (group scope and group sync). Other flags are unrecognized.
+        return flagged_waits == [("3", "3")]
+    if flagged and native:
+        return None
+    # The HLSL round trip can lower the flag pair to AllMemoryBarrierWithGroupSync.
     waits = [int(value) for value in _WAIT.findall(read[:first])]
     if len(waits) != body.count("@dx.op.barrier") or any(mode > 15 for mode in waits):
         return None

@@ -625,7 +625,9 @@ class MetalStatementMixin:
         if op == "=":
             # Copied element by element, so the value itself is never rendered: a whole buffer block array has no
             # Metal expression.
-            array_copy = generate_metal_array_copy(self, target, value)
+            array_copy = generate_metal_array_copy(
+                self, target, value, as_expression=as_expression
+            )
             if array_copy is not None:
                 return array_copy
         rhs = self.generate_expression_with_expected(

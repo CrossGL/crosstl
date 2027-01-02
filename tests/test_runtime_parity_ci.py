@@ -316,6 +316,7 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
         "tests/test_translator/test_metal_integer_reciprocals.py::test_integer_reciprocal_on_metal",
         "tests/test_translator/test_metal_double_float_casts.py::test_fp8_double_boundaries_on_metal",
         "tests/test_translator/test_metal_bound_array_widths.py::test_reverse_six_elements_without_touching_padding",
+        "tests/test_translator/test_metal_array_list_assignment.py::test_array_list_assignment_on_metal",
         "tests/test_translator/test_metal_entry_argument_tables.py::test_entry_argument_types_on_metal",
     }
 
@@ -484,6 +485,7 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe",
         "tests/conformance/test_glsl_resources.py::test_llvmpipe_compares_storage_writes",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_every_pixel",
+        "tests/coverage/test_vulkan_clip.py::test_clip_checks_both_components_and_depth_on_lavapipe",
         "tests/coverage/test_vulkan_fragments.py::test_storing_the_clear_color_cannot_pass_as_discard",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_point_coordinates",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_keeps_each_sample",
@@ -497,6 +499,7 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/coverage/test_vulkan_control.py::test_native_patch_values_are_the_first_gate",
         "tests/conformance/test_vulkan_mesh.py::test_mesh_triangle_observes_only_three_front_pixels",
         "tests/coverage/test_vulkan_mesh.py::test_mesh_triangle_requires_verified_pixels",
+        "tests/coverage/test_vulkan_hit_kind.py::test_hit_kind_checks_both_reports_and_the_masked_miss",
         "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",

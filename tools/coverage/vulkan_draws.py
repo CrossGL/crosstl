@@ -16,6 +16,7 @@ from . import (
     rustgpu,
     validators,
     vulkan_callables,
+    vulkan_clip,
     vulkan_control,
     vulkan_derivatives,
     vulkan_geometry,
@@ -136,6 +137,8 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         "rust",
     ):
         return False
+    if name == vulkan_hits.KIND:
+        return language in vulkan_hits.KIND_FEATURES and not target
     if name == vulkan_geometry.STREAMS:
         # DXC emits two ordinary vertices on the same stream in Vulkan.
         return language in ("glsl", "spirv") and not target
@@ -205,6 +208,8 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
 def supports(
     feature: Feature, *, paired: bool = False, translated: bool = False
 ) -> bool:
+    if feature.name == vulkan_hits.KIND:
+        return feature == vulkan_hits.KIND_FEATURES.get(feature.language)
     if vulkan_sampling.supports(feature, draw=True):
         return not paired
     # The original Rust input has a dynamically checked index. Its launch
@@ -430,6 +435,8 @@ def expected(
     """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
 
+    if name == vulkan_clip.LABEL:
+        return np.fromiter(vulkan_clip.pixels(), dtype="<f4").view("<u4")
     if vulkan_interpolants.opcode(language, name):
         values = vulkan_interpolants.pixels(
             language, name, _SAMPLE_LOCATIONS, _SAMPLE_CLEAR
@@ -1193,14 +1200,17 @@ def _draw_digest(fields, *buffers):
     return digest.hexdigest()
 
 
+def depth_profile(language, name):
+    profile = rustgpu.DRAW_PROFILES.get(name, "") if language == "rust" else ""
+    return name in DEPTH_DRAWS and _supported(language, profile, name, paired=True)
+
+
 def fragment_reference(source, target, category, name, detail):
     """Recognize the exact native depth diagnostic without loading a graphics driver."""
     if name not in DEPTH_DRAWS or category != PROBES[name] or source == target:
         return False
-    for language in (source, target):
-        profile = rustgpu.DRAW_PROFILES.get(name, "") if language == "rust" else ""
-        if not _supported(language, profile, name, paired=True):
-            return False
+    if not all(depth_profile(language, name) for language in (source, target)):
+        return False
     match = re.fullmatch(
         r"depth pixel \(([0-3]), [0-3]\): expected (0x[0-9a-f]{8}), observed (0x[0-9a-f]{8}) "
         rf"\(Vulkan fragment reference {source} {name} [0-9a-f]{{64}}\)",
@@ -1208,8 +1218,11 @@ def fragment_reference(source, target, category, name, detail):
     )
     if not match or match[2] == match[3]:
         return False
-    expected = struct.pack("<f", DEPTH_DRAWS[name][int(match[1])])
-    return int(match[2], 16) == int.from_bytes(expected, "little")
+    return int(match[2], 16) == depth_word(name, int(match[1]))
+
+
+def depth_word(name, column):
+    return int.from_bytes(struct.pack("<f", DEPTH_DRAWS[name][column]), "little")
 
 
 @dataclass(frozen=True)
@@ -1222,7 +1235,7 @@ class _FragmentReference:
     module: _Module
     vertex: Path
 
-    def receipt(self, name, record, expected, actual):
+    def _digest(self, name, record, *buffers):
         if (
             name not in DEPTH_DRAWS
             or not _supported(self.language, self.profile, name, paired=True)
@@ -1231,10 +1244,6 @@ class _FragmentReference:
             or record.get("runtime") != "vulkan-lavapipe"
             or not isinstance(record.get("device"), str)
             or not record["device"].strip()
-            or len(expected) != 320
-            or len(actual) != len(expected)
-            or actual[:256] != expected[:256]
-            or actual == expected
         ):
             return ""
         tools = tuple(
@@ -1278,7 +1287,52 @@ class _FragmentReference:
             record["runtime"],
             record["device"],
         )
-        return _draw_digest(fields, fragment, vertex, expected, actual)
+        return _draw_digest(fields, fragment, vertex, *buffers)
+
+    def receipt(self, name, record, expected, actual):
+        if not _depth_difference(expected, actual):
+            return ""
+        return self._digest(name, record, expected, actual)
+
+    def translated(self, row, index, records, outputs):
+        """Bind a failed translation to a successful original, keeping the two digests separate."""
+        before, after = f"{index:05d}-native", f"{index:05d}-translated"
+        native, target = records[before], records[after]
+        original = native.get("execution") or {}
+        translated = target.get("execution") or {}
+        if (
+            row.feature.language != self.language
+            or not row.sources
+            or row.sources[0] != self.source
+            or native["outcome"] != "preserved"
+            or target["outcome"] != "preserved"
+            or native.get("runtime") != "vulkan-lavapipe"
+            or target.get("runtime") != native["runtime"]
+            or original.get("status") != "executed"
+            or translated.get("status") != "executed"
+            or original.get("runtime") != translated.get("runtime")
+            or original.get("device") != translated.get("device")
+            or before not in outputs
+            or after not in outputs
+        ):
+            return
+        a, b = outputs[before].tobytes(), outputs[after].tobytes()
+        name = row.feature.name
+        if not _depth_difference(a, b) or a != expected(name).tobytes():
+            return
+        if identity := self._digest(name, original, a):
+            target["depth_receipt"] = (
+                f"Vulkan depth comparison {self.language} to {row.into or self.language} {name} "
+                f"(reference {identity}, result {hashlib.sha256(b).hexdigest()})."
+            )
+
+
+def _depth_difference(expected, actual):
+    return (
+        len(expected) == len(actual) == 320
+        and actual[:256] == expected[:256]
+        and actual != expected
+    )
 
 
 def _module(
@@ -1607,6 +1661,10 @@ def _first_control_patch(name, key):
     return 2 if name == vulkan_control.EVEN and key.startswith("visible-") else 0
 
 
+def _has_depth(name):
+    return name in _DEPTH_ATTACHMENT or name == vulkan_clip.LABEL
+
+
 def _readback(
     job,
     record,
@@ -1696,7 +1754,7 @@ def _readback(
             label = f"stream {i//32} position {i%32//4} component {i%4}"
         elif key.startswith("feedback-"):
             label = f"geometry feedback position {i//4} component {i%4}"
-        elif (name in _DEPTH_ATTACHMENT or stencil) and i >= 64:
+        elif (_has_depth(name) or stencil) and i >= 64:
             pixel = i - 64
             aspect = "stencil" if stencil else "depth"
             label = f"{aspect} pixel ({pixel%4}, {pixel//4})"
@@ -1837,6 +1895,7 @@ def run(items, selection, root: Path):
         "miss": "plain-miss",
         "callable": "callee",
         vulkan_payloads.NAME: "payload",
+        vulkan_hits.KIND: "kind",
         **vulkan_hits.ROUTES,
     }
     rays = {stage: [] for stage in ray_stages.values()}
@@ -2197,7 +2256,7 @@ def run(items, selection, root: Path):
                 vulkan_memory_model=profile in rustgpu.DRAW_FLAGS,
                 geometry_shader=module.geometry and not topology,
                 draw_parameters=module.parameters,
-                depth=name in _DEPTH_ATTACHMENT,
+                depth=_has_depth(name),
                 point=name == "point-coordinate",
                 standard_samples=name in _STANDARD_SAMPLES,
                 route=route,
@@ -2236,6 +2295,9 @@ def run(items, selection, root: Path):
                 )
             )
     for i, row in items:
+        reference = references.get(f"{i:05d}-native")
+        if isinstance(reference, _FragmentReference):
+            reference.translated(row, i, records, outputs)
         if row.feature.name == vulkan_tessellation.ISOLINES:
             _join_control(i, records, outputs, "single-line patch")
         elif row.feature.name == vulkan_control.EVEN:

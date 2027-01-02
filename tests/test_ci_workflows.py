@@ -119,6 +119,27 @@ def test_every_workflow_file_fits_the_size_github_starts():
         )
 
 
+def test_cuda_install_leaves_time_for_a_required_retry_and_compiler_checks():
+    workflow = yaml.safe_load(
+        (WORKFLOW_DIR / "full-tests.yml").read_text(encoding="utf-8")
+    )
+    job = workflow["jobs"]["compiler-smoke-linux"]
+    first, retry = (
+        step
+        for step in job["steps"]
+        if step.get("uses", "").startswith("Jimver/cuda-toolkit@")
+    )
+    assert first["continue-on-error"] is True
+    assert retry["if"] == f"steps.{first['id']}.outcome == 'failure'"
+    assert not retry.get("continue-on-error")
+    assert retry["uses"] == first["uses"]
+    for key in ("cuda", "sub-packages"):
+        assert first["with"][key] == retry["with"][key]
+    limits = [step.get("timeout-minutes") for step in (first, retry)]
+    assert all(isinstance(limit, int) and limit > 0 for limit in limits)
+    assert sum(limits) < job["timeout-minutes"]
+
+
 def test_every_job_has_a_timeout():
     for filename, workflow in _workflows().items():
         for name, job in workflow["jobs"].items():

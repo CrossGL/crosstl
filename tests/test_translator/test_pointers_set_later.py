@@ -5,7 +5,7 @@ import shutil
 import pytest
 
 import crosstl
-from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values, link_workgroup_tile
 from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
 from tools.coverage import execution
 
@@ -98,6 +98,8 @@ def test_null_pointers_compute_what_the_source_does(tmp_path, name):
     ):
         code = _translate(tmp_path, body, target)
         assembly = execution.as_spirv(compiled, code) if compiled else code
+        if target == "wgsl" and "OpTypePointer Workgroup" in assembly:
+            assembly = link_workgroup_tile(tmp_path, assembly)
         buffers = [("f", _IN), ("f", [0.0] * 9)]
         _read, written = _run(tmp_path, env, assembly, buffers, groups=3)
         results[target] = written[:3]

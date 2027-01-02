@@ -523,6 +523,7 @@ class OpenCLExpressionMixin:
     def _expr_CastNode(self, node):
         target = convert_type(node.target_type, self.structs, self.constant_values)
         text, source = self.expression(node.expression)
+        self.note_type(target)
         return convert(text, source, target), target
 
     # Access -------------------------------------------------------------------------------------------------------
@@ -716,6 +717,7 @@ class OpenCLExpressionMixin:
         )
 
     def _value_constructor(self, t, arguments):
+        self.note_type(t)
         if t.is_vector:
             spell(t)
         if not arguments:
@@ -753,7 +755,6 @@ class OpenCLExpressionMixin:
             filled += take
         if filled != t.lanes:
             refuse(f"constructor: {spell(t)} needs {t.lanes} components, got {filled}")
-        self.note_type(t)
         return f"(({spell(t)})({', '.join(parts)}))", t
 
     def _braced_value(self, node, target):

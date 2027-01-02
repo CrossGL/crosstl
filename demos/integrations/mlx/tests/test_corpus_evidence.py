@@ -1,6 +1,7 @@
 import hashlib
 import importlib
 import json
+import struct
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -1044,8 +1045,15 @@ def test_dot_retains_report_before_translation_and_identity_assertions(
     assert report.parent.parent == tmp_path / EVIDENCE_DIRECTORY
 
 
-@pytest.mark.parametrize("target", ("directx", "opengl"))
-@pytest.mark.parametrize("failure", (None, "status", "readback", "unavailable"))
+@pytest.mark.parametrize(
+    "target,failure",
+    [
+        (target, failure)
+        for target in ("directx", "opengl")
+        for failure in (None, "status", "readback", "unavailable")
+    ]
+    + [("directx", "dispatch"), ("directx", "count")],
+)
 def test_dot_retains_native_results_without_suppressing_failures(
     target, failure, tmp_path, monkeypatch
 ):
@@ -1091,7 +1099,10 @@ def test_dot_retains_native_results_without_suppressing_failures(
         assert inputs[params]["values"] == [1024]
         assert outputs[output]["values"] == [256.0]
         assert outputs[output]["tolerance"] == {"absolute": 1e-5, "relative": 1e-5}
-        assert groups == (1, 1, 1) and kwargs == {"expected_target": target}
+        expected_options = {"expected_target": target}
+        if target == "directx":
+            expected_options["observe_inputs"] = (left, right, params)
+        assert groups == (1, 1, 1) and kwargs == expected_options
         fixture.update(inputs=inputs, expectedOutputs=outputs)
         return SimpleNamespace(
             fixture=SimpleNamespace(to_json=lambda: fixture),
@@ -1124,15 +1135,61 @@ def test_dot_retains_native_results_without_suppressing_failures(
         message=None,
         details={"case": "unit-test-only"},
     )
+    if target == "directx":
+        observations = {}
+        for name, payload in (
+            (left, struct.pack("<1024f", *([1.0] * 1024))),
+            (right, struct.pack("<1024f", *([0.25] * 1024))),
+            (params, struct.pack("<i", 1024)),
+        ):
+            digest = hashlib.sha256(payload).hexdigest()
+            observations[name] = {
+                "binding": {"access": "read"},
+                "uploadSnapshot": {"sha256": digest},
+                "observedBytes": payload.hex(),
+                "observedSHA256": digest,
+                "unchanged": True,
+            }
+        result.details["inputObservations"] = observations
+        if failure == "count":
+            # Check the fixture independently, even if the driver declares
+            # its own upload and readback of the wrong count consistent.
+            wrong = struct.pack("<i", 1023)
+            digest = hashlib.sha256(wrong).hexdigest()
+            observations[params].update(
+                observedBytes=wrong.hex(),
+                observedSHA256=digest,
+                uploadSnapshot={"sha256": digest},
+            )
+        if failure == "dispatch":
+            changed = bytes.fromhex(observations[right]["observedBytes"])
+            changed = bytes([changed[0] ^ 1]) + changed[1:]
+            observations[right].update(
+                observedBytes=changed.hex(),
+                observedSHA256=hashlib.sha256(changed).hexdigest(),
+                unchanged=False,
+            )
+            result.status = "failed"
+            result.message = "Read-only inputs changed during native execution."
+            result.outputs = {}
+            result.details.update(
+                reasonKind="input-observation-changed", resources=[right]
+            )
     dispatched = []
 
     def execute(request):
         dispatched.append(request)
+        if failure == "dispatch":
+            raise proof.RuntimeAdapterDispatchError(
+                result.message, details=result.details
+            )
         return result
 
     executor = SimpleNamespace(is_available=lambda request: availability, run=execute)
     monkeypatch.setattr(proof, "RuntimeParityExecutor", lambda *a, **kw: executor)
     error = pytest.fail.Exception if failure == "unavailable" else AssertionError
+    if failure == "dispatch":
+        error = proof.RuntimeAdapterDispatchError
     with pytest.raises(error) if failure else nullcontext():
         if target == "directx":
             proof.test_pinned_mlx_dot_executes_through_directx_native_loader()

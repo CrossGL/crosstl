@@ -2,10 +2,26 @@
 
 import struct
 
+from .model import Feature, Signature, Type
+
+KIND = "HitKind"
+KIND_FEATURES = {
+    language: Feature(
+        language,
+        "function",
+        KIND,
+        Signature(Type("uint"), ()),
+        group=group,
+        crossgl=KIND,
+        stage="closest-hit",
+    )
+    for language, group in (("hlsl", "intrinsics"), ("slang", "hlsl"))
+}
+
 REPORT = "ray-reported-attributes"
 ATTRIBUTES = "ray-custom-attributes"
 ROUTES = {REPORT: "report", ATTRIBUTES: "attributes"}
-STAGES = {"report": "intersection", "attributes": "closest-hit"}
+STAGES = {"report": "intersection", "attributes": "closest-hit", "kind": "closest-hit"}
 GROUPS = {
     REPORT: "StorageClass.HitAttributeKHR OpReportIntersectionKHR",
     ATTRIBUTES: "StorageClass.HitAttributeKHR OpTypeStruct",
@@ -26,6 +42,7 @@ def entry(text, stage, *, rust=False):
     model = {
         "report": "IntersectionKHR",
         "attributes": "ClosestHitKHR",
+        "kind": "ClosestHitKHR",
         "plain-miss": "MissKHR",
         "callee": "CallableKHR",
     }[stage]
@@ -45,10 +62,11 @@ def entry(text, stage, *, rust=False):
         raise InterfaceChanged("Unexpected hit shader capabilities or memory model")
 
     definitions = _definitions(text)
+    query = _kind_query(lines, definitions) if stage == "kind" else None
     required = {}
     if stage in STAGES:
         required["HitAttributeKHR"] = "3"
-    if stage in ("attributes", "plain-miss"):
+    if stage in ("attributes", "kind", "plain-miss"):
         required["IncomingRayPayloadKHR"] = "4"
     if stage == "callee":
         required["IncomingCallableDataKHR"] = "4"
@@ -57,6 +75,8 @@ def entry(text, stage, *, rust=False):
             continue
         pointer, storage, *initial = args
         if storage in ("Private", "Function"):
+            continue
+        if key == query and key in slots:
             continue
         if initial or key not in slots or storage not in required:
             raise InterfaceChanged("Unexpected hit resource or missing entry interface")
@@ -74,7 +94,7 @@ def entry(text, stage, *, rust=False):
             raise InterfaceChanged(f"Unexpected {storage} layout")
     if required:
         raise InterfaceChanged("Missing hit attributes or incoming payload")
-    _body(lines, definitions, function, stage)
+    _body(lines, definitions, function, stage, query)
     return name.strip('"')
 
 
@@ -123,13 +143,65 @@ def _instructions(lines, entry):
         raise InterfaceChanged("Unexpected additional hit function")
 
 
-def _body(lines, definitions, function, stage):
+def _kind_query(lines, definitions):
+    """Check the unsigned built-in, its packed word and the only payload write."""
+    from tests.conformance.interface import InterfaceChanged
+
+    decorations = [line[1:] for line in lines if line[0] == "OpDecorate"]
+    if len(decorations) != 1 or decorations[0][1:] != ["BuiltIn", "HitKindKHR"]:
+        raise InterfaceChanged("Expected a single HitKindKHR input")
+    query = decorations[0][0]
+    op, binding = definitions[query]
+    if op != "OpVariable" or len(binding) != 2 or binding[1] != "Input":
+        raise InterfaceChanged("Expected one HitKindKHR input without an initializer")
+    ptr, (space, uint) = definitions[binding[0]]
+    if (
+        ptr != "OpTypePointer"
+        or space != "Input"
+        or definitions[uint] != ("OpTypeInt", ["32", "0"])
+    ):
+        raise InterfaceChanged("Expected an unsigned 32-bit HitKindKHR")
+
+    # Both compilers place the kind in the low bits of a normal binary32
+    # word. Leave the seven procedural bits to the two runtime comparisons.
+    packed = [
+        (key, args) for key, (op, args) in definitions.items() if op == "OpBitwiseOr"
+    ]
+    if len(packed) != 1:
+        raise InterfaceChanged("Expected one packed hit kind")
+    bits, (kind, read, mask) = packed[0]
+    op, (scalar, base) = definitions[mask]
+    if (
+        kind != uint
+        or definitions[read] != ("OpLoad", [uint, query])
+        or op != "OpConstant"
+        or scalar != uint
+        or (int(base) & ~127) != 0x3F800000
+    ):
+        raise InterfaceChanged("Expected a packed HitKindKHR read")
+
+    writes = [line[2] for line in lines if line[0] == "OpStore"]
+    if len(writes) != 1:
+        raise InterfaceChanged("Expected one hit kind write")
+    op, (target, *values) = definitions[writes[0]]
+    # DXC writes the entire one-field payload. Slang writes the color field.
+    if op == "OpCompositeConstruct" and definitions[target][0] == "OpTypeStruct":
+        (color,) = values
+        op, (target, *values) = definitions[color]
+    if op == "OpCompositeConstruct" and definitions[target][0] == "OpTypeVector":
+        scalar = definitions[target][1][0]
+        if any(definitions[key] == ("OpBitcast", [scalar, bits]) for key in values):
+            return query
+    raise InterfaceChanged("The hit kind does not reach the returned color")
+
+
+def _body(lines, definitions, function, stage, query):
     from tests.conformance.interface import InterfaceChanged
 
     from .vulkan_callables import _access, _index
 
     roots = {}
-    initialized = set()
+    initialized = {query} if query else set()
     hit = None
     reported = False
     for result, op, args in _instructions(lines, function):
@@ -138,7 +210,7 @@ def _body(lines, definitions, function, stage):
             if args[1] == "HitAttributeKHR":
                 hit = result
             if args[1] in ("IncomingRayPayloadKHR", "IncomingCallableDataKHR") or (
-                result == hit and stage == "attributes"
+                result == hit and stage in ("attributes", "kind")
             ):
                 initialized.add(result)
             if len(args) == 3:
@@ -158,6 +230,8 @@ def _body(lines, definitions, function, stage):
                 raise InterfaceChanged("Uninitialized hit shader data")
         elif op == "OpStore":
             root = roots[args[0]]
+            if query and definitions[root][1][1] != "IncomingRayPayloadKHR":
+                raise InterfaceChanged("Expected the hit kind in the incoming payload")
             if len(args) != 2 or root == hit and (stage != "report" or reported):
                 raise InterfaceChanged("Unexpected hit shader write")
             # A whole store or a store to the only field of a one-member
@@ -181,6 +255,9 @@ def _body(lines, definitions, function, stage):
                     "Hit distance or kind outside the procedural fixture"
                 )
             reported = True
+        elif query and op in ("OpDecorate", "OpBitwiseOr"):
+            # _kind_query checked the unique decoration and packing operation.
+            continue
         elif op == "OpVectorShuffle":
             if any(int(n) == 0xFFFFFFFF for n in args[3:]):
                 raise InterfaceChanged("Undefined hit component")
@@ -203,6 +280,9 @@ def expected(stage, seed):
         sign = -1 if seed & 0x80000000 else 1
         normal = (seed, _word(sign * -12.5), _word(sign * 6.75))
         alpha, kind = _word(1), 29
+        if stage == "kind":
+            kind = 98 if sign < 0 else 29
+            alpha = 0x3F800000 | kind
     return (
         *normal,
         alpha,

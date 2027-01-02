@@ -1,0 +1,1 @@
+The issue tracker now detects different Vulkan depth results even when a direct comparison and a translation to another language report the same first wrong pixel. Both failures must identify the same verified native draw.

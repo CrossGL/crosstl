@@ -1,5 +1,7 @@
 """Native wide and directed conversions retain precision, lanes and modifiers."""
 
+from pathlib import Path
+
 import pytest
 
 from crosstl.translator.codegen.opencl_refusals import OpenCLLoweringRefused
@@ -45,6 +47,40 @@ def test_destination_precision_and_rounding(tmp_path, target, width):
     assert f"convert_{target}_rtn(x)" in code
     assert ("cl_khr_fp16" in code) == (width == 16)
     assert ("cl_khr_fp64" in code) == (width == 64)
+
+
+def test_metal_round_to_half_retains_both_conversions(tmp_path):
+    source = Path(__file__).parents[2] / "conformance/cases/m_half_round/src.metal"
+    code = translate(tmp_path, source.read_text(), source.name)
+    assert code.count("#pragma OPENCL EXTENSION cl_khr_fp16 : enable") == 1
+    assert "((float)(((half)(a[i]))))" in code
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "half(values[0])",
+        "(half)values[0]",
+        "f16vec2(values[0]).y",
+        "half()",
+    ],
+)
+def test_temporary_half_conversions_enable_half_arithmetic(tmp_path, expression):
+    code = _convert(tmp_path, f"values[1] = float({expression});")
+    assert "((half)(" in code
+    assert (
+        "#ifdef cl_khr_fp16 #pragma OPENCL EXTENSION cl_khr_fp16 : enable #endif"
+        in code
+    )
+    assert "cl_khr_fp64" not in code
+
+
+@pytest.mark.parametrize("target", ["double", "int"])
+def test_other_temporary_conversions_do_not_enable_half(tmp_path, target):
+    code = _convert(tmp_path, f"values[1] = float(({target})values[0]);")
+    assert f"(({target})(" in code
+    assert "cl_khr_fp16" not in code
+    assert ("cl_khr_fp64" in code) == (target == "double")
 
 
 @pytest.mark.parametrize(

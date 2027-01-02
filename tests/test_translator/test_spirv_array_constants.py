@@ -7,6 +7,7 @@ Arrays now import as initializer lists and structures as their constructors, whi
 stores a list assigned to an array element by element.
 """
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -96,11 +97,46 @@ shader Swap {
 """
 
 
-def test_metal_refuses_a_list_that_reads_the_assigned_array(tmp_path):
-    # v = {v[1], v[0]} evaluates both elements first; storing v[0] first would make v[1] read the new v[0].
+@pytest.mark.parametrize(
+    "values, second", [("{v[1], v[0]}", "v[0]"), ("{v[1]}", "float{}")]
+)
+def test_metal_reads_the_old_elements_before_storing_a_list(tmp_path, values, second):
     path = tmp_path / "swap.cgl"
-    path.write_text(SWAP)
-    with pytest.raises(MetalLoweringRefused, match="reads the assigned array"):
+    path.write_text(SWAP.replace("{v[1], v[0]}", values))
+    metal = _translate("metal", path)
+    # A short list must also clear the omitted element before the copy.
+    first = re.search(r"float (\w+)\[2\];\s*\1\[0\] = v\[1\];", metal)
+    assert first, metal
+    name = first[1]
+    read = metal.index(f"{name}[1] = {second};", first.end())
+    store = re.search(rf"v\[(\w+)\] = {name}\[\1\];", metal)
+    assert store and read < store.start(), metal
+    assert "v[0] = v[1]" not in metal
+    _compile(tmp_path, "metal", metal)
+
+
+@pytest.mark.parametrize("name", ["__crossgl_array_list_0", "__crossgl_array_index_1"])
+def test_metal_copy_locals_do_not_hide_the_assigned_array(tmp_path, name):
+    path = tmp_path / "names.cgl"
+    path.write_text(re.sub(r"\bv\b", name, SWAP))
+    metal = _translate("metal", path)
+    assert metal.count(f"float {name}[2];") == 1
+    assert f"int {name} =" not in metal
+    _compile(tmp_path, "metal", metal)
+
+
+@pytest.mark.parametrize(
+    "assignment, reason",
+    [
+        ("v = {data[1]++, v[0]};", "effects"),
+        ("v = {v[1], v[0], v[1]};", "list of 3 elements"),
+        ("for (int i = 0; i < 1; v = {v[1], v[0]}) { i++; }", "separate statement"),
+    ],
+)
+def test_metal_refuses_unsafe_array_lists(tmp_path, assignment, reason):
+    path = tmp_path / "unsafe.cgl"
+    path.write_text(SWAP.replace("v = {v[1], v[0]};", assignment))
+    with pytest.raises(MetalLoweringRefused, match=reason):
         _translate("metal", path)
 
 

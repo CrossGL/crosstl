@@ -250,15 +250,48 @@ class MetalTopLevelParsingMixin:
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
 
+    def parse_namespace_target(self):
+        """Bind a namespace at the directive, before later declarations can hide it."""
+        absolute = self.current_token[0] == "SCOPE"
+        name = self.parse_scoped_identifier(expand_alias=False)
+        head, *parts = name.split("::")
+        aliases = self.qualified_namespace_aliases
+        owner = self.current_namespace()
+        scope = "" if absolute else owner
+        while scope:
+            candidate = f"{scope}::{head}"
+            if candidate in self.declared_namespaces or candidate in aliases:
+                head = candidate
+                break
+            scope = scope.rpartition("::")[0]
+        if (
+            not absolute
+            and head not in self.declared_namespaces
+            and head not in aliases
+        ):
+            # An external header may provide this namespace.
+            return name
+        # Build the qualified path one component at a time. Only an
+        # actual alias redirects the lookup of the following component.
+        target = ""
+        for component in (head, *parts):
+            target = f"{target}::{component}" if target else component
+            if target in aliases:
+                target = aliases[target]
+        return "::" + target if absolute or owner else target
+
     def parse_namespace_start(self):
         self.eat("NAMESPACE")
         namespace_name = None
         if self.current_token[0] in {"IDENTIFIER", "METAL"}:
-            namespace_name = self.parse_scoped_identifier()
+            namespace_name = self.parse_scoped_identifier(expand_alias=False)
         if self.current_token[0] == "EQUALS":
             self.eat("EQUALS")
-            target_name = self.parse_scoped_identifier()
+            target_name = self.parse_namespace_target().lstrip(":")
             if namespace_name:
+                scope = self.current_namespace()
+                qualified = f"{scope}::{namespace_name}" if scope else namespace_name
+                self.qualified_namespace_aliases[qualified] = target_name
                 self.namespace_aliases[namespace_name] = target_name
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")

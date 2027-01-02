@@ -171,7 +171,66 @@ def test_closest_hit_requires_read_only_attributes_and_a_payload(old, new):
         vulkan_hits.entry(text.replace(old, new), "attributes")
 
 
-@pytest.mark.parametrize("stage", ("report", "attributes"))
+_KIND = (
+    _ATTRIBUTES.replace(
+        "%payload %attributes\n",
+        "%payload %attributes %kind\nOpDecorate %kind BuiltIn HitKindKHR\n",
+    )
+    .replace(
+        "%main = OpFunction",
+        "%uint = OpTypeInt 32 0\n%input = OpTypePointer Input %uint\n"
+        "%kind = OpVariable %input Input\n%base = OpConstant %uint 1065353216\n"
+        "%main = OpFunction",
+    )
+    .replace(
+        "%24 = OpCompositeConstruct %v4float %21 %22 %23 %float_1",
+        "%k = OpLoad %uint %kind\n%bits = OpBitwiseOr %uint %k %base\n"
+        "%word = OpBitcast %float %bits\n"
+        "%24 = OpCompositeConstruct %v4float %21 %22 %23 %word",
+    )
+)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("BuiltIn HitKindKHR", "BuiltIn PrimitiveId"),
+        ("BuiltIn HitKindKHR", "BuiltIn HitKindKHR\nOpDecorate %kind Location 0"),
+        ("%attributes %kind", "%attributes"),
+        ("OpTypeInt 32 0", "OpTypeInt 32 1"),
+        ("OpVariable %input Input", "OpVariable %input Input %base"),
+        ("OpConstant %uint 1065353216", "OpConstant %uint 1065353344"),
+        ("OpTypePointer Input %uint", "OpTypePointer Input %float"),
+        ("OpBitwiseOr %uint %k %base", "OpBitwiseOr %uint %base %base"),
+        ("OpBitcast %float %bits", "OpBitcast %float %base"),
+        ("%21 %22 %23 %word", "%21 %22 %23 %float_1"),
+        ("OpStore %26 %24", "OpStore %26 %24\nOpStore %26 %24"),
+        ("OpStore %26 %24", "OpStore %attributes %24"),
+    ],
+)
+def test_kind_requires_one_unsigned_builtin_that_reaches_the_payload(old, new):
+    assert vulkan_hits.entry(_KIND, "kind") == "main"
+    assert old in _KIND
+    with pytest.raises(InterfaceChanged):
+        vulkan_hits.entry(_KIND.replace(old, new), "kind")
+    with pytest.raises(InterfaceChanged):
+        vulkan_hits.entry(_KIND, "attributes")
+
+
+def test_kind_seeds_agree_with_the_fixed_hit_and_miss_log():
+    for seed, kind in ((0x41140000, 29), (0xC0A00000, 98)):
+        reply = vulkan_hits.expected("kind", seed)
+        assert reply[3] == 0x3F800000 | kind
+        assert reply[12 + 15] == kind
+        control = vulkan_hits.expected("attributes", seed)
+        assert control[3] == 0x3F800000 and control[12 + 15] == 29
+        assert (
+            reply[:3] + reply[4:27] + reply[28:]
+            == control[:3] + control[4:27] + control[28:]
+        )
+
+
+@pytest.mark.parametrize("stage", ("report", "attributes", "kind"))
 def test_fixed_modules_are_distinct_and_one_failure_withholds_the_group(
     tmp_path, stage
 ):
@@ -190,8 +249,9 @@ def test_fixed_modules_are_distinct_and_one_failure_withholds_the_group(
     assert len(paths) == 3 and fixed is None and reason == "failed partner"
 
 
-@pytest.mark.parametrize("stage", ("report", "attributes"))
+@pytest.mark.parametrize("stage", ("report", "attributes", "kind"))
 def test_every_hit_and_miss_word_matters_on_both_launches(tmp_path, stage):
+    trace = "attributes" if stage == "kind" else stage
     launches, records = [], {}
     for seed in (0x41140000, 0xC0A00000):
         directory = tmp_path / str(seed)
@@ -203,14 +263,14 @@ def test_every_hit_and_miss_word_matters_on_both_launches(tmp_path, stage):
         )
         words = vulkan_hits.expected(stage, seed)
         (directory / "caller.bin").write_bytes(struct.pack("<12I", *words[:12]))
-        (directory / f"{stage}.bin").write_bytes(struct.pack("<34I", *words[12:]))
+        (directory / f"{trace}.bin").write_bytes(struct.pack("<34I", *words[12:]))
 
     def read():
         return vulkan_callables._readback(RUNTIME, launches, records, stage=stage)
 
     assert read()[1]["outcome"] == "preserved"
     for _, job in launches:
-        for filename in ("caller.bin", f"{stage}.bin"):
+        for filename in ("caller.bin", f"{trace}.bin"):
             path = job.parent / filename
             good = path.read_bytes()
             for byte in range(3, len(good), 4):

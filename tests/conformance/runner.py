@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import wgsl
 from .cases import BY_ID, CANARY, CASES, compare
 from .interface import InterfaceChanged, interface
 from .native import buffer_files
@@ -36,6 +37,8 @@ from .toolchains import profile
 from .validators import BINARIES, CONFIGS, ENVIRONMENTS, HLSL_PROFILE, TARGETS, validate
 
 GUARD_WORDS = 32
+# WGSL is explicitly compile-only and never enters the default runtime matrix.
+TRANSLATIONS = {**TARGETS, "wgsl": ".wgsl"}
 
 
 def digest(data):
@@ -94,7 +97,7 @@ class Cell:
 def translate(case, target, route, root, *, environment="vulkan1.1"):
     directory = root / case.id / target / route
     directory.mkdir(parents=True, exist_ok=False)
-    artifact = directory / ("shader" + TARGETS[target])
+    artifact = directory / ("shader" + TRANSLATIONS[target])
     if route == "reference":
         artifact.write_bytes(case.src.read_bytes())
         return artifact, {"status": "reference"}
@@ -158,6 +161,10 @@ def prepare(
         cell.outcome = translation["status"]
         return cell
     base["artifactSHA256"] = digest(artifact.read_bytes())
+    if target == "wgsl":
+        base["validation"] = wgsl.validate(artifact)
+        cell.outcome = wgsl.outcome(case.id, base["validation"])
+        return cell
     try:
         if case.vulkan_local_size is not None and (
             route != "reference"
@@ -214,6 +221,7 @@ def prepare(
                 specialize_group_x=case.specialize_group_x,
                 d3d12_queue=case.d3d12_queue,
                 d3d12_cbv=case.d3d12_cbv,
+                d3d12_sample_query=case.d3d12_sample_query,
                 vulkan_local_size=case.vulkan_local_size,
             )
             if case.vulkan_local_size is not None:
@@ -314,6 +322,10 @@ def prepare(
     if target == "hlsl":
         try:
             abi["resources"] = _resources(abi, reflection)
+            if case.d3d12_sample_query is not None and (
+                reflection.get("sampleQuery") != case.d3d12_sample_query
+            ):
+                raise InterfaceChanged("Cannot verify the multisample query in DXIL")
             if case.d3d12_cbv is not None:
                 slot, space = (
                     (0, 0) if isinstance(case.d3d12_cbv, str) else case.d3d12_cbv
@@ -597,8 +609,22 @@ def main(argv=None):
         [BY_ID[name] for name in args.cases.split(",")] if args.cases else list(CASES)
     )
     targets, configs = args.targets.split(","), args.configs.split(",")
-    if set(targets) - set(TARGETS) or set(configs) - set(CONFIGS):
+    if set(targets) - set(TRANSLATIONS) or set(configs) - set(CONFIGS):
         parser.error("Unknown target or compile configuration")
+    if "wgsl" in targets and (
+        targets != ["wgsl"]
+        or args.runtimes != "none"
+        or configs != ["strict"]
+        or args.reference
+        or args.heldout_per_family
+        or args.baseline
+        or args.update_baseline
+        or args.environment != "vulkan1.1"
+        or any(case.id not in wgsl.AGGREGATES for case in cases)
+    ):
+        parser.error(
+            "WGSL requires explicit HLSL aggregate cases and --runtimes none, strict translation only"
+        )
     selection = select_runtimes(args.runtimes, targets)
     args.output.mkdir(parents=True, exist_ok=False)
     root = args.output.resolve()
@@ -637,6 +663,11 @@ def main(argv=None):
         for record in records:
             stream.write(json.dumps(record, sort_keys=True) + "\n")
     print(summary(records))
+    if "wgsl" in targets:
+        # Like other unscored cases, compiler rejections are findings. Missing checks need attention in CI.
+        return int(
+            any(row["outcome"] not in {"compiled-only", "invalid"} for row in records)
+        )
     if not args.baseline:
         return 0
     from .scoreboard import check, improvements, merge

@@ -359,12 +359,28 @@ def _judge(result, identity, pair, *, device=RUNTIME):
             )
         else:
             values = record["values"]
-            if index and name == "view-index" and result.into:
-                if record.get("multiview") is not True:
+            if (
+                index
+                and result.into == "webgl"
+                and name in ("view-index", "centroid-interpolation")
+                and record.get("control") != expected
+            ):
+                return replace(
+                    result, unrun=f"on {device}, inconclusive WebGL {name} control"
+                )
+            if name == "view-index" and result.into:
+                if (index or result.into == "webgl") and record.get(
+                    "multiview"
+                ) is not True:
                     return replace(
                         result, unrun=f"on {device}, missing two-view control"
                     )
-                identity += " Two views verified on layers 1 and 2."
+                if index:
+                    identity += (
+                        " Two views verified on Mesa layers 1 and 2 and WebGL layers 0 and 1."
+                        if result.into == "webgl"
+                        else " Two views verified on layers 1 and 2."
+                    )
             if not index and name in webgl_math.NAMES:
                 slot = webgl_math.native_difference(name, values, expected)
                 if slot is None:

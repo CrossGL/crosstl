@@ -11,11 +11,22 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import text
-from ..conformance_evidence import check_result
-from ..model import LABEL, MARKER, Finding, Scan, items_marker, items_of, make_key
+from ..conformance_evidence import check_result, confirmed_translation
+from ..model import (
+    LABEL,
+    LIMITATION,
+    MARKER,
+    Finding,
+    Issue,
+    Scan,
+    items_marker,
+    items_of,
+    make_key,
+)
 
 MILESTONE = "Same results"
 SCOREBOARDS = Path("tests/conformance/scoreboards")
@@ -163,6 +174,18 @@ def _reproduce(
     # The runner defaults to any available runtime and can silently compile a device test without running it.
     # Commands for different devices may need different hosts. Each also needs a fresh output directory.
     for (target, runtime, environment), configs in sorted(profiles.items()):
+        if target == "wgsl":
+            lines += [
+                "",
+                "Install naga-cli 30.0.1 and Node.js. Run `npm ci --prefix tools/coverage/webgpu --ignore-scripts`"
+                " and set `CROSSTL_COVERAGE_WEBGPU` to the absolute path of `tools/coverage/webgpu/node_modules/webgpu`."
+                " Check the HLSL source separately with DXC.",
+                "",
+                "```bash",
+                f"python -m tests.conformance.runner {selection} --targets hlsl --runtimes none --reference"
+                " --output conformance-out/hlsl-source",
+                "```",
+            ]
         selected = "none" if runtime.startswith("compile-only@") else runtime
         runner = (
             f"python -m tests.conformance.runner {selection} --targets {target} --runtimes {selected}"
@@ -274,6 +297,62 @@ def _reference(record: dict, native: dict) -> str | None:
     return None
 
 
+def _source_key(identity: str) -> str:
+    # These translations use the same Linux HLSL compile-only references as the scoreboard.
+    return identity.replace(
+        "|wgsl|strict|translated|", "|hlsl|strict|translated|"
+    ).replace("|translated|", "|reference|")
+
+
+def _wgsl_pair(identity: str, record: dict, native: dict) -> bool:
+    """Neither open nor retire a report without the exact DXC source and both WGSL decisions."""
+    from tests.conformance import wgsl
+
+    case = record.get("case")
+    if not (
+        identity == f"{case}|hlsl|wgsl|strict|translated|vulkan1.1|compile-only@linux"
+        and record.get("outcome") in ("invalid", "compiled-only")
+        and record["outcome"] == wgsl.outcome(case, record.get("validation"))
+        and _reference(record, native) == "compiled-only"
+        and isinstance(record.get("readings"), dict)
+        and record["readings"]
+        and record["readings"] == native.get("readings")
+        and record.get("rule") == native.get("rule")
+        and record.get("rule")
+    ):
+        return False
+    for row in (native, record):
+        if row.get("host") != "Linux" or any(
+            field in row
+            for field in (
+                "execution",
+                "comparison",
+                "outputSHA256",
+                "numericalMatch",
+                "inputUnchanged",
+                "outputGuardIntact",
+            )
+        ):
+            return False
+    if not (
+        isinstance(record.get("translation"), dict)
+        and record["translation"].get("status") == "translated"
+        and isinstance(record.get("artifactSHA256"), str)
+        and re.fullmatch("[a-f0-9]{64}", record["artifactSHA256"])
+    ):
+        return False
+    try:
+        check_result(native)
+    except ValueError:
+        return False
+    command = native["validation"][0]["command"]
+    return (
+        Path(command[0]).name == "dxc"
+        and command[2:9] == ["-T", "cs_6_6", "-E", "main", "-HV", "2021", "-Fo"]
+        and command[10:] == ["-Gis"]
+    )
+
+
 def _case(
     case: str,
     failures: dict[str, str],
@@ -281,6 +360,8 @@ def _case(
     records: dict[str, dict],
     heldout: int,
     repository: str,
+    *,
+    separate: bool = False,
 ) -> Finding:
     groups = defaultdict(set)
     profiles = defaultdict(set)
@@ -293,7 +374,7 @@ def _case(
         _, source, target, config, _, environment, runtime = identity.split("|")
         profiles[target, runtime, environment].add(config)
         record = records.get(identity, {})
-        native = records.get(identity.replace("|translated|", "|reference|"), {})
+        native = records.get(_source_key(identity), {})
         reference = _reference(record, native)
         groups[(target, outcome, runtime, reference or "—")].add(config)
         same_failure |= reference == outcome
@@ -312,6 +393,9 @@ def _case(
                     f" {text.code(text.short(_detail(native), 350))}"
                 )
         detail = _detail(record)
+        if separate and outcome == "diverged" and not detail:
+            counts = record["comparison"]
+            detail = f"{counts['mismatches']} of {counts['n']} comparisons differ."
         if detail:
             details.setdefault(
                 (target, outcome),
@@ -334,7 +418,11 @@ def _case(
         ]
     if details:
         rows += ["", *text.bullets([*additional.values(), *details.values()])]
-    key = make_key("conformance", case)
+    key = (
+        make_key("conformance", case, targets[0])
+        if separate
+        else make_key("conformance", case)
+    )
     verdict = (
         "changes meaning"
         if "diverged" in failures.values() and not same_failure
@@ -452,6 +540,67 @@ def remaining_inputs(body: str, pending: frozenset[str]) -> str | None:
     return updated if len(updated) <= text.BODY_LIMIT else None
 
 
+@dataclass(frozen=True)
+class _Cases(Scan):
+    separate: list[tuple[Finding, Finding]] = field(kw_only=True)
+
+    def findings_for(self, managed: dict[str, Issue]) -> list[Finding]:
+        """A limitation applies to exactly the driver failure a maintainer reviewed."""
+        findings = list(self.findings)
+        for driver, regression in self.separate:
+            old = managed.get(driver.key)
+            if (
+                old
+                and old.state == "closed"
+                and old.reason == "not_planned"
+                and LIMITATION in old.labels
+                and LABEL in old.labels
+                and old.title == driver.title
+                and old.body.replace("\r\n", "\n") == driver.body
+            ):
+                findings.append(regression)
+        return findings
+
+
+def _separate_targets(case, verified, records, heldout, repository):
+    drivers = {
+        k: "driver-rejected"
+        for k in verified
+        if records[k]["outcome"] == "driver-rejected"
+    }
+    if not drivers or len(drivers) == len(verified):
+        return
+    # Different platforms sometimes check different source files under one case name.
+    rows = (records[k] for k in drivers)
+    routes = {(r["language"], r["target"], r["runtime"], _inputs(r)) for r in rows}
+    if len(routes) != 1:
+        return
+    ((language, target, runtime, inputs),) = routes
+    driver = _case(
+        case, drivers, {verified[k] for k in drivers}, records, heldout, repository
+    )
+    by_target = defaultdict(dict)
+    for identity in verified.keys() - drivers.keys():
+        row = records[identity]
+        native = records.get(identity.replace("|translated|", "|reference|"))
+        if native and _reference(row, native) != "preserved":
+            continue
+        if (
+            row["target"] != target
+            and row["runtime"] != runtime
+            and row["language"] == language
+            and _inputs(row) == inputs
+        ):
+            by_target[row["target"]][identity] = row["outcome"]
+    for name in sorted(by_target):
+        failures = by_target[name]
+        # A refusal or another failure is not a successful readback of these cells.
+        items = {"preserved/" + verified[k] for k in failures}
+        yield driver, _case(
+            case, failures, items, records, heldout, repository, separate=True
+        )
+
+
 def scan(
     cells: dict[str, dict],
     repository: str,
@@ -463,6 +612,7 @@ def scan(
     identities = cells.keys() if records is None else records.keys()
     records = records or {}
     found = defaultdict(dict)
+    verified = defaultdict(dict)
     items = defaultdict(set)
     observed = set()
     generated = _heldout(records)
@@ -473,8 +623,12 @@ def scan(
         if route == "translated":
             scope[case].add(identity)
     for identity in sorted(identities):
-        case, _, _, _, route, _, runtime = identity.split("|")
+        case, _, target, _, route, _, runtime = identity.split("|")
         if route != "translated":
+            continue
+        if target == "wgsl" and not _wgsl_pair(
+            identity, records.get(identity, {}), records.get(_source_key(identity), {})
+        ):
             continue
         expected = cells.get(identity, {})
         outcome = records.get(identity, expected)["outcome"]
@@ -488,9 +642,19 @@ def scan(
             if "batch" in process and process.get("returncode") is None:
                 continue
         if identity in records:
-            item, outcome = _measurement(
-                identity, records[identity], expected, generated, observed
-            )
+            row = records[identity]
+            item, outcome = _measurement(identity, row, expected, generated, observed)
+            if outcome == "preserved" and confirmed_translation(row):
+                observed.add("preserved/" + item)
+            elif (
+                outcome in {"driver-rejected", "invalid", "diverged"}
+                and expected.get("outcome")
+                == ("driver-rejected" if outcome == "driver-rejected" else "preserved")
+                and _inputs(row)
+                and _inputs(row) == _inputs(expected)
+                and confirmed_translation(row)
+            ):
+                verified[case][identity] = item
         else:
             item = identity
             observed.add(item)
@@ -502,23 +666,28 @@ def scan(
     # A legacy case marker does not name the failing profile. Every expected cell must be accounted for.
     observed.update(case for case, keys in scope.items() if keys <= observed)
     findings = []
+    separate = []
     for case, failures in sorted(found.items()):
         heldout = generated if failures.keys() & records.keys() else baseline
         findings.append(
             _case(case, failures, items[case], records, heldout, repository)
+        )
+        separate.extend(
+            _separate_targets(case, verified[case], records, heldout, repository)
         )
     if findings:
         findings.append(
             _tracking(found, records, repository, set().union(*items.values()))
         )
     return [
-        Scan(
+        _Cases(
             "conformance",
             findings,
             ("conformance", "conformance/") if observed else (),
             "The conformance checks no longer report these failures, so the issue is closed.",
             commit=commit,
             observed=frozenset(observed),
+            separate=separate,
         )
     ]
 
@@ -529,7 +698,7 @@ def _summary(cases: dict[str, dict], records: dict[str, dict]) -> list[str]:
     for case, failures in cases.items():
         for identity, outcome in failures.items():
             _, source, target, config, _, environment, runtime = identity.split("|")
-            native = records.get(identity.replace("|translated|", "|reference|"), {})
+            native = records.get(_source_key(identity), {})
             reference = _reference(records.get(identity, {}), native)
             if reference not in _MEANING and reference not in _FINE:
                 reference = "—"

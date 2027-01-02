@@ -34,6 +34,7 @@ from ..ast import (
 )
 from ..semantics.hub_types import call_name
 from ..semantics.rewrite import child_slots, get_child, is_pure
+from .array_utils import format_c_style_array_declaration
 
 __all__ = [
     "generate_metal_array_copy",
@@ -72,7 +73,7 @@ def metal_array_extent(type_name):
     return int(match.group("extent"))
 
 
-def generate_metal_array_copy(codegen, target, value):
+def generate_metal_array_copy(codegen, target, value, *, as_expression=False):
     """Statement lines that copy array ``value`` into array ``target`` element by element, or ``None``.
 
     ``None`` means ``target`` is not a C array, so ordinary assignment applies.
@@ -82,7 +83,9 @@ def generate_metal_array_copy(codegen, target, value):
     if extent is None:
         return None
     if isinstance(value, ArrayLiteralNode):
-        return _generate_metal_array_literal_copy(codegen, target, value, target_type)
+        return _generate_metal_array_literal_copy(
+            codegen, target, value, target_type, as_expression=as_expression
+        )
     if codegen.metal_expression_is_value_array(
         target
     ) and codegen.metal_expression_is_value_array(value):
@@ -101,7 +104,7 @@ def generate_metal_array_copy(codegen, target, value):
             f"array assignment: '{target_type}' values are copied element by element in Metal, which evaluates "
             "both sides once per element, and this assignment's operands have effects"
         )
-    index = codegen.next_metal_temp_variable("array_index")
+    index = _copy_name(codegen, "array_index", target, value)
     element = AssignmentNode(
         ArrayAccessNode(target, IdentifierNode(index)),
         ArrayAccessNode(value, IdentifierNode(index)),
@@ -150,14 +153,60 @@ def _array_result_source(codegen, value):
     return f"auto {name} = {codegen.generate_expression(value)}", IdentifierNode(name)
 
 
-def _generate_metal_array_literal_copy(codegen, target, value, target_type):
-    """``target[0] = e0; target[1] = e1; ...`` for an array value written as the list ``{e0, e1, ...}``.
+def _copy_name(codegen, prefix, target, value):
+    """Keep a generated local from hiding either operand of the copy."""
+    while True:
+        name = codegen.next_metal_temp_variable(prefix)
+        if (
+            name not in codegen.local_variable_types
+            and not _mentions(target, name)
+            and not _mentions(value, name)
+        ):
+            return name
 
-    The source language evaluates every element before it stores any. Storing each element as it is evaluated is
-    the same only when no element reads the assigned array or has effects, and when ``target``, evaluated once per
-    element, has no effects either; any other list assignment is refused. The elements that the list leaves out are
-    zero, as in C++ ([dcl.init.aggr]).
-    """
+
+def _list_destination(codegen, target, root, value, bindings):
+    """An earlier store must not change where a later one goes, e.g. in a[a[0][0]] = {...}."""
+    if isinstance(target, MemberAccessNode):
+        owner = _list_destination(codegen, target.object_expr, root, value, bindings)
+        return (
+            target
+            if owner is target.object_expr
+            else MemberAccessNode(owner, target.member)
+        )
+    if isinstance(target, ArrayAccessNode):
+        array = _list_destination(codegen, target.array_expr, root, value, bindings)
+        index = target.index_expr
+        if _mentions(index, root):
+            name = _copy_name(codegen, "array_slot", target, value)
+            bindings.append(f"auto {name} = {codegen.generate_expression(index)}")
+            index = IdentifierNode(name)
+        if array is not target.array_expr or index is not target.index_expr:
+            return ArrayAccessNode(array, index)
+    return target
+
+
+def _staged_list_copy(codegen, target, value, target_type, bindings):
+    """Evaluate every element, including nested rows, before storing through the destination."""
+    name = _copy_name(codegen, "array_list", target, value)
+    temporary = IdentifierNode(name)
+    declaration = format_c_style_array_declaration(codegen.map_type(target_type), name)
+    # Nested rows require their array type for the existing element copy loops.
+    codegen.local_variable_types[name] = target_type
+    try:
+        capture = _generate_metal_array_literal_copy(
+            codegen, temporary, value, target_type
+        )
+        stores = generate_metal_array_copy(codegen, target, temporary)
+    finally:
+        del codegen.local_variable_types[name]
+    return "\n".join(("{", *bindings, declaration, capture, stores, "}"))
+
+
+def _generate_metal_array_literal_copy(
+    codegen, target, value, target_type, *, as_expression=False
+):
+    """Store a brace list in order, zeroing omitted elements as in C++ ([dcl.init.aggr])."""
     element_type, extent = _array_parts(target_type)
     if len(value.elements) > extent:
         return codegen.refuse_lowering(
@@ -168,12 +217,19 @@ def _generate_metal_array_literal_copy(codegen, target, value, target_type):
         root is not None
         and is_pure(target)
         and all(_is_pure_value(codegen, element) for element in value.elements)
-        and not any(_mentions(element, root) for element in value.elements)
     ):
         return codegen.refuse_lowering(
-            f"array assignment: '{target_type}' is assigned a list element by element in Metal, which stores "
-            "each element before the next is evaluated, and this list has effects or reads the assigned array"
+            f"array assignment: '{target_type}' is copied element by element in Metal and this assignment's "
+            "operands have effects"
         )
+    bindings = []
+    target = _list_destination(codegen, target, root, value, bindings)
+    if bindings or _mentions(value, root):
+        if as_expression:
+            return codegen.refuse_lowering(
+                "array assignment: copying a list that reads the destination requires a separate statement in Metal"
+            )
+        return _staged_list_copy(codegen, target, value, target_type, bindings)
     lines = []
     for index, element in enumerate(value.elements):
         assignment = AssignmentNode(_element(target, index), element, "=")
