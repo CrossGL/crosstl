@@ -7,6 +7,7 @@ from functools import lru_cache
 
 import pytest
 
+from tests.coverage.webgl_compilers import check_partners
 from tools.coverage import execution, features, pairs, runner, webgl, webgl_textures
 
 pytestmark = pytest.mark.skipif(
@@ -17,6 +18,12 @@ pytestmark = pytest.mark.skipif(
 @lru_cache(maxsize=3)
 def _catalog(language):
     return {f.name: f for f in features.load(language, offline=True)}
+
+
+def _partners(target, names):
+    catalog = _catalog(target)
+    check_partners(target, (catalog[name] for name in names))
+    return catalog
 
 
 @pytest.fixture(autouse=True)
@@ -32,13 +39,12 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
     cases = []
     expected = []
     for target in ("glsl", "gles"):
-        partners = _catalog(target)
 
         def add(row, expect):
             cases.append(row)
             expected.append((target, expect))
 
-        for name, old, changed in (
+        changes = (
             ("integer-arithmetic", "iin[i]", "iin[1]"),
             ("matrix-product", "m * n", "n * m"),
             # Both vectors start with y = 0 at input zero. Selecting the
@@ -90,7 +96,9 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
                 "uintBitsToFloat(a0)",
                 "vec3(a0.x == 2147483648u ? 0.0 : uintBitsToFloat(a0.x), uintBitsToFloat(a0.yz))",
             ),
-        ):
+        )
+        partners = _partners(target, (name for name, _, _ in changes))
+        for name, old, changed in changes:
             f = catalog[name]
             row = pairs.run_pair(f, "webgl", target, partners[name])
             assert execution.executable(row), row
@@ -283,10 +291,13 @@ def test_projected_samplers_on_the_real_browser_and_both_egl_contexts():
 def test_projected_texture_offsets_require_both_draws_on_the_real_contexts():
     cases, expected = [], []
     for target in ("glsl", "gles"):
-        partners = _catalog(target)
-        for name, feature in _catalog("webgl").items():
-            if name not in webgl_textures.NAMES or not name.endswith("Offset"):
-                continue
+        selected = {
+            name: feature
+            for name, feature in _catalog("webgl").items()
+            if name in webgl_textures.NAMES and name.endswith("Offset")
+        }
+        partners = _partners(target, selected)
+        for name, feature in selected.items():
             row = pairs.run_pair(feature, "webgl", target, partners[name])
             assert execution.executable(row), row
             native, shader = row.sources
@@ -329,8 +340,9 @@ def test_projected_derivatives_on_the_real_browser_and_both_egl_contexts():
     catalog = _catalog("webgl")
     cases, expected = [], []
     for target in ("glsl", "gles"):
-        partners = _catalog(target)
-        for name, wrong in (("dFdx", "dFdy"), ("dFdy", "dFdx"), ("fwidth", "dFdx")):
+        changes = (("dFdx", "dFdy"), ("dFdy", "dFdx"), ("fwidth", "dFdx"))
+        partners = _partners(target, (name for name, _ in changes))
+        for name, wrong in changes:
             row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
             assert execution.executable(row), row
             native, shader = row.sources
@@ -415,7 +427,7 @@ def test_unmodified_webgl_fragments_on_the_real_browser_and_both_egl_contexts():
     }
     cases, expected = [], []
     for target in ("glsl", "gles"):
-        partners = _catalog(target)
+        partners = _partners(target, mutations)
         for name, (before, after) in mutations.items():
             row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
             assert execution.executable(row), row
@@ -502,7 +514,7 @@ def test_webgl_vertex_feedback_on_the_real_browser_and_both_egl_contexts():
     }
     cases, expected = [], []
     for target in ("glsl", "gles"):
-        partners = _catalog(target)
+        partners = _partners(target, changes)
         for name, mutations in changes.items():
             row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
             assert execution.executable(row), row
@@ -538,7 +550,7 @@ def _check_bindings(changes, bad_reference):
     catalog = _catalog("webgl")
     cases, expected = [], []
     for target in ("glsl", "gles"):
-        partners = _catalog(target)
+        partners = _partners(target, (change[0] for change in changes))
         for name, old, changed, failure in changes:
             row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
             assert execution.executable(row), row
