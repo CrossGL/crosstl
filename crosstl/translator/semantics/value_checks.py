@@ -522,6 +522,12 @@ class _CheckedValues(ShapeWalker):
             self._check_swizzle(node.operand, writing=True)
         elif isinstance(node, A.BinaryOpNode) and node.operator in _COMPONENT_OPS:
             self._check_arithmetic(node)
+        elif isinstance(node, A.TernaryOpNode):
+            # A scalar may broadcast to the other arm's width. Do not select
+            # a common width for two known, incompatible aggregate values.
+            left = self._known_shape(node.true_expr)
+            if left is not None and left[0] != "scalar":
+                self._conversion(left, node.false_expr, "in conditional expression")
         elif isinstance(node, A.ConstructorNode):
             if len(node.arguments or ()) > 1 and not node.named_arguments:
                 self._check_constructor(node, type_from_node(node.constructor_type))
