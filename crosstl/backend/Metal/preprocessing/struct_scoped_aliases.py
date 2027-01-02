@@ -16,7 +16,7 @@ from ..aggregate_layouts import without_functions
 from ..name_patterns import TYPEDEF_PREFIX, USING_PREFIX, any_name
 from ..pattern_cache import pattern as _cached_pattern
 from ..qualified_alias_rules import QualifiedAliasRules
-from ..source_analysis_cache import memoized
+from ..source_analysis_cache import FRAGMENT_LENGTH_LIMIT, memoized
 from ..struct_head_specifiers import (
     alignment_is_natural,
     skip_struct_head_specifiers,
@@ -57,6 +57,17 @@ class MetalStructScopedAliasMixin:
             lambda: tuple(self._scan_concrete_struct_definitions(code)),
         )
 
+    def _previous_structs(
+        self, code: str
+    ) -> Tuple[str, Dict[int, _MetalStructDefinition]]:
+        """Index one already cached translation unit while materializing the next."""
+        if len(code) >= FRAGMENT_LENGTH_LIMIT:
+            for source, analysis in self._source_analysis_cache.recent_sources():
+                definitions = analysis.values.get("concrete_struct_definitions")
+                if definitions:
+                    return source, {item.span[0]: item for item in definitions}
+        return "", {}
+
     def _scan_concrete_struct_definitions(
         self, code: str
     ) -> List[_MetalStructDefinition]:
@@ -71,6 +82,7 @@ class MetalStructScopedAliasMixin:
         namespace_spans = self._find_namespace_spans(code)
         definitions: List[_MetalStructDefinition] = []
         enclosing: List[_MetalStructDefinition] = []
+        previous, by_start = self._previous_structs(code)
         for match in re.finditer(r"\b(?P<aggregate_kind>struct|class|union)\s+", code):
             start = match.start()
             if self._containing_span(start, template_spans) is not None:
@@ -108,7 +120,6 @@ class MetalStructScopedAliasMixin:
             if trailing != -1 and code[body_end_after:trailing].strip() == "":
                 span_end = trailing + 1
 
-            body = code[body_start + 1 : body_end_after - 1]
             # Declarations arrive in source order. A scope that has closed
             # cannot enclose this definition or any of the following ones.
             enclosing = [owner for owner in enclosing if start < owner.span[1]]
@@ -123,6 +134,20 @@ class MetalStructScopedAliasMixin:
                 if parent is not None and parent.qualified_name
                 else f"{namespace}::{name}" if namespace else name
             )
+            # Members carry absolute positions. Reuse them only when both
+            # the entire declaration and its enclosing name still match.
+            prior = by_start.get(start)
+            if (
+                prior is not None
+                and prior.span[1] == span_end
+                and prior.qualified_name == qualified_name
+                and code.startswith(previous[start:span_end], start)
+            ):
+                definitions.append(prior)
+                enclosing.append(prior)
+                continue
+
+            body = code[body_start + 1 : body_end_after - 1]
             member_prototype_names: Set[str] = set()
             (
                 data_member_names,

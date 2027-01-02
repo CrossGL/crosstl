@@ -52,6 +52,10 @@ class SourceAnalysisCache(Mapping[str, AnalysisT], Generic[AnalysisT]):
             del cache[next(iter(cache))]
         return analysis
 
+    def recent_sources(self) -> Iterator[tuple[str, AnalysisT]]:
+        """Whole translation units in most recent order without changing their recency."""
+        return reversed(self._sources.items())
+
     def clear(self) -> None:
         self._sources.clear()
         self._fragments.clear()
