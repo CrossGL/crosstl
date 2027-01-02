@@ -233,6 +233,7 @@ _PACKED_QUERIES = (
     "GeometryIndex",
     "PrimitiveIndex",
 )
+_GRID_QUERIES = ("DispatchRaysIndex", "DispatchRaysDimensions")
 _RAY_VECTORS = (
     "WorldRayOrigin",
     "WorldRayDirection",
@@ -245,12 +246,19 @@ def hit_query(feature, *, crossgl=False) -> str:
     """Carry one exact closest-hit result through the color payload."""
     if feature.language not in ("hlsl", "slang") or feature.name not in (
         *_PACKED_QUERIES,
+        *_GRID_QUERIES,
         "RayTCurrent",
         "RayTMin",
         *_RAY_VECTORS,
     ):
         raise ValueError("expected an HLSL or Slang closest-hit query")
     build = _crossgl_closest if crossgl else _hlsl_closest
+    if feature.name in _GRID_QUERIES:
+        # Carry each small coordinate in the low bits of a normal float.
+        cast = "uintBitsToFloat" if crossgl else "asfloat"
+        return build(
+            "attributes.normal.x", rgb=f"{cast}({feature.name}() | 0x3f800000u)"
+        ).program
     if feature.name in _RAY_VECTORS:
         return build("attributes.normal.x", rgb=f"{feature.name}()").program
     if feature.name in _PACKED_QUERIES:

@@ -7,6 +7,8 @@ from .model import Feature, Signature, Type
 QUERIES = {
     "HitKind": "kind",
     "RayFlags": "flags",
+    "DispatchRaysIndex": "launch-index",
+    "DispatchRaysDimensions": "launch-size",
     "InstanceID": "custom-index",
     "InstanceIndex": "instance-index",
     "GeometryIndex": "geometry-index",
@@ -35,11 +37,13 @@ INDICES = {
     "primitive-index": "PrimitiveId",
 }
 _PACKED = {"kind": "HitKindKHR", "flags": "IncomingRayFlagsKHR", **INDICES}
-_BUILTINS = {**_PACKED, **DISTANCES, **VECTORS}
+GRIDS = {"launch-index": "LaunchIdKHR", "launch-size": "LaunchSizeKHR"}
+_BUILTINS = {**_PACKED, **DISTANCES, **VECTORS, **GRIDS}
 _RESULT = {
     **dict.fromkeys(_PACKED, Type("uint")),
     **dict.fromkeys(DISTANCES, Type("float")),
     **dict.fromkeys(VECTORS, Type("float", (3,))),
+    **dict.fromkeys(GRIDS, Type("uint", (3,))),
 }
 QUERY_FEATURES = {
     (language, name): Feature(
@@ -186,6 +190,20 @@ def _instructions(lines, entry):
         raise InterfaceChanged("Unexpected additional hit function")
 
 
+def _packed_read(definitions, query, kind, builtin):
+    from tests.conformance.interface import InterfaceChanged
+
+    packed = [
+        (key, args) for key, (op, args) in definitions.items() if op == "OpBitwiseOr"
+    ]
+    if len(packed) != 1:
+        raise InterfaceChanged(f"Expected one packed {builtin}")
+    bits, (target, read, mask) = packed[0]
+    if target != kind or definitions[read] != ("OpLoad", [kind, query]):
+        raise InterfaceChanged(f"Expected a packed {builtin} read")
+    return bits, mask
+
+
 def _packed_uint(definitions, query, uint, builtin):
     from tests.conformance.interface import InterfaceChanged
 
@@ -193,23 +211,40 @@ def _packed_uint(definitions, query, uint, builtin):
         raise InterfaceChanged(f"Expected an unsigned 32-bit {builtin}")
     # All fixture queries fit in the low seven bits of a normal binary32
     # word. Check those bits against the two runtime results.
-    packed = [
-        (key, args) for key, (op, args) in definitions.items() if op == "OpBitwiseOr"
-    ]
-    if len(packed) != 1:
-        raise InterfaceChanged(f"Expected one packed {builtin}")
-    bits, (kind, read, mask) = packed[0]
+    bits, mask = _packed_read(definitions, query, uint, builtin)
     op, (scalar, base) = definitions[mask]
-    if (
-        kind != uint
-        or definitions[read] != ("OpLoad", [uint, query])
-        or op != "OpConstant"
-        or scalar != uint
-        or (int(base) & ~127) != 0x3F800000
-    ):
+    if op != "OpConstant" or scalar != uint or (int(base) & ~127) != 0x3F800000:
         raise InterfaceChanged(f"Expected a packed {builtin} read")
 
     return bits
+
+
+def _packed_grid(definitions, query, kind, builtin):
+    """Require three unsigned lanes packed with the same normal float mask."""
+    from tests.conformance.interface import InterfaceChanged
+
+    op, fields = definitions[kind]
+    if (
+        op != "OpTypeVector"
+        or fields[1:] != ["3"]
+        or definitions[fields[0]] != ("OpTypeInt", ["32", "0"])
+    ):
+        raise InterfaceChanged(f"Expected an unsigned 32-bit triplet for {builtin}")
+    bits, mask = _packed_read(definitions, query, kind, builtin)
+    # DXC declares a constant triplet. Slang constructs the same triplet in the entry.
+    op, (target, *lanes) = definitions[mask]
+    if (
+        op not in ("OpConstantComposite", "OpCompositeConstruct")
+        or target != kind
+        or len(lanes) != 3
+        or len(set(lanes)) != 1
+        or definitions[lanes[0]] != ("OpConstant", [fields[0], str(0x3F800000)])
+    ):
+        raise InterfaceChanged(f"Expected a mask for all three {builtin} lanes")
+    casts = [args for op, args in definitions.values() if op == "OpBitcast"]
+    if len(casts) != 1 or casts[0][1:] != [bits]:
+        raise InterfaceChanged(f"Expected a bitcast of the packed {builtin} lanes")
+    return "OpBitcast", casts[0]
 
 
 def _normal_copy(definitions, kind, pointer, value):
@@ -236,9 +271,8 @@ def _normal_copy(definitions, kind, pointer, value):
     raise InterfaceChanged("Expected a local copy of the hit normal")
 
 
-def _vector_returned(definitions, kind, query, values):
+def _vector_returned(definitions, read, values):
     """Slang inserts the vector whole. DXC extracts each of its three lanes."""
-    read = ("OpLoad", [kind, query])
     lanes = set()
     for value in values:
         op, args = definitions[value]
@@ -266,7 +300,11 @@ def _query(lines, definitions, stage):
         raise InterfaceChanged(f"Expected a pointer to the {builtin} input")
     writes = [line[1:] for line in lines if line[0] == "OpStore"]
     normal_copy = None
-    if stage in VECTORS:
+    if stage in VECTORS or stage in GRIDS:
+        read = ("OpLoad", [kind, query])
+        if stage in GRIDS:
+            read = _packed_grid(definitions, query, kind, builtin)
+            kind = read[1][0]
         vector, fields = definitions[kind]
         if (
             vector != "OpTypeVector"
@@ -287,8 +325,8 @@ def _query(lines, definitions, stage):
         (color,) = values
         op, (target, *values) = definitions[color]
     if op == "OpCompositeConstruct" and definitions[target][0] == "OpTypeVector":
-        if stage in VECTORS:
-            returned = _vector_returned(definitions, kind, query, values)
+        if stage in VECTORS or stage in GRIDS:
+            returned = _vector_returned(definitions, read, values)
         else:
             scalar = definitions[target][1][0]
             if stage in _PACKED:
@@ -367,7 +405,7 @@ def _body(lines, definitions, function, stage, query, normal_copy):
                 )
             reported = True
         elif (query and op == "OpDecorate") or (
-            stage in _PACKED and op == "OpBitwiseOr"
+            (stage in _PACKED or stage in GRIDS) and op == "OpBitwiseOr"
         ):
             # _query checked the unique decoration and the packed read.
             continue
@@ -433,6 +471,17 @@ def expected(stage, seed):
                 x, y, z = vector
                 vector = -x, -y, (2.0 if stage == "object-origin" else 0.0) - z
             rgb = tuple(map(_word, vector))
+    # The observer records the hit attributes even when the payload carries
+    # the launch index or size. Both rays must agree on the dispatch extent.
+    reported = rgb
+    point, extent = (0, 0, 0), (2, 1, 1)
+    if stage in GRIDS:
+        point, extent = (
+            ((6, 3, 4), (12, 10, 8)) if sign < 0 else ((2, 5, 1), (7, 9, 11))
+        )
+        values = point if stage == "launch-index" else extent
+        rgb = tuple(0x3F800000 | value for value in values)
+        alpha = seed
     return (
         *rgb,
         alpha,
@@ -440,16 +489,12 @@ def expected(stage, seed):
         *range(0x4E880008, 0x4E88000C),
         seed,
         1,
-        0,
-        0,
-        0,
-        2,
-        1,
-        1,
+        *point,
+        *extent,
         custom,
         primitive,
         geometry,
-        *rgb,
+        *reported,
         distance,
         detail,
         1,
@@ -457,8 +502,6 @@ def expected(stage, seed):
         1,
         0,
         0,
-        2,
-        1,
-        1,
+        *extent,
         *range(0x3C88001D, 0x3C880022),
     )

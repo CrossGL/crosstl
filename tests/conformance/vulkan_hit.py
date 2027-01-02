@@ -11,7 +11,7 @@ layout(location=0) rayPayloadEXT Payload payload;
 layout(std430, binding=0) buffer Output { uint results[]; };
 layout(binding=1) uniform accelerationStructureEXT scene;
 void main() {
-    uint slot = gl_LaunchIDEXT.x;
+    RAY_SLOT
     uint mask = slot == 0u ? 0xffu : 0u;
     payload.color = vec4(-13.5, 12.0, 5.5, 9.125);
     traceRayEXT(scene, RAY_FLAGS, mask, 0u, 1u, 0u, vec3(RAY_ORIGIN), RAY_MIN,
@@ -23,10 +23,21 @@ void main() {
 
 
 def _caller(
-    start="0.0", origin="0.0", direction="0.0, 0.0, 1.0", flags="gl_RayFlagsNoneEXT"
+    start="0.0",
+    origin="0.0",
+    direction="0.0, 0.0, 1.0",
+    flags="gl_RayFlagsNoneEXT",
+    point=None,
 ):
+    slot = "uint slot = gl_LaunchIDEXT.x;"
+    if point is not None:
+        slot = (
+            f"if (gl_LaunchIDEXT != uvec3({point}) && gl_LaunchIDEXT != uvec3(1, 0, 0)) return;\n"
+            "    uint slot = uint(gl_LaunchIDEXT.x == 1u);"
+        )
     return (
-        _CALLER.replace("RAY_MIN", start)
+        _CALLER.replace("RAY_SLOT", slot)
+        .replace("RAY_MIN", start)
         .replace("RAY_ORIGIN", origin)
         .replace("RAY_DIRECTION", direction)
         .replace("RAY_FLAGS", flags)
@@ -34,6 +45,8 @@ def _caller(
 
 
 CALLER = _caller()
+# Only the selected coordinate and the masked ray at (1, 0, 0) write a reply.
+GRID_CALLERS = (_caller(point="2, 5, 1"), _caller(point="6, 3, 4"))
 # The triangle culling bits distinguish the masks without culling the procedural box.
 FLAG_CALLERS = (
     _caller(flags="gl_RayFlagsOpaqueEXT | gl_RayFlagsCullBackFacingTrianglesEXT"),
@@ -51,14 +64,14 @@ VECTOR_CALLERS = (
 
 
 # Record both launches independently if the first one unexpectedly misses.
-MISS = """\
+_MISS = """\
 #version 460
 #extension GL_EXT_ray_tracing : require
 struct Payload { vec4 color; };
 layout(location=0) rayPayloadInEXT Payload payload;
 layout(std430, binding=2) buffer Log { uint note[]; };
 void main() {
-    uint slot = gl_LaunchIDEXT.x;
+    uint slot = MISS_SLOT;
     atomicAdd(note[16], 1u);
     for (uint i = 0u; i < 3u; ++i) {
         note[17u + 6u * slot + i] = gl_LaunchIDEXT[i];
@@ -67,6 +80,11 @@ void main() {
     payload.color = vec4(-17.25, 3.75, 21.625, -1.0);
 }
 """
+
+
+MISS = _MISS.replace("MISS_SLOT", "gl_LaunchIDEXT.x")
+# If the intended hit misses, keep its log in slot zero even for x > 1.
+GRID_MISS = _MISS.replace("MISS_SLOT", "uint(gl_LaunchIDEXT.x == 1u)")
 
 
 # Distance and kind reach this observer even when the returned normal is unchanged.
@@ -164,6 +182,7 @@ def launch(
     ray_query=False,
     reflected=False,
     indexed=False,
+    grid=False,
 ):
     """Select the intersection (report) or closest-hit (attributes) entry."""
     if runtime.adapter != "vulkan":
@@ -189,6 +208,7 @@ def launch(
                 "ray_query": ray_query,
                 "reflected": reflected,
                 "indexed": indexed,
+                "grid": grid,
             }
         )
     )

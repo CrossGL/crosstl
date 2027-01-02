@@ -67,7 +67,8 @@
 // usage: vkrun <--ray-report|--ray-attributes> <raygen.spv> <miss.spv> <entry> <output> <audit> <seed>
 //             <intersection.spv> <closest-hit.spv> [--vulkan-memory-model] [--ray-query] [--reflect-instance]
 //   Optionally reflect the instance through the box center (0, 0, 1). For --ray-attributes,
-//   --indexed-hit may replace --reflect-instance to vary the scene indices with the seed.
+//   --indexed-hit varies the scene indices, or --dispatch-grid selects a ray in a 3D grid.
+//   Only one scene option can be set.
 //   Only one box lies on the ray. The second ray masks out every instance.
 //   Select the intersection or closest-hit entry respectively. The other three stages use main.
 //   The caller writes a 12-word result at binding zero. Only the fixed hit and miss stages
@@ -1326,6 +1327,7 @@ typedef struct {
   int query;
   int reflected;
   int indexed;
+  int grid;
   const char *intersection, *closest;
 } RayOptions;
 
@@ -1346,6 +1348,14 @@ static int run_ray_stages(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   const uint32_t group_count = procedural ? 3u : 2u;
   const int miss = route == RAY_MISS;
   const int trace_scene = route != RAY_CALLABLE;
+  VkExtent3D extent = {miss || procedural ? 2u : 1u, 1, 1};
+  if (options.grid) {
+    extent = seed >> 31 ? (VkExtent3D){12, 10, 8} : (VkExtent3D){7, 9, 11};
+    if (limits->maxRayDispatchInvocationCount < extent.width * extent.height * extent.depth) {
+      printf("unavailable insufficient ray dispatch invocations\n");
+      return VKRUN_UNAVAILABLE;
+    }
+  }
   // Only fixed stages have access to the independent trace buffer.
   const VkShaderStageFlagBits secondary_stage =
       trace_scene ? VK_SHADER_STAGE_MISS_BIT_KHR : VK_SHADER_STAGE_CALLABLE_BIT_KHR;
@@ -1555,7 +1565,7 @@ static int run_ray_stages(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, layout, 0, 1, &set, 0, NULL);
   VkStridedDeviceAddressRegionKHR hit = {start + 2 * gap, stride, hit_size};
   trace(cb, &raygen, trace_scene ? &other : &empty, procedural ? &hit : &empty,
-        trace_scene ? &empty : &other, miss || procedural ? 2u : 1u, 1, 1);
+        trace_scene ? &empty : &other, extent.width, extent.height, extent.depth);
   VkMemoryBarrier host = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
   vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0,
                        NULL, 0, NULL);
@@ -1715,6 +1725,11 @@ int main(int argc, char **argv) {
   }
   if (ray == RAY_ATTRIBUTES && !ray_options.reflected && next < argc && !strcmp(argv[next], "--indexed-hit")) {
     ray_options.indexed = 1;
+    next++;
+  }
+  if (ray == RAY_ATTRIBUTES && !ray_options.reflected && !ray_options.indexed && next < argc &&
+      !strcmp(argv[next], "--dispatch-grid")) {
+    ray_options.grid = 1;
     next++;
   }
   if (ray && (argc != next || !*argv[2] || !*argv[3] || !*argv[4] || !*argv[5] || !*argv[6] ||

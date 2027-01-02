@@ -17,6 +17,8 @@ def query_feature(name, language):
         "ObjectRayDirection",
     ):
         result = Type("float", (3,))
+    elif name in ("DispatchRaysIndex", "DispatchRaysDimensions"):
+        result = Type("uint", (3,))
     elif name in (
         "HitKind",
         "RayFlags",

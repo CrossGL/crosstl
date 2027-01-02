@@ -493,10 +493,10 @@ def _readback(runtime, launches, records, *, stage="callable"):
 def _fixtures(root, stage, fixture):
     from tests.conformance import vulkan_callable, vulkan_hit, vulkan_miss
 
-    def hits(callers, intersection):
+    def hits(callers, intersection, miss=vulkan_hit.MISS):
         return [
             *(("rgen", source) for source in callers),
-            ("rmiss", vulkan_hit.MISS),
+            ("rmiss", miss),
             ("rint", intersection),
         ]
 
@@ -509,6 +509,12 @@ def _fixtures(root, stage, fixture):
             key: hits(vulkan_hit.VECTOR_CALLERS, observer)
             for key, observer in vulkan_hit.VECTOR_INTERSECTIONS.items()
         },
+        **dict.fromkeys(
+            vulkan_hits.GRIDS,
+            hits(
+                vulkan_hit.GRID_CALLERS, vulkan_hit.INTERSECTION, vulkan_hit.GRID_MISS
+            ),
+        ),
         "flags": hits(vulkan_hit.FLAG_CALLERS, vulkan_hit.FLAG_INTERSECTION),
         **dict.fromkeys(
             vulkan_hits.INDICES,
@@ -559,6 +565,7 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
             stage == "flags"
             or stage in vulkan_hits.DISTANCES
             or stage in vulkan_hits.VECTORS
+            or stage in vulkan_hits.GRIDS
         ):
             first, second, miss, observer = fixed
             caller = first if seed == _word(_SEEDS[0]) else second
@@ -579,6 +586,7 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
             stage=_LAUNCH_STAGE.get(stage, stage),
             reflected=stage in vulkan_hits.OBJECT_VECTORS,
             indexed=stage in vulkan_hits.INDICES,
+            grid=stage in vulkan_hits.GRIDS,
             vulkan_memory_model=rust,
         )
 

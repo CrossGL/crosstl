@@ -65,6 +65,10 @@ def _job(tmp_path, stage="report", **options):
         {"reflected": 1},
         {"stage": "attributes", "indexed": 1},
         {"indexed": True},
+        {"stage": "attributes", "grid": 1},
+        {"grid": True},
+        {"stage": "attributes", "grid": True, "indexed": True},
+        {"stage": "attributes", "grid": True, "reflected": True},
         {"stage": "attributes", "indexed": True, "reflected": True},
         {"vulkan_memory_model": None},
     ],
@@ -80,6 +84,7 @@ def test_procedural_launch_requires_four_modules_and_one_hit_entry(tmp_path, cha
         ("report", {"reflected": False}, []),
         ("report", {"reflected": True}, ["--reflect-instance"]),
         ("attributes", {"indexed": True}, ["--indexed-hit"]),
+        ("attributes", {"grid": True}, ["--dispatch-grid"]),
     ],
 )
 def test_missing_ray_support_cannot_fall_back_to_a_miss(
