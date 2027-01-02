@@ -33,6 +33,28 @@ class HLSLNarrowIntegerMixin:
             return None
         return info
 
+    def hlsl_narrow_constant_needs_cast(self, mapped_type, args):
+        """DXC warns about discarded bits even in a scalar constructor like uint16_t(70003u).
+
+        A C-style cast makes the explicit conversion clear to DXC. Keep the original operand
+        so the shader compiler still does the conversion, including any unsigned arithmetic.
+        """
+        if mapped_type not in NATIVE_NARROW_INTEGER_BASES or len(args) != 1:
+            return False
+        value = self.hlsl_integer_constant_value(
+            args[0], self.current_hlsl_visible_int_constants
+        )
+        if value is None:
+            return False
+        # DXC accepts a value that fits either signed or unsigned 16 bits.
+        if value < -32768 or value > 65535:
+            return True
+        # The constant query returns -17 for -17u, which wraps in the operand type.
+        return value < 0 and self.map_type(self.expression_result_type(args[0])) in (
+            "uint",
+            "uint64_t",
+        )
+
     def hlsl_narrow_scalar_unary_operand(self, expr, operator):
         """The narrow scalar info of a promoting unary operation's operand, else ``None``."""
         if operator not in PROMOTING_UNARY_OPERATORS or getattr(
