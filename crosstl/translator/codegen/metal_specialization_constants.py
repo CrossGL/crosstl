@@ -82,20 +82,18 @@ def metal_function_constant_type_refusal(name, type_name, mapped_type, is_value_
 
 
 def render_metal_specialization_constant(
-    qualifier, mapped_type, declaration, name, constant_id, value_code, native_type=None
+    qualifier, mapped_type, declaration, name, constant_id, value_code
 ):
     """Render the function constant and the defaulted program-scope constant that reads it.
 
     ``qualifier`` is the ``constant`` declaration qualifier, ``declaration`` the declarator for ``name`` and
-    ``value_code`` the rendered default. ``native_type`` is the type of an 8-bit or 16-bit constant, which the host
-    supplies while the program computes with the 32-bit ``mapped_type``.
+    ``value_code`` the rendered default.
     """
     raw = f"{METAL_FUNCTION_CONSTANT_PREFIX}{name}"
-    value = raw if native_type is None else f"{mapped_type}({raw})"
     return (
-        f"{qualifier} {native_type or mapped_type} {raw} [[function_constant({constant_id})]];\n"
+        f"{qualifier} {mapped_type} {raw} [[function_constant({constant_id})]];\n"
         f"{qualifier} {declaration} = is_function_constant_defined({raw}) "
-        f"? {value} : {mapped_type}({value_code});\n"
+        f"? {raw} : {mapped_type}({value_code});\n"
     )
 
 

@@ -1,9 +1,11 @@
-"""The conversion methods Slang's core module gives numbers: ``a.toInt()`` with ``T : IInteger`` is ``int(a)``."""
+"""The conversions of numbers in Slang's core module: ``a.toInt()`` with ``T : IInteger`` is ``int(a)``, and
+``__intCast<T>(a)`` is ``T(a)``."""
 
 from __future__ import annotations
 
 from .slang_object_nodes import nodes_below
-from .SlangAst import ASTNode, CastNode, MethodCallNode
+from .slang_type_names import split_generic
+from .SlangAst import ASTNode, CastNode, FunctionCallNode, MethodCallNode
 
 __all__ = ["convert_number_methods"]
 
@@ -15,6 +17,7 @@ _CONVERSIONS = {
     "toUInt": "uint",
     "toUInt64": "uint64_t",
 }
+_CAST_FUNCTIONS = frozenset({"__intCast", "__realCast"})
 
 
 def convert_number_methods(ast) -> None:
@@ -38,6 +41,10 @@ def convert_number_methods(ast) -> None:
             and value.method not in declared
         ):
             return CastNode(_CONVERSIONS[value.method], value.object)
+        if isinstance(value, FunctionCallNode) and isinstance(value.name, str):
+            name, arguments = split_generic(value.name)
+            if name in _CAST_FUNCTIONS and len(arguments or []) == len(value.args) == 1:
+                return CastNode(arguments[0], value.args[0])
         return value
 
     for node in nodes:

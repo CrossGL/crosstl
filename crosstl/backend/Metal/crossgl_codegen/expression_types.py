@@ -1045,7 +1045,13 @@ class MetalExpressionTypeMixin:
             member_types = self.struct_member_types.get(object_type)
             if not member_types:
                 return None
-            return member_types.get(str(expr.member))
+            member_type = member_types.get(str(expr.member))
+            if member_type and getattr(self, "_alias_use", None) is not None:
+                owner = self.struct_declarations.get(object_type)
+                if owner is not None:
+                    with self._struct_declaration_scope(owner):
+                        return self._bound_declaration_type(member_type)
+            return member_type
         if isinstance(expr, AssignmentNode):
             return self.expression_metal_type(expr.left)
         if isinstance(expr, BinaryOpNode):
@@ -1084,7 +1090,12 @@ class MetalExpressionTypeMixin:
                 return self.metal_pointer_pointee_type_once(
                     self.expression_metal_type(expr.operand)
                 )
-            return self.expression_metal_type(expr.operand)
+            operand_type = self.expression_metal_type(expr.operand)
+            if expr.op in ("-", "~", "+"):
+                operand_info = self.metal_scalar_arithmetic_type_info(operand_type)
+                if operand_info is not None and operand_info[0] == "integer":
+                    return self.promoted_metal_integer_type(operand_info)[0]
+            return operand_type
         if isinstance(expr, CastNode):
             return self.resolve_type_alias(expr.target_type)
         if isinstance(expr, VectorConstructorNode):

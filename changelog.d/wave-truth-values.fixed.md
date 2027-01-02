@@ -1,3 +1,0 @@
-- HLSL output of `if (simd_sum(x))`, `!quad_broadcast(x, 1)`, `bool any = WaveActiveMax(x)` and other uses of a wave operation's number as a condition compares it with zero. Such programs were refused.
-- WGSL output of a vote on a comparison of vectors, `simd_all(all(a == b))`, was refused.
-- WGSL output of `q.commit_bounding_box_intersection(distances[i])` compiles. naga does not evaluate an operand there that reads a buffer.

@@ -5,6 +5,7 @@ from ....translator.semantics.sampler_states import (
     SAMPLER_STATE_CALL_ARGUMENTS,
     canonical_sampler_argument,
 )
+from ....translator.wide_image_types import STORAGE_IMAGE_PREFIXES, narrow_image_name
 from ..gather_components import gather_component
 from ..MetalAst import (
     FunctionCallNode,
@@ -532,7 +533,7 @@ class MetalTextureAccessMixin:
         return bool(mapped_type and "MS" in str(mapped_type))
 
     def scalar_size_resource_type(self, mapped_type):
-        mapped_type = self.resource_classification_type(mapped_type)
+        mapped_type = narrow_image_name(self.resource_classification_type(mapped_type))
         return mapped_type in {
             "sampler1D",
             "isampler1D",
@@ -576,12 +577,14 @@ class MetalTextureAccessMixin:
             if self.is_storage_image_expression(expr.object)
             else "textureSize"
         )
-        multisample = self.is_multisample_resource_type(mapped_type)
+        single_level = self.is_multisample_resource_type(mapped_type) or str(
+            self.resource_classification_type(mapped_type)
+        ).endswith("Buffer")
 
         lod = None
         if (
             query_function == "textureSize"
-            and not multisample
+            and not single_level
             and method != "get_array_size"
         ):
             lod = self.generate_expression(expr.args[0], is_main) if expr.args else "0"
@@ -598,22 +601,23 @@ class MetalTextureAccessMixin:
             "component": components[method],
             "component_count": self.resource_size_component_count(mapped_type),
             "lod": lod,
-            "multisample": multisample,
+            "single_level": single_level,
         }
 
     def resource_size_query_call(self, info, lod=None):
         args = [info["object"]]
-        if info["function"] == "textureSize" and not info["multisample"]:
+        if info["function"] == "textureSize" and not info["single_level"]:
             args.append(lod if lod is not None else info["lod"] or "0")
         return f"{info['function']}({', '.join(args)})"
 
     def resource_size_method_expression(self, expr, is_main=False):
+        """One size as MSL returns it, a ``uint``, where CrossGL's queries return signed integers."""
         info = self.resource_size_query_info(expr, is_main)
         if info is None:
             return None
         size_call = self.resource_size_query_call(info)
         component = info["component"]
-        return f"{size_call}.{component}" if component else size_call
+        return f"uint({size_call}.{component})" if component else f"uint({size_call})"
 
     def texture_size_constructor_expression(self, expr, is_main=False):
         """Render a vector made of one texture's size queries as one query.
@@ -633,7 +637,7 @@ class MetalTextureAccessMixin:
         if any(
             info["object"] != first["object"]
             or info["function"] != first["function"]
-            or info["multisample"] != first["multisample"]
+            or info["single_level"] != first["single_level"]
             for info in infos
         ):
             return None
@@ -658,9 +662,7 @@ class MetalTextureAccessMixin:
 
     def is_storage_image_expression(self, expr):
         mapped_type = self.expression_mapped_type(expr)
-        return bool(
-            mapped_type and str(mapped_type).startswith(("image", "iimage", "uimage"))
-        )
+        return bool(mapped_type and str(mapped_type).startswith(STORAGE_IMAGE_PREFIXES))
 
     def unsupported_storage_texture_sampled_method(self, texture_expr, method, is_main):
         if not self.is_storage_image_expression(texture_expr):
@@ -700,7 +702,7 @@ class MetalTextureAccessMixin:
         if not args:
             return ""
         rendered_args = [self.generate_expression(arg) for arg in args]
-        image_type = self.expression_mapped_type(image_expr)
+        image_type = narrow_image_name(self.expression_mapped_type(image_expr))
         if (
             image_type in {"image1DArray", "iimage1DArray", "uimage1DArray"}
             and len(rendered_args) >= 2

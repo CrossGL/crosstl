@@ -1,3 +1,0 @@
-- A GLSL tessellation control shader with three output points that sets all six levels becomes a triangle hull in HLSL and Slang output when it is translated without its evaluation shader. It became a quad hull.
-- Metal output passes `data[uint(i)]` to an `inout` parameter. It refused an index that calls a conversion or a math function.
-- Metal output writes a triangle hull shader whose `SV_TessFactor` and `SV_InsideTessFactor` arrays have a quad's sizes, as Vulkan allows.

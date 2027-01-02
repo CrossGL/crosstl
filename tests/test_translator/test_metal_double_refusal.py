@@ -1,7 +1,8 @@
 """Metal output never contains a double-precision type.
 
-MSL has no double type (Metal Shading Language Specification, section 2.1), so a program that needs binary64 is
-refused with a typed error instead of being printed with ``double`` values the Metal compiler rejects.
+MSL has no double type (Metal Shading Language Specification, section 2.1), so the values of a program that needs
+binary64 are computed in integers. What is left is refused with a typed error instead of being printed with ``double``
+values the Metal compiler rejects.
 """
 
 from __future__ import annotations
@@ -10,7 +11,8 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.metal_double_refusal import refuse_metal_double_values
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
+
+from .double_values import assert_same_values, has_no_double
 
 COMPUTE = """
 shader Probe {
@@ -49,9 +51,10 @@ def _metal(tmp_path, body):
         "outp[i] = float(double(fin[i]) * 0.1);",
     ),
 )
-def test_double_values_are_refused(tmp_path, body):
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _metal(tmp_path, body)
+def test_double_values_are_computed_in_integers(tmp_path, body):
+    assert has_no_double(_metal(tmp_path, body))
+    buffers = [("f", [1.1, -0.0, 3e30, 1e-40]), ("f", [9.0] * 4)]
+    assert_same_values(tmp_path, COMPUTE.replace("BODY", body), buffers, 4, ".cgl")
 
 
 def test_a_double_equal_to_a_float_is_the_float(tmp_path):

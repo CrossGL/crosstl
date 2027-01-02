@@ -18,7 +18,7 @@ import crosstl
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from tests.conformance import vulkan_resources
 from tests.conformance.runtimes import provision
-from tests.kernel_value_helpers import vulkan_environment
+from tests.kernel_value_helpers import link_workgroup_tile, vulkan_environment
 from tools.coverage import execution, lowering
 
 LOCAL = """shader Probe {
@@ -486,9 +486,17 @@ def test_kernel_pointers_reach_the_memory_they_reach_in_c(tmp_path, target):
     code = crosstl.translate(str(path), backend=target, format_output=False)
     assembly = execution.as_spirv(target, code)
     assert assembly, code
+    if target == "wgsl":
+        assembly = link_workgroup_tile(tmp_path, assembly)
     parts, data, counters, outp = _run(tmp_path, env, assembly, _BUFFERS)
     assert parts[12] == _PARTS[12] + 2.0  # parts[1].pos.x
     assert struct.pack("<f", parts[18]) == struct.pack("<i", 3)  # parts[1].hits[1]
+    # The next field receives an atomic increment through a pointer.
+    before = struct.unpack("<i", struct.pack("<f", _PARTS[19]))[0]
+    assert struct.pack("<f", parts[19]) == struct.pack("<i", before + 4)
+    for index, original in enumerate(_PARTS):
+        if index not in (12, 18, 19):
+            assert parts[index] == original
     assert data == _BUFFERS[1][1]
     assert counters == [2, 5]
     assert outp == [6262.0, 8.0, 1.0, 17533.0]

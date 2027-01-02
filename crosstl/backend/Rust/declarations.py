@@ -179,7 +179,8 @@ class RustDeclarationMixin:
         return_type = self.map_function_return_type(display_return_type)
 
         if struct_name:
-            func_name = f"{self.impl_function_prefix(struct_name)}_{func.name}"
+            method = self.default_method_names.get(id(func), func.name)
+            func_name = f"{self.impl_function_prefix(struct_name)}_{method}"
         else:
             func_name = func.name
 

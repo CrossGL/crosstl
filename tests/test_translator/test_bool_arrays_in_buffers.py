@@ -114,11 +114,13 @@ def test_copies(tmp_path, target):
     assert result[15:23] == [5, 5, 2, 5, 1, 3, 3, 1]
 
 
-# HLSL output cannot pass or store a whole array of a block yet.
-@pytest.mark.parametrize("target", [name for name in TARGETS if name != "directx"])
+@pytest.mark.parametrize("target", TARGETS)
 def test_values_of_calls(tmp_path, target):
     stored = [1, 0, 0] + [0, 0, 3] + [0, 1, 3] + [0, 0, 0, 1] + [0] * 7
-    result = kernel_values(tmp_path, CALLS, target, [("I", stored)], 1, ".comp")[0]
+    buffers = [("I", stored)]
+    result = kernel_values(
+        tmp_path, CALLS, target, buffers, 1, ".comp", dx_layout=target == "directx"
+    )[0]
     #  make: 1 0 1; flip: 0 1 0; then ``b[1]`` and ``list[1].f[0]`` turn.
     want = [5, 2, 0 + 8 * 3, 2 + 5, 2, 2 + 56, 1 + 8 * 3]
     assert result[13:] == want

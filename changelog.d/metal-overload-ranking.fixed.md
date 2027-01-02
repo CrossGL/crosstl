@@ -1,1 +1,0 @@
-- Metal calls choose between overloads as C++ does where function templates share a name: a function that is no template comes before a template, and `vec<T, N> f(vec<T, N>)` before `T f(T)`. The calls silently used the more general template before. Methods called on a value without a name, such as `make(2).at(1.5f)`, find their template overloads too.

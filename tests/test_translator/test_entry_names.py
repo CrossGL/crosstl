@@ -7,6 +7,7 @@ import pytest
 import crosstl
 from crosstl.project import load_project_config, translate_project
 from crosstl.translator import ast as A
+from crosstl.translator import entry_names
 from crosstl.translator.entry_names import SOURCE_NAME, restore_entry_names
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
@@ -231,3 +232,36 @@ def test_only_unique_source_names_can_be_restored_in_a_module():
         == entries[2].annotations[SOURCE_NAME]
         == "compute"
     )
+
+
+def test_a_selection_reads_source_names_once_in_declaration_order(monkeypatch):
+    functions = [
+        A.FunctionNode(name, A.PrimitiveType("void"), [])
+        for name in ("first", "other", "last")
+    ]
+    for function, source in zip(functions, ("compute", "buffer", "compute")):
+        function.annotations[SOURCE_NAME] = source
+    program = A.ShaderNode("Jobs", A.ExecutionModel.COMPUTE_KERNEL, functions=functions)
+    read = entry_names._entries
+    calls = []
+
+    def count(tree):
+        calls.append(tree)
+        return read(tree)
+
+    monkeypatch.setattr(entry_names, "_entries", count)
+    assert entry_names.entry_name(program, ()) == []
+    assert calls == []
+    selection = ("buffer", ["compute", "first"], "unknown", "buffer")
+    assert entry_names.entry_name(program, selection) == [
+        "other",
+        ["first", "first"],
+        "unknown",
+        "other",
+    ]
+    assert calls == [program]
+
+    # The next selection may run on a program with fewer entries.
+    program.functions = functions[1:]
+    assert entry_names.entry_name(program, ["compute", "buffer"]) == ["last", "other"]
+    assert calls == [program, program]

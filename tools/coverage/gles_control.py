@@ -94,11 +94,11 @@ def positions(name):
     return gles_tessellation.CONTROL_POINTS[:width]
 
 
-def evaluation(name):
+def evaluation(name, *, clockwise=False):
     patch = name == "tessellation-patch-output"
     return f"""#version 320 es
 precision highp float;
-layout(triangles, equal_spacing, ccw) in;
+layout(triangles, equal_spacing, {'cw' if clockwise else 'ccw'}) in;
 layout(location = 0) in vec4 outPosition[];
 {'layout(location = 1) patch in vec4 extra;' if patch else ''}
 layout(location = 0) out vec4 levels;

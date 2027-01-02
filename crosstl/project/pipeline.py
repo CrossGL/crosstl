@@ -96,7 +96,10 @@ from crosstl.backend.Metal.identifier_scan import LITERAL_TEXT, SKIPPED_TEXT
 from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
-from crosstl.backend.Metal.library_call_visibility import LibraryCallVisibility
+from crosstl.backend.Metal.library_call_visibility import (
+    LibraryCallVisibility,
+    found_from_global,
+)
 from crosstl.backend.Metal.library_overload_choice import chooses_library_overload
 from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
 from crosstl.backend.Metal.matrix_template_types import spell_matrix_templates
@@ -115,6 +118,10 @@ from crosstl.backend.Metal.parenthesized_receivers import (
 from crosstl.backend.Metal.passed_function_templates import (
     materialize_passed_functions,
 )
+from crosstl.backend.Metal.pending_receiver_structs import (
+    final_member_lowering,
+    keeps_whole_structs,
+)
 from crosstl.backend.Metal.post_member_helpers import (
     lower_members_before_post_member_helpers,
 )
@@ -123,6 +130,7 @@ from crosstl.backend.Metal.simd_group_template_overloads import (
     library_outranks_match,
     overloads_simd_group_function,
 )
+from crosstl.backend.Metal.template_argument_kinds import explicit_arguments_fit
 from crosstl.backend.Metal.template_hiding_objects import (
     rename_template_hiding_objects,
 )
@@ -266,6 +274,7 @@ from crosstl.translator.codegen.entry_selection import (
     wgsl_entry_points,
 )
 from crosstl.translator.codegen.GLSL_codegen import OpenGLSoftwareSubgroupError
+from crosstl.translator.codegen.glsl_lane_queries import import_software_lane_queries
 from crosstl.translator.codegen.host_workgroup_size_ids import is_host_sized_workgroup
 from crosstl.translator.codegen.index_range_contracts import (
     IndexRangeAssertion,
@@ -14960,6 +14969,7 @@ class _MetalTemplateTypeDeclaration:
     span: tuple[int, int]
     location: SourceLocation
     is_functor: bool = False
+    is_partial_specialization: bool = False
 
 
 @dataclass(frozen=True)
@@ -18403,12 +18413,16 @@ def _plain_template_helper_call_sites(
             after = i + len(ident)
             if preprocessor._is_member_identifier_context(source, i):
                 qualified_start = preprocessor._scoped_identifier_start(source, i)
-                qualified_name = re.sub(
-                    r"\s+", "", source[qualified_start:after]
-                ).removeprefix("::")
-                if qualified_name == ident or qualified_name not in templates_by_name:
+                qualified = re.sub(r"\s+", "", source[qualified_start:after])
+                name = qualified.removeprefix("::")
+                if name == ident:
+                    # ``::erfc(x)`` finds what ``using namespace`` brings in too; ``value.erfc(x)`` is a method.
+                    if not qualified.startswith("::") or not found_from_global(
+                        preprocessor, source, templates_by_name[ident]
+                    ):
+                        continue
+                elif name not in templates_by_name:
                     continue
-                name = qualified_name
             elif library_calls and library_calls.means_library(ident, i):
                 continue
             else:
@@ -18851,6 +18865,10 @@ def _infer_plain_template_helper_matches(
 ) -> list[tuple[Any, list[str], list[tuple[str, str, bool]]]]:
     matches: list[tuple[Any, list[str], list[tuple[str, str, bool]]]] = []
     for template in candidate_templates:
+        if not explicit_arguments_fit(
+            preprocessor, template, explicit_template_arguments
+        ):
+            continue
         source_explicit_arguments = tuple(explicit_template_arguments)
         if template_argument_alias_contexts and source_explicit_arguments:
             _aliases, call_position, call_source = template_argument_alias_contexts[0]
@@ -20486,17 +20504,17 @@ def _metal_template_alias_declarations(
     preprocessor: Any,
     source: str,
 ) -> list[_MetalTemplateAliasDeclaration]:
+    if "using" not in source or "template" not in source:
+        return []
     masked = _masked_metal_non_code_text(source)
-    namespace_spans = preprocessor._find_namespace_spans(source)
-    concrete_structs = preprocessor._find_concrete_struct_definitions(source)
+    opening = re.compile(r"\btemplate\s*<")
+    alias = re.compile(r"\s*using\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=")
+    concrete_structs = None
     declarations: list[_MetalTemplateAliasDeclaration] = []
     position = 0
-    while True:
-        match = re.search(r"\btemplate\s*<", masked[position:])
-        if match is None:
-            break
-        start = position + match.start()
-        angle_start = masked.find("<", start)
+    while (match := opening.search(masked, position)) is not None:
+        start = match.start()
+        angle_start = match.end() - 1
         angle_end = preprocessor._find_matching_angle(
             source,
             angle_start,
@@ -20506,15 +20524,11 @@ def _metal_template_alias_declarations(
             continue
 
         declaration_start = angle_end + 1
-        declaration_match = re.match(
-            r"\s*using\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=",
-            masked[declaration_start:],
-            re.DOTALL,
-        )
+        declaration_match = alias.match(masked, declaration_start)
         if declaration_match is None:
             position = declaration_start
             continue
-        equals = declaration_start + declaration_match.end() - 1
+        equals = declaration_match.end() - 1
         semicolon = _metal_statement_semicolon(preprocessor, source, equals + 1)
         if semicolon is None:
             position = declaration_start
@@ -20526,15 +20540,18 @@ def _metal_template_alias_declarations(
         if not parameters or variadic:
             position = semicolon + 1
             continue
+        if concrete_structs is None:
+            namespace_spans = preprocessor._find_namespace_spans(source)
+            concrete_structs = sorted(
+                preprocessor._find_concrete_struct_definitions(source),
+                key=lambda item: item.span[1] - item.span[0],
+            )
         name = declaration_match.group("name")
         namespace = preprocessor._namespace_at(namespace_spans, start)
         owner = next(
             (
                 struct
-                for struct in sorted(
-                    concrete_structs,
-                    key=lambda item: item.span[1] - item.span[0],
-                )
+                for struct in concrete_structs
                 if struct.span[0] <= start < struct.span[1]
             ),
             None,
@@ -21095,24 +21112,20 @@ def _canonicalize_metal_struct_template_aliases(
     preprocessor: Any,
     source: str,
 ) -> str:
-    declarations = [
-        declaration
-        for declaration in _metal_template_alias_declarations(preprocessor, source)
-        if declaration.owner_name is not None
-    ]
-    if not declarations:
-        return source
-
-    working = source
-    for _ in range(len(declarations) + 1):
-        current_declarations = [
+    def member_aliases(text):
+        return [
             declaration
-            for declaration in _metal_template_alias_declarations(
-                preprocessor,
-                working,
-            )
+            for declaration in _metal_template_alias_declarations(preprocessor, text)
             if declaration.owner_name is not None
         ]
+
+    working = source
+    current_declarations = member_aliases(source)
+    if not current_declarations:
+        return source
+    for iteration in range(len(current_declarations) + 1):
+        if iteration:
+            current_declarations = member_aliases(working)
         replacements: list[tuple[int, int, str]] = []
         for reference in _metal_template_alias_reference_matches(
             preprocessor,
@@ -21138,26 +21151,24 @@ def _canonicalize_metal_template_aliases(
     preprocessor: Any,
     source: str,
 ) -> str:
-    declarations = _metal_template_alias_declarations(preprocessor, source)
-    if not declarations:
+    current_declarations = _metal_template_alias_declarations(preprocessor, source)
+    if not current_declarations:
         return source
 
     working = source
     seen_sources: set[str] = set()
-    for _ in range(len(declarations) + 1):
-        if working in seen_sources:
+    limit = len(current_declarations) + 1
+    while True:
+        # The last version of the source determines which aliases are
+        # still live, even if expansion stopped at a cycle or the limit.
+        references = _metal_template_alias_reference_matches(
+            preprocessor, working, current_declarations
+        )
+        if working in seen_sources or len(seen_sources) >= limit:
             break
         seen_sources.add(working)
-        current_declarations = _metal_template_alias_declarations(
-            preprocessor,
-            working,
-        )
         replacements: list[tuple[int, int, str]] = []
-        for reference in _metal_template_alias_reference_matches(
-            preprocessor,
-            working,
-            current_declarations,
-        ):
+        for reference in references:
             if not reference.target_is_visible:
                 continue
             replacement = _metal_template_alias_reference_replacement(
@@ -21171,20 +21182,14 @@ def _canonicalize_metal_template_aliases(
             break
         working = preprocessor._apply_text_replacements(working, replacements)
 
-    current_declarations = _metal_template_alias_declarations(preprocessor, working)
+        current_declarations = _metal_template_alias_declarations(preprocessor, working)
+
     declaration_counts = Counter(
         declaration.qualified_name for declaration in current_declarations
     )
     live_aliases = {name for name, count in declaration_counts.items() if count > 1}
     live_aliases.update(
-        {
-            reference.declaration.qualified_name
-            for reference in _metal_template_alias_reference_matches(
-                preprocessor,
-                working,
-                current_declarations,
-            )
-        }
+        reference.declaration.qualified_name for reference in references
     )
     if live_aliases:
         changed = True
@@ -21819,10 +21824,26 @@ def _metal_template_type_declarations(
                 span=(start, end),
                 location=location,
                 is_functor=re.search(r"\boperator\s*\(\s*\)", body) is not None,
+                is_partial_specialization=re.match(
+                    r"\s*<", header[declaration_match.end() :]
+                )
+                is not None,
             )
         )
         pos = max(end, declaration_start + 1)
     return declarations
+
+
+def _metal_template_types_by_name(
+    declarations: Iterable[_MetalTemplateTypeDeclaration],
+) -> dict[str, _MetalTemplateTypeDeclaration]:
+    """The declaration that says which arguments each name takes: a partial specialization has other parameters."""
+    by_name: dict[str, _MetalTemplateTypeDeclaration] = {}
+    for declaration in declarations:
+        if declaration.is_partial_specialization and declaration.name in by_name:
+            continue
+        by_name[declaration.name] = declaration
+    return by_name
 
 
 def _source_offset_in_spans(offset: int, spans: Sequence[tuple[int, int]]) -> bool:
@@ -21924,9 +21945,7 @@ def _unresolved_metal_template_type_records(
     if not declarations:
         return []
 
-    declarations_by_name = {
-        declaration.name: declaration for declaration in declarations
-    }
+    declarations_by_name = _metal_template_types_by_name(declarations)
     template_parameter_names = {
         parameter
         for declaration in declarations
@@ -22167,7 +22186,7 @@ def _metal_prune_unused_placeholder_concrete_structs(
     except Exception:  # noqa: BLE001
         return source
 
-    replacements: list[tuple[int, int, str]] = []
+    candidates: list[tuple[str, int, int]] = []
     for struct in structs:
         name = str(getattr(struct, "name", ""))
         if "_" not in name:
@@ -22186,14 +22205,25 @@ def _metal_prune_unused_placeholder_concrete_structs(
         if source[span_end - 1] != ";":
             # The definition also declares a name: ``typedef struct _Ray {...} Ray;``.
             continue
-        outside_definition = (
-            source[:span_start]
-            + (" " * max(span_end - span_start, 0))
-            + source[span_end:]
-        )
-        if re.search(rf"\b{re.escape(name)}\b", outside_definition):
-            continue
-        replacements.append((span_start, span_end, ""))
+        candidates.append((name, span_start, span_end))
+
+    if not candidates:
+        return source
+    # A self-reference does not keep a placeholder alive. The first and last
+    # occurrences suffice to check whether any use lies outside each definition,
+    # even when two namespaces declare the same name.
+    names = any_name(name for name, _, _ in candidates)
+    first: dict[str, int] = {}
+    last: dict[str, int] = {}
+    for match in re.finditer(rf"\b(?:{names})\b", source):
+        name = match.group()
+        first.setdefault(name, match.start())
+        last[name] = match.end()
+    replacements = [
+        (start, end, "")
+        for name, start, end in candidates
+        if first.get(name, start) >= start and last.get(name, end) <= end
+    ]
 
     if not replacements:
         return source
@@ -22317,9 +22347,7 @@ def _unresolved_metal_standalone_template_type_records(
     declared_template_type_names = {
         declaration.name for declaration in template_type_declarations
     }
-    declarations_by_name = {
-        declaration.name: declaration for declaration in template_type_declarations
-    }
+    declarations_by_name = _metal_template_types_by_name(template_type_declarations)
     concrete_type_names = _metal_concrete_type_names(preprocessor, source)
     declared_type_names = DeclaredTypeNames(
         preprocessor, source, _masked_metal_non_code_text(source), template_spans
@@ -22568,9 +22596,7 @@ def _unmaterialized_metal_template_functor_records(
     if not declarations:
         return []
 
-    declarations_by_name = {
-        declaration.name: declaration for declaration in declarations
-    }
+    declarations_by_name = _metal_template_types_by_name(declarations)
     names_pattern = any_name(sorted(declarations_by_name, key=len, reverse=True))
     if not names_pattern:
         return []
@@ -23701,10 +23727,12 @@ def _project_template_materialization_for_artifact(
     qualified_call_names = _template_names_with_qualified_calls(
         preprocessor, materialized, remaining_templates
     )
+    # A template that a call still names, for want of the type of an argument such as `p.radius`, stays for the passes
+    # after member lowering.
     explicitly_materialized_names = {
         *explicit_template_names,
         *inferred_plain_template_names,
-    } - qualified_call_names
+    } - (qualified_call_names | reachable_template_names)
     structure_call_names = templates_called_by_structures(
         preprocessor, materialized, remaining_templates
     )
@@ -24058,6 +24086,7 @@ def _project_template_materialization_for_artifact(
         **post_member_materialized_names,
     }
     late_materialized_template_names: set[str] = set()
+    every_struct_lowered = False
     while True:
         (
             materialized,
@@ -24075,7 +24104,18 @@ def _project_template_materialization_for_artifact(
         specializations.extend(late_helper_specializations)
         late_materialized_template_names |= set(late_template_names)
         if not late_helper_specializations:
-            break
+            if every_struct_lowered or not keeps_whole_structs(
+                preprocessor, materialized
+            ):
+                break
+            # A call that no type could be found for kept structures whole. It can have one once the members that its
+            # arguments call are functions, as `scale.more().get(1)` has in `repeat(scale.more().get(1), negate)`.
+            every_struct_lowered = True
+            with final_member_lowering(preprocessor):
+                materialized = _lower_metal_struct_members_with_generated_aliases(
+                    preprocessor, materialized, work_budget=explicit_work_budget
+                )
+            continue
         # A late helper body can still spell struct template-ids
         # (``device S<uchar>*``, ``Op op;``). Bind them to concrete structs and
         # lower the members those structs bring, such as a functor call. A
@@ -24088,9 +24128,11 @@ def _project_template_materialization_for_artifact(
             work_budget=explicit_work_budget,
             prematerialize=True,
         )
-        if materialized == with_late_helpers:
-            break
         late_known_materializations.update(late_materialized_names)
+        if materialized == with_late_helpers and (
+            every_struct_lowered or not keeps_whole_structs(preprocessor, materialized)
+        ):
+            break
     removable_template_names = {
         *deferred_constexpr_template_names,
         *late_materialized_template_names,
@@ -24225,6 +24267,7 @@ def _project_template_materialization_for_artifact(
         and not stripped_diagnostic_helpers
         and len(source_instantiations) == len(all_source_instantiations)
         and not dropped_unused_callers
+        and not constrained_instantiations(preprocessor)
     ):
         return None
     # The source is parsed without preprocessing, so the materialized return-type enablers are folded to the
@@ -26950,22 +26993,38 @@ def _specialization_source_attributes(
     return sorted(attributes, key=lambda attribute: attribute[0])
 
 
+def _specialization_source_statements(source: str) -> list[tuple[int, str]]:
+    """Collect candidate statements once, including the tail of long statements."""
+    statements: list[tuple[int, str]] = []
+    start = 0
+    marker = re.compile(r"constant", re.IGNORECASE)
+    for delimiter in re.finditer(r"[;{}]", source):
+        end = delimiter.start()
+        # Keep the previous 4096-character window before each semicolon.
+        begin = max(start, end - 4096)
+        start = end + 1
+        if delimiter[0] == ";" and marker.search(source, begin, start):
+            statements.append((begin, source[begin:start]))
+    return statements
+
+
 def _specialization_statement_source(
     unit: ProjectTranslationUnit,
     source: str,
+    statements: Sequence[tuple[int, str]],
     *,
     name: str,
     used_offsets: set[int],
 ) -> _ProjectSpecializationSource:
     identifier = re.compile(rf"\b{re.escape(name)}\b")
-    for statement in re.finditer(r"[^;{}]{0,4096};", source, re.DOTALL):
-        if not identifier.search(statement.group(0)):
+    for start, statement in statements:
+        if not identifier.search(statement):
             continue
-        source_attributes = _specialization_source_attributes(statement.group(0))
+        source_attributes = _specialization_source_attributes(statement)
         if not source_attributes:
             continue
         first_start, first_end, _attribute, _spelling = source_attributes[0]
-        offset = statement.start() + first_start
+        offset = start + first_start
         if offset in used_offsets:
             continue
         used_offsets.add(offset)
@@ -27084,15 +27143,19 @@ def _project_specialization_declarations(
 ) -> tuple[list[_ProjectSpecializationDeclaration], list[ProjectDiagnostic]]:
     declarations: list[_ProjectSpecializationDeclaration] = []
     diagnostics: list[ProjectDiagnostic] = []
+    statements = None
     used_offsets: set[int] = set()
     for node, default_value, has_default in _specialization_ast_declaration_items(ast):
         attributes = _specialization_attribute_records(node)
         if not attributes:
             continue
         name = str(getattr(node, "name"))
+        if statements is None:
+            statements = _specialization_source_statements(source)
         source_context = _specialization_statement_source(
             unit,
             source,
+            statements,
             name=name,
             used_offsets=used_offsets,
         )
@@ -28236,6 +28299,11 @@ def _crossgl_ast_for_project_target(
     ).hexdigest()
     if imported_only:
         return ast
+    if (
+        source_backend == target == "opengl"
+        and source_options.get(SOFTWARE_SUBGROUP_WIDTH_SOURCE_OPTION) is not None
+    ):
+        import_software_lane_queries(ast, intermediate)
     link_sources(
         ast, input_path, split_linked_sources(source_options)[0], target, load=None
     )
@@ -28451,8 +28519,10 @@ def _project_workgroup_execution_metadata(
     if (
         configured_size is not None
         and configured_provenance is not None
-        and selected_entry_point is None
-        and len(source_entry_points) > 1
+        and (
+            target == "metal"
+            or (selected_entry_point is None and len(source_entry_points) > 1)
+        )
     ):
         materialized_execution = _project_materialized_workgroup_execution_metadata(
             ast=ast,
@@ -29231,7 +29301,7 @@ def _validate_project_workgroup_target_output(
         for entry in _record_sequence(execution.get("entryPoints"))
         if isinstance(entry, Mapping) and "workgroupSize" in entry
     ]
-    if execution_entries:
+    if execution_entries or (target == "metal" and "workgroupSize" in execution):
         expected_by_target = {
             str(entry.get("targetEntryPoint")): tuple(
                 entry.get("targetWorkgroupSize", entry.get("workgroupSize", ()))
@@ -29248,9 +29318,15 @@ def _validate_project_workgroup_target_output(
                 and entry_point.get("stage") == "compute"
                 and _is_non_empty_string(entry_point.get("name"))
             ]
-            if len(reflected_names) != len(set(reflected_names)) or set(
-                reflected_names
-            ) != set(expected_by_target):
+            # For a shared size the host launches every emitted compute kernel
+            # with the same dimensions. Names can change (main -> kernel_main).
+            if execution_entries:
+                matches = len(expected_by_target) == len(execution_entries) and set(
+                    reflected_names
+                ) == set(expected_by_target)
+            else:
+                matches = len(reflected_names) == len(execution["sourceEntryPoints"])
+            if not matches or len(reflected_names) != len(set(reflected_names)):
                 raise ProjectWorkgroupSizeError(
                     "Generated Metal entries do not match the host-dispatch "
                     "workgroup contract.",
@@ -30820,6 +30896,11 @@ def _translate_project_impl(
                         or (
                             target in WORKGROUP_SIZE_RULE_TARGETS
                             and configured_workgroup_rule
+                        )
+                        or (
+                            target == "metal"
+                            and _configured_workgroup_size(config, variant)[0]
+                            is not None
                         )
                     )
                     configured_subgroup = translation_job.configured_subgroup
@@ -34461,14 +34542,33 @@ def _runtime_manifest_execution_host_interface(
     host_interface: Mapping[str, Any] | None,
 ) -> Mapping[str, Any] | None:
     target = artifact.get("target")
-    if target not in SUBGROUP_WIDTH_SPECIALIZATION_TARGETS or not isinstance(
-        host_interface, Mapping
-    ):
-        return host_interface
     execution = artifact.get("execution")
-    execution_entries = (
-        execution.get("entryPoints") if isinstance(execution, Mapping) else None
-    )
+    if not isinstance(host_interface, Mapping) or not isinstance(execution, Mapping):
+        return host_interface
+    execution_entries = execution.get("entryPoints")
+    if target == "metal":
+        # A Metal workgroup size is a host contract, absent from shader
+        # reflection. Attach it only to the corresponding compute kernels.
+        sizes = {
+            entry["targetEntryPoint"]: entry["workgroupSize"]
+            for entry in _record_sequence(execution_entries)
+            if isinstance(entry, Mapping)
+            and _is_non_empty_string(entry.get("targetEntryPoint"))
+            and "workgroupSize" in entry
+        }
+        entries = _runtime_manifest_entry_points(host_interface)
+        for entry in entries:
+            if entry.get("stage") != "compute":
+                continue
+            size = sizes.get(entry.get("name"), execution.get("workgroupSize"))
+            if isinstance(size, list):
+                entry["executionConfig"] = {
+                    **(entry.get("executionConfig") or {}),
+                    "workgroupSize": list(size),
+                }
+        return {**host_interface, "entryPoints": entries}
+    if target not in SUBGROUP_WIDTH_SPECIALIZATION_TARGETS:
+        return host_interface
     if not isinstance(execution_entries, list) or not execution_entries:
         return host_interface
 

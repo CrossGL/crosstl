@@ -37,6 +37,44 @@ def test_linux_checks_the_webgpu_comparator_after_installing_its_tools():
     }
 
 
+def test_rust_matrix_installs_both_drivers_and_draws_before_measuring():
+    workflow = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    rust = workflow["jobs"]["rust"]
+    steps = rust["steps"]
+    vulkan = _step(rust, "Install Mesa lavapipe")
+    egl = _step(rust, "Install Mesa llvmpipe for the matrix")
+    check = _step(rust, "Check Rust and OpenGL ES viewport readbacks")
+    measure = _step(rust, "Measure the translation matrix")
+    assert (
+        steps.index(vulkan)
+        < steps.index(egl)
+        < steps.index(check)
+        < steps.index(measure)
+    )
+    assert {"libvulkan-dev", "mesa-vulkan-drivers"} <= set(
+        vulkan["with"]["packages"].split()
+    )
+    assert egl["uses"] == "./.github/actions/apt-install"
+    assert {"libegl1", "libegl-mesa0", "libgl1", "libgl1-mesa-dri"} <= set(
+        egl["with"]["packages"].split()
+    )
+    for step in (egl, check):
+        assert step["if"] == measure["if"]
+        assert not step.get("continue-on-error")
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    assert check["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
+    assert shlex.split(check["run"]) == [
+        "python",
+        "-m",
+        "tools.pytest_required",
+        "-q",
+        "-rs",
+        "tests/coverage/test_gles_viewport_pairs.py::test_rust_and_es_draw_both_viewports",
+    ]
+
+
 def test_rust_matrix_runs_the_wgsl_reference_and_checks_a_mutated_translation():
     workflow = yaml.safe_load(
         WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
@@ -143,7 +181,8 @@ def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
         )
         for language in ("hlsl", "slang", "wgsl")
     } | {
-        "tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result"
+        "tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result",
+        "tests/coverage/test_comparison_masks.py::test_hlsl_wrong_operator_requires_a_good_reference",
     }
 
 
@@ -254,14 +293,21 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
     assert command[:3] == ["python", "-m", "tools.pytest_required"]
     assert {arg for arg in command if arg.startswith("tests/")} == {
         "tests/test_translator/test_metal_double_addition.py::test_addition_on_metal",
+        "tests/test_translator/test_metal_double_word_kernels.py::test_word_kernels_on_metal",
+        "tests/test_translator/test_metal_double_word_values.py::test_word_values_on_metal",
+        "tests/test_translator/test_metal_double_trig.py::test_sine_and_cosine_on_metal",
         "tests/test_translator/test_metal_double_minmax.py::test_minmax_on_metal",
         "tests/test_translator/test_cuda_qualified_float_arguments.py::test_narrowed_bounds_on_metal",
         "tests/test_translator/test_metal_double_pool.py::test_pool_on_metal",
         "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
         "tests/test_translator/test_metal_double_overloads.py::test_metal_selected_overload",
+        "tests/test_translator/test_storage_image_overloads.py::test_forwarding_images_compiles_on_metal",
+        "tests/test_translator/test_metal_threadgroup_helpers.py::test_shared_tile_values_on_metal",
         "tests/test_translator/test_metal_vector_component_casts.py::test_vector_component_references_on_metal",
         "tests/test_translator/test_metal_reference_overload_types.py::test_reference_overloads_on_metal",
+        "tests/test_translator/test_metal_reference_overload_types.py::test_mixed_reference_overloads_on_metal",
         "tests/test_translator/test_metal_double_comparisons.py::test_metal_comparisons",
+        "tests/test_backend/test_GLSL/test_tensor_buffers.py::test_read_and_write_dense_tensor_on_metal",
         "tests/test_translator/test_metal_scaled_indices.py::test_scaled_indices_on_metal",
         "tests/test_translator/test_metal_double_padding.py::test_zero_padding_on_metal",
         "tests/test_translator/test_metal_double_conversions.py::test_metal_conversions",
@@ -270,6 +316,8 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
         "tests/test_translator/test_metal_integer_reciprocals.py::test_integer_reciprocal_on_metal",
         "tests/test_translator/test_metal_double_float_casts.py::test_fp8_double_boundaries_on_metal",
         "tests/test_translator/test_metal_bound_array_widths.py::test_reverse_six_elements_without_touching_padding",
+        "tests/test_translator/test_metal_array_list_assignment.py::test_array_list_assignment_on_metal",
+        "tests/test_translator/test_metal_entry_argument_tables.py::test_entry_argument_types_on_metal",
     }
 
 
@@ -390,9 +438,29 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     check = _step(job, "Check texture, image and counter readbacks on Mesa")
     samplers = _step(job, "Check OpenCL C samplers on PoCL and lavapipe")
     wgsl = _step(job, "Validate WGSL round trips and storage blocks")
+    distances = _step(job, "Check closest-hit distances and ray vectors on lavapipe")
+    flags = _step(job, "Check incoming ray flags on lavapipe")
+    indices = _step(job, "Check closest-hit indices on lavapipe")
+    grid = _step(job, "Check ray dispatch coordinates on lavapipe")
+    triangles = _step(job, "Check triangle hit stages on lavapipe")
+    triangle_io = _step(job, "Check GLSL and SPIR-V triangle stages on lavapipe")
     assert job["steps"].index(check) < job["steps"].index(samplers)
     assert job["steps"].index(samplers) < job["steps"].index(wgsl)
+    assert job["steps"].index(wgsl) < job["steps"].index(distances)
+    assert job["steps"].index(distances) < job["steps"].index(flags)
+    assert job["steps"].index(flags) < job["steps"].index(indices)
+    assert job["steps"].index(indices) < job["steps"].index(grid)
+    assert job["steps"].index(grid) < job["steps"].index(triangles)
+    assert job["steps"].index(triangles) < job["steps"].index(triangle_io)
     before = job["steps"][: job["steps"].index(check)]
+    # The HLSL dimension check loads the WGSL arrayLength feature offline.
+    assert any(
+        step.get("uses") == "./.github/actions/coverage-sources" for step in before
+    )
+    assert (
+        check["env"]["CROSSTL_COVERAGE_CACHE"]
+        == _step(job, "Measure coverage")["env"]["CROSSTL_COVERAGE_CACHE"]
+    )
     assert any(
         step.get("uses", "").startswith("actions/upload-artifact@")
         and step["with"]["name"] == "coverage-linux"
@@ -414,13 +482,32 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
             step for step in before if step.get("uses") == f"./.github/actions/{action}"
         )
         assert provision.get("if", check["if"]) == check["if"]
-    for step in (check, samplers, wgsl):
+    for step in (
+        check,
+        samplers,
+        wgsl,
+        distances,
+        flags,
+        indices,
+        grid,
+        triangles,
+        triangle_io,
+    ):
         assert (
             step["if"]
             == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
         )
         assert not step.get("continue-on-error")
-    for step in (check, samplers):
+    for step in (
+        check,
+        samplers,
+        distances,
+        flags,
+        indices,
+        grid,
+        triangles,
+        triangle_io,
+    ):
         assert step["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
         assert step["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
     required = ["python", "-m", "tools.pytest_required", "-q", "-rs"]
@@ -429,6 +516,9 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe",
         "tests/conformance/test_glsl_resources.py::test_llvmpipe_compares_storage_writes",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_every_pixel",
+        "tests/coverage/test_vulkan_clip.py::test_clip_checks_both_components_and_depth_on_lavapipe",
+        "tests/coverage/test_vulkan_helper_lane.py::test_slang_helper_call_exposes_each_axis_on_lavapipe",
+        "tests/coverage/test_vulkan_fragments.py::test_storing_the_clear_color_cannot_pass_as_discard",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_point_coordinates",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_keeps_each_sample",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_routes_both_halves",
@@ -437,10 +527,19 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/coverage/test_vulkan_geometry.py::test_geometry_positions_match_a_verified_reference",
         "tests/conformance/test_vulkan_patches.py::test_each_patch_has_one_observable_triangle",
         "tests/coverage/test_vulkan_tessellation.py::test_compare_positions_before_clipping",
+        "tests/conformance/test_vulkan_patches.py::test_full_input_patch_still_emits_three_points",
+        "tests/coverage/test_vulkan_control.py::test_native_patch_values_are_the_first_gate",
+        "tests/conformance/test_vulkan_mesh.py::test_mesh_triangle_observes_only_three_front_pixels",
+        "tests/coverage/test_vulkan_mesh.py::test_mesh_triangle_requires_verified_pixels",
+        "tests/coverage/test_vulkan_hit_kind.py::test_hit_kind_checks_both_reports_and_the_masked_miss",
         "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",
         "tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl",
+        "tests/coverage/test_hlsl_texels.py::test_vulkan_typed_texels_require_a_valid_native_readback",
+        "tests/coverage/test_hlsl_buffer_reads.py::test_read_every_typed_texel_on_lavapipe",
+        "tests/coverage/test_hlsl_byte_reads.py::test_hlsl_byte_loads_follow_the_supplied_address_on_lavapipe",
+        "tests/coverage/test_hlsl_dimensions.py::test_hlsl_buffer_dimensions_on_lavapipe",
         "tests/coverage/test_wgsl_output.py::test_specialization_matches_the_wgsl_result_and_detects_a_changed_sum",
         "tests/coverage/test_wgsl_output.py::test_rust_barrier_rejects_a_wgsl_read_of_the_writers_own_word",
         "tests/test_translator/test_private_view_writes.py",
@@ -460,4 +559,35 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/test_backend/test_WGSL/test_importer.py",
         "tests/test_backend/test_WGSL/test_several_entries.py",
         "tests/test_backend/test_WGSL/test_storage_blocks.py",
+    ]
+    assert distances["timeout-minutes"] == 4
+    assert distances["run"].split() == [
+        *required,
+        "tests/coverage/test_vulkan_hit_distances.py",
+        "tests/coverage/test_vulkan_hit_vectors.py",
+    ]
+    assert flags["timeout-minutes"] == 2
+    assert flags["run"].split() == [
+        *required,
+        "tests/coverage/test_vulkan_hit_flags.py",
+    ]
+    assert indices["timeout-minutes"] == 4
+    assert indices["run"].split() == [
+        *required,
+        "tests/coverage/test_vulkan_hit_indices.py",
+    ]
+    assert grid["timeout-minutes"] == 3
+    assert grid["run"].split() == [
+        *required,
+        "tests/coverage/test_vulkan_hit_grid.py",
+    ]
+    assert triangles["timeout-minutes"] == 3
+    assert triangles["run"].split() == [
+        *required,
+        "tests/coverage/test_vulkan_triangle_hits.py",
+    ]
+    assert triangle_io["timeout-minutes"] == 3
+    assert triangle_io["run"].split() == [
+        *required,
+        "tests/coverage/test_vulkan_triangle_io.py",
     ]

@@ -1,0 +1,1 @@
+Compare seven GLSL ES derivative and texture functions with their WebGL 2 translations. Check the original fragment colors, the computed values and separate nonzero gradients and texel offsets on both drivers.

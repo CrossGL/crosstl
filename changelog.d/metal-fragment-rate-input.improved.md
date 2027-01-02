@@ -1,1 +1,0 @@
-Metal output explains how to provide a fragment shading rate from the host for shaders that read `gl_ShadingRateEXT`, `SV_ShadingRate` or SPIR-V `ShadingRateKHR`. An explicit location or user key cannot turn this input into an interpolated varying (#5745).

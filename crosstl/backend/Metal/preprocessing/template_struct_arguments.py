@@ -92,46 +92,18 @@ class MetalTemplateStructArgumentMixin:
                     )
                     for argument in arguments
                 ]
-                matching_partials: List[Tuple[_MetalTemplateStruct, Dict[str, str]]] = (
-                    []
+                (
+                    matching_partials,
+                    matching_patterns,
+                    has_unmaterializable_partial,
+                ) = self._match_partial_struct_candidates(
+                    partial_specializations.get(name, ()),
+                    partial_match_arguments,
+                    type_aliases,
+                    code=source_code,
+                    position=source_position,
+                    allow_unqualified_remove_cv_t=allow_unqualified_remove_cv_t,
                 )
-                matching_patterns: List[List[str]] = []
-                has_unmaterializable_partial = False
-                for (
-                    partial_template,
-                    specialization_arguments,
-                ) in partial_specializations.get(name, []):
-                    canonical_specialization_arguments = [
-                        self._canonical_partial_struct_specialization_pattern(
-                            partial_template,
-                            argument,
-                            type_aliases,
-                            allow_unqualified_remove_cv_t=(
-                                allow_unqualified_remove_cv_t
-                            ),
-                        )
-                        for argument in specialization_arguments
-                    ]
-                    if not self._template_arguments_may_match_partial_struct_specialization(
-                        partial_template,
-                        canonical_specialization_arguments,
-                        partial_match_arguments,
-                        code=source_code,
-                        position=source_position,
-                    ):
-                        continue
-                    bindings = self._partial_struct_specialization_bindings(
-                        partial_template,
-                        canonical_specialization_arguments,
-                        partial_match_arguments,
-                        code=source_code,
-                        position=source_position,
-                    )
-                    if bindings is None:
-                        has_unmaterializable_partial = True
-                    else:
-                        matching_partials.append((partial_template, bindings))
-                        matching_patterns.append(canonical_specialization_arguments)
                 matching_partials = self._most_specialized_struct_partials(
                     name,
                     arguments,
@@ -270,6 +242,8 @@ class MetalTemplateStructArgumentMixin:
     def _substitute_template_argument_static_constants(
         self, argument: str, constants: Dict[str, str]
     ) -> str:
+        if type(constants) is dict and not constants and type(argument) is str:
+            return argument.strip()
         result: List[str] = []
         i = 0
         while i < len(argument):
@@ -362,33 +336,52 @@ class MetalTemplateStructArgumentMixin:
             dependent_identifiers=parameters,
         )
 
-    def _template_arguments_may_match_partial_struct_specialization(
+    def _match_partial_struct_candidates(
         self,
-        template: _MetalTemplateStruct,
-        specialization_arguments: List[str],
-        concrete_arguments: List[str],
+        candidates: Sequence[Tuple[_MetalTemplateStruct, List[str]]],
+        arguments: List[str],
+        type_aliases: Dict[str, List[_MetalTypeAliasBinding]],
         *,
         code: str,
         position: int,
-    ) -> bool:
-        parameter_names = set(template.template_parameters)
-        if template.variadic_template_parameters:
-            return self._template_trait_variadic_specialization_may_match(
-                tuple(specialization_arguments),
-                concrete_arguments,
-                parameter_names,
-                template.variadic_template_parameters,
+        allow_unqualified_remove_cv_t: bool,
+    ) -> Tuple[
+        List[Tuple[_MetalTemplateStruct, Dict[str, str]]], List[List[str]], bool
+    ]:
+        """Return the viable partials, their ordering patterns and any possible pack match.
+
+        A binding already establishes viability for a fixed parameter list. A pack may
+        match without bindings we can materialize, so it must still block the primary.
+        """
+        matches = []
+        patterns = []
+        possible_pack = False
+        for template, declared in candidates:
+            pattern = [
+                self._canonical_partial_struct_specialization_pattern(
+                    template,
+                    text,
+                    type_aliases,
+                    allow_unqualified_remove_cv_t=allow_unqualified_remove_cv_t,
+                )
+                for text in declared
+            ]
+            if template.variadic_template_parameters:
+                if self._template_trait_variadic_specialization_may_match(
+                    tuple(pattern),
+                    arguments,
+                    set(template.template_parameters),
+                    template.variadic_template_parameters,
+                ):
+                    possible_pack = True
+                continue
+            bindings = self._partial_struct_specialization_bindings(
+                template, pattern, arguments, code=code, position=position
             )
-        return (
-            self._partial_struct_specialization_bindings(
-                template,
-                specialization_arguments,
-                concrete_arguments,
-                code=code,
-                position=position,
-            )
-            is not None
-        )
+            if bindings is not None:
+                matches.append((template, bindings))
+                patterns.append(pattern)
+        return matches, patterns, possible_pack
 
     @staticmethod
     def _equivalent_template_boolean_literals(left: str, right: str) -> bool:

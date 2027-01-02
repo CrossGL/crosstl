@@ -93,6 +93,8 @@ class _IntegerDots(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
         self.target, self.uses_helpers = target, target in _HELPER_TARGETS
+        # The GLSL generator's own form is for 32-bit integers.
+        self.uses_wide_helpers = self.uses_helpers or target == "opengl"
         self.needed: set[HubType] = set()
         self.rewritten = 0
 
@@ -125,7 +127,7 @@ class _IntegerDots(ScopedWalker):
                 # ``arguments`` and its ``args`` alias share one list.
                 node.arguments[index] = call(vector, [arguments[index]])
         node.annotations["cgl_rule_type"] = common.scalar
-        if self.uses_helpers:
+        if self.uses_wide_helpers if common.bits == 64 else self.uses_helpers:
             self.needed.add(common)
             node.function = node.name = A.IdentifierNode(_helper_name(common))
         self.rewritten += 1

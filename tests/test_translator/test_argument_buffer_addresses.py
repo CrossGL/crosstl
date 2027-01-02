@@ -254,3 +254,50 @@ def test_writable_depth_and_half_textures_behind_addresses(tmp_path, target):
     if validators.available(language):
         verdict = validators.validate(language, code, "fragment")
         assert verdict.accepted, verdict.log
+
+
+def test_varying_location_macros_leave_compute_addresses_visible(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Vertex { float4 position [[position]]; float2 uv; };
+vertex Vertex point(uint i [[vertex_id]]) {
+    Vertex outp;
+    outp.position = float4(float(i), 0.0, 0.0, 1.0);
+    outp.uv = float2(1.0, 2.0);
+    return outp;
+}
+fragment float4 pixel(Vertex inpt [[stage_in]]) {
+    return float4(inpt.uv, 0.0, 1.0);
+}
+struct Resources { device float3* positions; device uchar* flags; constant Resources* next; };
+kernel void read(constant Resources* data [[buffer(0)]], device float* dest [[buffer(1)]]) {
+    dest[0] = data->next->positions[1].x + float(data->next->flags[0]);
+}
+"""
+    code = _translate(tmp_path, source, "opengl")
+    assert "CROSSGL_LOCATION(" in code
+    header = code.split("#if defined(GL_SPIRV)", 1)[0]
+    assert "#extension GL_EXT_shader_8bit_storage : require" in header
+    assert "buffer cgl_memory_uint8_1 " in header
+    assert "buffer cgl_memory_uint64_t_8 " in header
+    if compiler := validators.command("glslangValidator"):
+        path = tmp_path / "stages.glsl"
+        path.write_text(code)
+        for stage in ("vert", "frag", "comp"):
+            binary = tmp_path / f"{stage}.spv"
+            run = subprocess.run(
+                [
+                    *compiler,
+                    "--target-env",
+                    "vulkan1.2",
+                    "-S",
+                    stage,
+                    str(path),
+                    "-o",
+                    str(binary),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert run.returncode == 0, run.stdout + run.stderr

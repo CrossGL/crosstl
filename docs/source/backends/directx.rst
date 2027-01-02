@@ -99,6 +99,11 @@ reads ``gl_VertexID`` alone because WebGL 2 draws take no base vertex. OpenGL ES
 and WGSL draws can have one that their shaders cannot read, so output for them
 refuses it.
 
+Texture lookups through a sampler that return integers (Metal's
+``texture2d<uint>.sample``, GLSL's ``usampler2D``) need Shader Model 6.7, so
+compile such a shader with ``ps_6_7`` or later. Reading texels by their
+coordinates has no such limit.
+
 A shader whose draws all have a zero base vertex can declare so with
 ``source_options={"zero_base_vertex": True}``. ``SV_VertexID`` then imports as
 ``gl_VertexID``, which every target, OpenGL ES and WGSL included, can express.
@@ -149,6 +154,22 @@ determined at runtime. The translated shader uses the same index for the
 image and its sampler, including nonuniform indices. Evaluate an index with
 side effects in a local variable before sampling. CrossTL diagnoses such
 indices when duplicating them would evaluate them twice.
+
+Combined descriptor arrays in HLSL input
+-----------------------------------------
+
+HLSL written for DXC's SPIR-V target can place an array of three images at
+``t4``, its three samplers at ``s4`` and a structured buffer at ``t5``. Vulkan
+uses one binding for the array. Direct3D reserves ``t4`` through ``t6``.
+
+For shaders with a Vulkan specialization constant, CrossTL recognizes this
+layout when the arrays share a register number and space, have the same
+length and are sampled together at the same index. SPIR-V keeps both arrays
+at binding 4. GLSL combines the image and sampler and keeps the buffer at
+binding 5. For Direct3D, bind the buffer to the register on its generated
+declaration. CrossTL skips occupied registers and records the original
+Vulkan slot alongside the new one, for example ``register(t7) /* Vulkan set
+0 binding 5 */``. Ordinary overlapping Direct3D registers remain an error.
 
 Point sprites in HLSL for Vulkan
 ---------------------------------
@@ -233,10 +254,19 @@ referenced buffers alive, in bounds and aligned as declared by the source.
 The generated HLSL uses DXC's ``vk::RawBufferLoad`` and ``vk::RawBufferStore``
 with a byte address and the alignment guaranteed at that offset. Compile
 with ``-spirv -fspv-target-env=vulkan1.2``. Aggregate accesses follow the
-declared member offsets and array and matrix strides. The profile rejects
-atomics through a buffer reference, coherent or volatile accesses and
-8-bit or 16-bit elements. Standard DirectX output continues to reject
-Vulkan buffer references.
+declared member offsets and array and matrix strides.
+
+For signed or unsigned 32-bit and 64-bit integer atomics, the generated
+HLSL calls ``Interlocked`` operations on ``vk::BufferPointer``. Add,
+minimum, maximum, bitwise AND, OR and XOR, exchange and compare-exchange
+return the previous value. Use DXC with ``vk::BufferPointer`` support
+and a Shader Model 6.6 profile. Provide naturally aligned addresses and
+enable ``shaderBufferInt64Atomics`` for 64-bit operations.
+
+GLSL atomics must use relaxed memory semantics. CrossTL rejects stronger
+ordering, coherent or volatile accesses through a reference, and 8-bit
+or 16-bit elements. Standard DirectX output continues to reject Vulkan
+buffer references.
 
 Domain Shaders without Their Hull Shader
 ----------------------------------------

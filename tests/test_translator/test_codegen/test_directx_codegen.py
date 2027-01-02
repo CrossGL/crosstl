@@ -10561,7 +10561,7 @@ def test_hlsl_metal_device_pointer_array_points_into_two_buffers(tmp_path):
     assert output == [0x3F800000, 0x40000000]
 
 
-def test_hlsl_metal_atomic_pointer_array_rejects_two_buffers(tmp_path):
+def test_hlsl_metal_atomic_pointer_array_chooses_between_two_buffers(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -10584,18 +10584,18 @@ def test_hlsl_metal_atomic_pointer_array_rejects_two_buffers(tmp_path):
     shader_path = tmp_path / "pointer_array_roots.metal"
     shader_path.write_text(shader)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    generated = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    diagnostic = excinfo.value
-    assert diagnostic.array_name == "rows"
-    assert diagnostic.address_space == "device"
-    assert diagnostic.reason == "backing-contract-unproven"
+    # The array holds a number for each buffer.
+    assert "int rows_memory[2];" in generated
+    assert "InterlockedAdd(left[" in generated
+    assert "InterlockedAdd(right[" in generated
+    assert "cgl_atomicAdd_uint_left_or_right(rows_memory[selected]" in generated
 
 
 def test_hlsl_metal_device_pointer_array_element_materializes_alias(tmp_path):
@@ -13978,6 +13978,31 @@ def test_hlsl_metal_multi_element_thread_array_pointer_arithmetic_escape_fails_c
     assert excinfo.value.reason == "bare-pointer-expression"
 
 
+def test_hlsl_metal_returned_thread_array_is_read_where_it_is(tmp_path):
+    shader = tmp_path / "returned_array.metal"
+    shader.write_text("""
+        #include <metal_stdlib>
+        using namespace metal;
+        thread float* leak(thread float values[4]) {
+          values[0] += 1.0f;
+          return values;
+        }
+        kernel void probe(device float* output [[buffer(0)]]) {
+          float values[4] = {5, 6, 7, 8};
+          output[0] = *leak(values);
+          output[1] = leak(values)[2];
+        }
+        """)
+    generated = crosstl.translate(str(shader), backend="directx", format_output=False)
+    steps = re.findall(r"^\s*((?:values|output)\[\d\].*;)", generated, re.MULTILINE)
+    assert steps == [
+        "values[0] += 1.0;",
+        "output[0] = values[0];",
+        "values[0] += 1.0;",
+        "output[1] = values[2];",
+    ]
+
+
 def test_hlsl_metal_multi_element_thread_array_direct_decay_escapes_fail_closed(
     tmp_path,
 ):
@@ -13999,22 +14024,6 @@ def test_hlsl_metal_multi_element_thread_array_direct_decay_escapes_fail_closed(
             """,
             "compare",
             "left",
-        ),
-        (
-            "pointer_return",
-            """
-            thread float* leak(thread float values[4]) {
-              values[0] += 0.0f;
-              return values;
-            }
-
-            kernel void probe(device float* output [[buffer(0)]]) {
-              float values[4] = {0};
-              output[0] = *leak(values);
-            }
-            """,
-            "leak",
-            "values",
         ),
     ]
 
@@ -27690,7 +27699,7 @@ def test_directx_stage_entry_name_avoids_local_helper_collision():
     assert "return PSMain(uv);" in generated_code
 
 
-def test_directx_qualified_non_graphics_entries_use_stage_specific_names():
+def test_directx_qualified_non_graphics_entries_have_names_of_their_own():
     ast = ShaderNode(
         "QualifiedAdvancedEntries",
         ExecutionModel.GRAPHICS_PIPELINE,
@@ -27723,9 +27732,9 @@ def test_directx_qualified_non_graphics_entries_use_stage_specific_names():
 
     assert "void MSMain()" in generated_code
     assert '[shader("mesh")]\nvoid MSMain_2()' in generated_code
-    assert '[shader("raygeneration")]\nvoid RayGenMain()' in generated_code
+    # A state object names the shaders of a library.
+    assert '[shader("raygeneration")]\nvoid rayEntry()' in generated_code
     assert "void meshEntry()" not in generated_code
-    assert "void rayEntry()" not in generated_code
 
 
 def test_compute_stage_emits_default_numthreads_attribute():
@@ -49673,6 +49682,31 @@ def test_metal_byte_views_of_private_structures(
     }}
     """
     assert _results(tmp_path, target, shader, ".metal", [[0]]) == [[expected]]
+
+
+def test_hlsl_metal_private_struct_scalar_view_writes_bytes(tmp_path):
+    shader = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct WordBlock {
+        uint words[2];
+    };
+
+    inline void mark(thread uint8_t* values, int i) { values[i] = 1; values[2] += 3; }
+
+    kernel void private_view(
+        device uint* output [[buffer(0)]]) {
+        thread WordBlock block;
+        block.words[0] = 0x04030201;
+        block.words[1] = 0xffffffff;
+        mark((thread uint8_t*)&block, 5);
+        output[0] = block.words[0];
+        output[1] = block.words[1];
+    }
+    """
+    (words,) = _results(tmp_path, "directx", shader, ".metal", [[0, 0]])
+    assert words == [0x04060201, 0xFFFF01FF]
 
 
 def test_hlsl_private_pointer_view_overloads_exact_and_offset_backings(tmp_path):

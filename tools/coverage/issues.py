@@ -246,7 +246,11 @@ def _reported_check(issue: Issue) -> tuple[str, str] | None:
 def _retain_unmeasured(plan: _Plan, row: dict) -> None:
     """Keep open reports on this route until the affected probes have evidence on the same device."""
     prefix = key("wrong", row["language"], row["direction"]) + "/"
-    untested = {f["name"] for f in row["features"] if f["outcome"] == "untested"}
+    unmeasured = {
+        f["name"]
+        for f in row["features"]
+        if f["outcome"] not in ("supported", "refused", "wrong")
+    }
     observed = None
     for issue in plan.managed.values():
         if issue.state != "open" or not issue.key.startswith(prefix):
@@ -255,7 +259,7 @@ def _retain_unmeasured(plan: _Plan, row: dict) -> None:
         check = _reported_check(issue)
         names = _covered(body)
         if not check and " --execute --keep probes" not in body:
-            if missing := [name for name in names if name in untested]:
+            if missing := [name for name in names if name in unmeasured]:
                 plan.pending[issue.key] = missing
             continue
         if observed is None:
@@ -463,7 +467,7 @@ def bug_body(
             failure = f"it does not bind the buffers the {native} binds, so it cannot run in its place"
         elif ran == execution.LOST_BARRIER:
             failure = f"it {ran}. The {native} passed, and the translated shader was withheld to avoid a data race"
-        elif ran == execution.LOST_FENCE:
+        elif ran in (execution.LOST_FENCE, execution.LOST_SUBGROUP):
             failure = f"it {ran}. The {native} passed. The translated shader was withheld before dispatch"
         elif ran == execution.REJECTED:
             failure = f"the runtime that runs the {native} rejects it"

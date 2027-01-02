@@ -91,6 +91,15 @@ _HLSL_ATTRIBUTES = "struct Attributes {\n    float3 normal;\n};\n\n"
 _HLSL_OUTPUT = "RWStructuredBuffer<float> outp : register(u0);\n\n"
 
 
+def _hlsl_closest(alpha: str, rgb: str = "attributes.normal") -> Template:
+    return Template(
+        program=_HLSL_PAYLOAD.replace("{writers}", "")
+        + _HLSL_ATTRIBUTES
+        + '[shader("closesthit")]\nvoid main(inout Payload payload, in Attributes attributes) {\n'
+        f"    payload.color = float4({rgb}, {alpha});\n}}\n"
+    )
+
+
 def _hlsl(record: str) -> dict[str, Template]:
     """The HLSL programs; ``record`` is the attribute that marks a constant buffer as the shader record."""
     payload = _HLSL_PAYLOAD.replace("{writers}", "")
@@ -118,12 +127,7 @@ def _hlsl(record: str) -> dict[str, Template]:
             + '[shader("intersection")]\nvoid main() {\n    Attributes attributes;\n'
             "    attributes.normal = float3(0.0, 0.0, 1.0);\n    ReportHit(1.0, 0, attributes);\n}\n"
         ),
-        "ray-custom-attributes": Template(
-            program=payload
-            + _HLSL_ATTRIBUTES
-            + '[shader("closesthit")]\nvoid main(inout Payload payload, in Attributes attributes) {\n'
-            "    payload.color = float4(attributes.normal, 1.0);\n}\n"
-        ),
+        "ray-custom-attributes": _hlsl_closest("1.0"),
         "ray-shader-record": Template(
             program=payload + "struct Record {\n    float4 color;\n};\n\n"
             f"[[{record}]] ConstantBuffer<Record> record;\n\n"
@@ -210,6 +214,59 @@ def _struct(name: str, member: str) -> str:
 _PAYLOAD = _struct("Payload", "vec4 color")
 _ATTRIBUTES = _struct("Attributes", "vec3 normal")
 
+
+def _crossgl_closest(alpha: str, rgb: str = "attributes.normal") -> Template:
+    return _crossgl(
+        _PAYLOAD + _ATTRIBUTES,
+        "ray_closest_hit",
+        "        void main({params}) {\n"
+        f"            payload.color = vec4({rgb}, {alpha});\n        }}\n",
+        "Payload payload @ payload, Attributes attributes @ hit_attribute",
+    )
+
+
+_PACKED_QUERIES = (
+    "HitKind",
+    "RayFlags",
+    "InstanceID",
+    "InstanceIndex",
+    "GeometryIndex",
+    "PrimitiveIndex",
+)
+_GRID_QUERIES = ("DispatchRaysIndex", "DispatchRaysDimensions")
+_RAY_VECTORS = (
+    "WorldRayOrigin",
+    "WorldRayDirection",
+    "ObjectRayOrigin",
+    "ObjectRayDirection",
+)
+
+
+def hit_query(feature, *, crossgl=False) -> str:
+    """Carry one exact closest-hit result through the color payload."""
+    if feature.language not in ("hlsl", "slang") or feature.name not in (
+        *_PACKED_QUERIES,
+        *_GRID_QUERIES,
+        "RayTCurrent",
+        "RayTMin",
+        *_RAY_VECTORS,
+    ):
+        raise ValueError("expected an HLSL or Slang closest-hit query")
+    build = _crossgl_closest if crossgl else _hlsl_closest
+    if feature.name in _GRID_QUERIES:
+        # Carry each small coordinate in the low bits of a normal float.
+        cast = "uintBitsToFloat" if crossgl else "asfloat"
+        return build(
+            "attributes.normal.x", rgb=f"{cast}({feature.name}() | 0x3f800000u)"
+        ).program
+    if feature.name in _RAY_VECTORS:
+        return build("attributes.normal.x", rgb=f"{feature.name}()").program
+    if feature.name in _PACKED_QUERIES:
+        cast = "uintBitsToFloat" if crossgl else "asfloat"
+        return build(f"{cast}({feature.name}() | 0x3f800000u)").program
+    return build(f"{feature.name}()").program
+
+
 CROSSGL = {
     "ray-payload": _crossgl(
         _PAYLOAD,
@@ -236,12 +293,7 @@ CROSSGL = {
         "            attributes.normal = vec3(0.0, 0.0, 1.0);\n            ReportHit(1.0, 0u, attributes);\n"
         "        }\n",
     ),
-    "ray-custom-attributes": _crossgl(
-        _PAYLOAD + _ATTRIBUTES,
-        "ray_closest_hit",
-        "        void main({params}) {\n            payload.color = vec4(attributes.normal, 1.0);\n        }\n",
-        "Payload payload @ payload, Attributes attributes @ hit_attribute",
-    ),
+    "ray-custom-attributes": _crossgl_closest("1.0"),
     "ray-shader-record": _crossgl(
         _PAYLOAD + _struct("Record", "vec4 color"),
         "ray_miss",

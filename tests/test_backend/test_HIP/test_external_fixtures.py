@@ -657,9 +657,9 @@ def test_external_hip_tests_thread_block_tile_shuffle_codegen_reparse():
         "(WaveGetLaneIndex() + (i)) : WaveGetLaneIndex()))"
     ) in crossgl
     assert (
-        "WaveReadLaneAt(val, ((((WaveGetLaneIndex() % tileSz) ^ (i)) < tileSz) ? "
-        "((WaveGetLaneIndex() - (WaveGetLaneIndex() % tileSz)) + "
-        "((WaveGetLaneIndex() % tileSz) ^ (i))) : WaveGetLaneIndex()))"
+        "WaveReadLaneAt(val, (((WaveGetLaneIndex() ^ i) < "
+        "((WaveGetLaneIndex() - (WaveGetLaneIndex() % tileSz)) + tileSz)) ? "
+        "(WaveGetLaneIndex() ^ i) : WaveGetLaneIndex()))"
     ) in crossgl
     assert (
         "WaveReadLaneAt(val, (((WaveGetLaneIndex() % tileSz) >= (i)) ? "

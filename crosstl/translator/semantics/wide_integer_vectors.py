@@ -1,8 +1,9 @@
 """Vectors of 64-bit integers for :mod:`.wide_integers`: a structure of pairs, and helpers that work lane by lane.
 
 ``ulong4`` becomes ``cgl_wide_vec4``, with one ``uvec2`` pair for each of ``x``, ``y``, ``z`` and ``w``. A vector of
-three has a fourth, unused pair, because memory gives it the size of four. The lane form of a scalar helper takes and
-returns the vectors of the scalar's types and is generated from the scalar's signature.
+three takes the place of four as the element of an array or a buffer, so its elements are structures ``cgl_wide_slot3``
+with a fourth, unused pair behind the vector ``value``. The lane form of a scalar helper takes and returns the vectors of
+the scalar's types and is generated from the scalar's signature.
 """
 
 from __future__ import annotations
@@ -11,9 +12,17 @@ import re
 
 from .wide_integer_helpers import HELPERS, PREFIX
 
-__all__ = ["STRUCTURE", "lane_dependencies", "lane_source", "structure_source"]
+__all__ = [
+    "SLOT",
+    "STRUCTURE",
+    "lane_dependencies",
+    "lane_source",
+    "structure_source",
+]
 
 STRUCTURE = PREFIX + "vec"
+# The element of an array of vectors of three.
+SLOT = PREFIX + "slot3"
 LANES = "xyzw"
 _VECTORS = {"uint": "uvec", "int": "ivec", "float": "vec", "bool": "bvec"}
 _SIGNATURE = re.compile(r"(\w+) cgl_wide_\w+\(([^)]*)\) \{")
@@ -34,13 +43,13 @@ def _vector(name, lanes):
 
 
 def _built(result, lanes, values):
-    if result == "uvec2" and lanes == 3:
-        values = [*values, "uvec2(0u, 0u)"]
     return f"{_vector(result, lanes)}({', '.join(values)})"
 
 
 def structure_source(lanes):
-    members = " ".join(f"uvec2 {lane};" for lane in LANES[: 4 if lanes == 3 else lanes])
+    if lanes == SLOT:
+        return f"struct {SLOT} {{ {STRUCTURE}3 value; uvec2 unused; }}"
+    members = " ".join(f"uvec2 {lane};" for lane in LANES[:lanes])
     return f"struct {STRUCTURE}{lanes} {{ {members} }}"
 
 
@@ -60,6 +69,19 @@ def lane_source(key):
         values = [f"a.{component}" for component in components[0]]
         result = _built("uvec2", len(values), values)
         return f"{STRUCTURE}{len(values)} {function}({whole} a) {{ return {result}; }}"
+    if name == "put":
+        steps = " ".join(
+            f"a.{component} = b.{lane};"
+            for component, lane in zip(components[0], LANES)
+        )
+        part = f"{STRUCTURE}{len(components[0])}"
+        return f"{whole} {function}({whole} a, {part} b) {{ {steps} return a; }}"
+    if name == "set":
+        steps = " ".join(
+            f"if (i == {index}u) {{ a.{lane} = b; }}"
+            for index, lane in enumerate(LANES[:lanes])
+        )
+        return f"{whole} {function}({whole} a, uint i, uvec2 b) {{ {steps} return a; }}"
     if name == "choose":
         return f"{whole} {function}(bool c, {whole} a, {whole} b) {{ if (c) {{ return a; }} return b; }}"
     if name == "at":

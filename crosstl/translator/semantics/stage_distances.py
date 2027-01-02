@@ -20,9 +20,11 @@ from .stage_varyings import int_literal, literal_int, member_type, semantic, typ
 __all__ = [
     "distance_reads",
     "distance_sizes",
+    "distance_slots",
     "distance_writes",
     "is_distance",
     "per_vertex_element",
+    "distance_sizes_from_nodes",
 ]
 
 
@@ -32,8 +34,13 @@ def distance_sizes(program):
     A shader declares the array again with a size, in ``gl_PerVertex`` or alone, or indexes it with constants only,
     the largest of which gives the size (GLSL 4.60 section 7.1.7).
     """
+    return distance_sizes_from_nodes(program.walk())
+
+
+def distance_sizes_from_nodes(nodes):
+    """Read distance sizes from a walk that may also collect other stage inputs."""
     sizes = {}
-    for node in program.walk():
+    for node in nodes:
         if isinstance(node, A.ArrayAccessNode):
             array, size = node.array_expr, literal_int(node.index_expr)
             name = getattr(array, "member", None) or getattr(array, "name", None)
@@ -53,11 +60,17 @@ def is_distance(member):
     return distance_semantic(semantic(member)) is not None
 
 
-def _slots(struct, refuse):
+def distance_slots(struct, refuse):
+    """The elements of the built-in arrays that each distance member of ``struct`` holds."""
     entries = []
     for member in struct.members:
         kind, size = member_type(member), None
         if isinstance(kind, A.ArrayType):
+            if kind.size is None and is_distance(member):
+                refuse(
+                    f"distance array '{struct.name}.{member.name}' needs a size or constant indices",
+                    "system-value",
+                )
             kind, size = kind.element_type, literal_int(kind.size)
             size = size or 0
         if isinstance(kind, A.VectorType):
@@ -81,7 +94,7 @@ def distance_writes(struct, refuse):
     The part is a function of the member's value, or ``None`` for all of it.
     """
     writes = []
-    for slot in _slots(struct, refuse):
+    for slot in distance_slots(struct, refuse):
         for index in range(slot.count):
             target = _element(A.IdentifierNode(slot.builtin), slot.offset + index)
             if slot.shape == "scalar":
@@ -127,7 +140,7 @@ def distance_reads(struct, block, refuse):
 
         return read
 
-    slots = _slots(struct, refuse)
+    slots = distance_slots(struct, refuse)
     for slot in slots:
         if slot.shape == "array" and any(
             other is not slot and other.builtin == slot.builtin for other in slots

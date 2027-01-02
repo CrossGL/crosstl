@@ -38,6 +38,7 @@ from ..matrix_shape import crossgl_matrix_shape, crossgl_matrix_spelling
 from .dxr_ray_interfaces import defined_function_names
 from .hub_types import HubType, call_name, type_from_name, type_from_node
 from .rewrite import child_slots, get_child
+from .scalar_swizzles import _swizzle_parts
 from .scoped_walk import ScopedWalker, program_stages
 
 __all__ = [
@@ -97,6 +98,10 @@ def value_shape_walker(program, target):
 
 
 class ShapeWalker(ScopedWalker):
+    # Only the CrossGL checker knows which library overloads have a fixed
+    # result shape. Calls imported from other languages can be contextual.
+    fixed_vector_calls = {}
+
     def __init__(self, program, target):
         super().__init__(program)
         self.target = target
@@ -170,6 +175,16 @@ class ShapeWalker(ScopedWalker):
                 returned = self.scope.functions[name]
                 return declared_shape(returned) if returned is not None else None
             if (
+                name in self.fixed_vector_calls
+                and len(expr.arguments or ()) == self.fixed_vector_calls[name]
+                and name not in self.scope.structs
+                and not self.scope.is_declared(name)
+                and not expr.generic_args
+            ):
+                result = self.scope.infer(expr)
+                if result and result.lanes > 1:
+                    return _hub_shape(result)
+            if (
                 name == "transpose"
                 and name not in self.defined
                 and len(expr.arguments or []) == 1
@@ -191,7 +206,16 @@ class ShapeWalker(ScopedWalker):
         if arithmetic is not None:
             return arithmetic
         if _contains_call(expr):
-            return None
+            # A constructor or declared vector return fixes the width before
+            # any selectors. Other calls, e.g. imageLoad, depend on context.
+            base = expr
+            while isinstance(base, (A.MemberAccessNode, A.SwizzleNode)):
+                base, _ = _swizzle_parts(base)
+            if not isinstance(base, A.FunctionCallNode):
+                return None
+            result = self.value_shape(base)
+            if not result or result[0] != "vector":
+                return None
         return _hub_shape(self.scope.infer(expr))
 
     def arithmetic_shape(self, expr):

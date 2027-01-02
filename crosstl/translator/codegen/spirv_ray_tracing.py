@@ -619,8 +619,7 @@ class SpirvRayTracingMixin:
     ) -> Optional[SpirvId]:
         pointer = self.variable_pointer_from_expression(expr)
         if pointer is not None:
-            if pointer.type.storage_class != "Function":
-                self.mark_function_interface_variable(pointer)
+            # An inlined handle can already be an OpLoad. get_variable_value tracks only interface variables.
             value = self.get_variable_value(pointer)
         else:
             value = self.process_expression(expr)

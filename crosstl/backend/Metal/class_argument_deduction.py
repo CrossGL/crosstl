@@ -26,7 +26,7 @@ from .name_patterns import any_name
 __all__ = ["write_deduced_class_arguments"]
 
 _BEFORE = re.compile(
-    r"(?:\b(?:struct|class|union|enum|typename|template)|::|->|\.|~)\s*\Z"
+    r"(?:\b(?:struct|class|union|enum|typename|template)|::|->|\.|~)\Z"
 )
 _PARAMETER_NAME = re.compile(r"(?<=[\w>&*\s])\s*\b[A-Za-z_]\w*\s*\Z")
 _DECLARED = re.compile(r"\s*(?P<name>[A-Za-z_]\w*)\s*(?P<opening>[({=])")
@@ -187,12 +187,18 @@ def _edits(unit: Unit, templates: dict) -> Iterator[tuple[int, int, str]]:
     for start, body, end in unit.functions():
         for match in unit.pattern.finditer(masked, body, end):
             name = match.group(1)
-            if _BEFORE.search(masked, 0, match.start()):
-                continue
             following = _VALUE.match(masked, match.end())
             if following is None:
                 following = _DECLARED.match(masked, match.end())
             if following is None or following.end() > end:
+                continue
+            # Only the previous token can qualify the class name. Skip even a
+            # long masked comment, then look back at most one keyword. A regex
+            # search with a start position still sees the preceding word boundary.
+            previous = match.start()
+            while previous and masked[previous - 1].isspace():
+                previous -= 1
+            if _BEFORE.search(masked, max(0, previous - len("typename")), previous):
                 continue
             opening = following.end() - 1
             if masked[opening] == "=":
@@ -245,6 +251,4 @@ def write_deduced_class_arguments(preprocessor: Any, code: str) -> str:
         return code
     pattern = re.compile(rf"(?<![\w.])({any_name(sorted(templates))})\b(?!\s*(?:<|::))")
     edits = list(_edits(Unit(preprocessor, code, pattern), templates))
-    for start, end, written in sorted(edits, reverse=True):
-        code = code[:start] + written + code[end:]
-    return code
+    return preprocessor._apply_text_replacements(code, edits) if edits else code

@@ -4,6 +4,7 @@ from ..ast import (
     StructNode,
 )
 from ..semantics.rewrite import pure_user_function_names
+from ..semantics.unsigned_promotion import promote_in_generic_copies
 from .array_utils import (
     collect_literal_int_constants,
     collect_struct_member_types,
@@ -48,6 +49,8 @@ from .metal_buffer_component_stores import (
 )
 from .metal_buffer_resource_types import metal_generic_buffer_resource_types
 from .metal_grid_quads import collect_metal_grid_quad_widths
+from .metal_hlsl_functions import MetalHlslFunctionMixin
+from .metal_hlsl_resources import MetalHlslResourceMixin
 from .metal_imageblocks import (
     metal_attachment_imageblock_struct_names,
     metal_imageblock_layout_struct_names,
@@ -70,6 +73,7 @@ from .metal_texel_buffers import (
 from .metal_threadgroup_forwarding import (
     METAL_GROUPSHARED_ENTRY_STAGES,
     collect_metal_forwarded_threadgroup_storage,
+    program_scope_storage,
 )
 from .specialization_constants import declares_specialization_id
 from .stage_utils import (
@@ -82,16 +86,36 @@ from .stage_utils import (
 class MetalProgramStateMixin:
     """State-preparation members of ``MetalCodeGen.render_rewritten_program``."""
 
+    def _index_metal_names_and_image_fences(self, ast):
+        # A custom collector can depend on the first collector's result.
+        if (
+            getattr(self.collect_metal_read_after_write_images, "__func__", None)
+            is not MetalHlslResourceMixin.collect_metal_read_after_write_images
+            or getattr(self.collect_metal_program_identifier_names, "__func__", None)
+            is not MetalHlslFunctionMixin.collect_metal_program_identifier_names
+            or getattr(self.iter_unique_ast_nodes, "__func__", None)
+            is not MetalHlslResourceMixin.iter_unique_ast_nodes
+        ):
+            self.metal_fenced_image_names = self.collect_metal_read_after_write_images(
+                ast
+            )
+            self.metal_program_identifier_names = (
+                self.collect_metal_program_identifier_names(ast)
+            )
+            return
+        names = set()
+        self.metal_fenced_image_names = self.collect_metal_read_after_write_images(
+            ast, identifiers=names
+        )
+        self.metal_program_identifier_names = names
+
     def reset_metal_program_resource_state(
         self,
         ast,
     ):
         """Reset the per-program resource, binding and stage-struct tables, and index the cbuffers."""
         self.metal_type_aliases = self.collect_metal_type_aliases(ast)
-        self.metal_fenced_image_names = self.collect_metal_read_after_write_images(ast)
-        self.metal_program_identifier_names = (
-            self.collect_metal_program_identifier_names(ast)
-        )
+        self._index_metal_names_and_image_fences(ast)
 
         self.texture_variables = []
         self.metal_device_coherent_textures = frozenset()
@@ -111,7 +135,6 @@ class MetalProgramStateMixin:
         self.metal_hlsl_register_bindings_by_id = {}
         self.metal_program_scope_value_globals = set()
         self.metal_program_scope_groupshared_globals = set()
-        self.metal_native_width_globals = set()
         self.metal_lowered_program_scope_groupshared_globals_by_function = {}
         self.metal_lowered_program_scope_groupshared_global_ids = set()
         self.metal_forwarded_thread_private_globals = {}
@@ -453,9 +476,12 @@ class MetalProgramStateMixin:
             + stage_local_resource_variables,
             "Metal resource",
         )
+        # Both passes read the same function bodies. Keep the search local
+        # to this collection so later renders see edits to those bodies.
+        storage = program_scope_storage(self, global_vars)
         self.metal_lowered_program_scope_groupshared_globals_by_function = (
             self.collect_metal_lowered_program_scope_groupshared_globals(
-                ast, target_stage, global_vars, all_functions
+                ast, target_stage, global_vars, all_functions, storage=storage
             )
         )
         self.metal_lowered_program_scope_groupshared_global_ids = {
@@ -485,6 +511,7 @@ class MetalProgramStateMixin:
                 global_vars,
                 all_functions,
                 METAL_GROUPSHARED_ENTRY_STAGES,
+                storage=storage,
             )
         )
         for function_id, nodes in threadgroup_storage.items():
@@ -547,8 +574,6 @@ class MetalProgramStateMixin:
         self.required_metal_ray_desc_runtime = False
         self.required_metal_ray_query_helpers = set()
         self.local_variable_types = {}
-        self.current_metal_native_width_local_array_declaration_ids = set()
-        self.current_metal_native_width_names = set()
         self.current_metal_graphics_builtin_parameter_names = {}
 
     def collect_metal_buffer_block_layouts(
@@ -668,6 +693,9 @@ class MetalProgramStateMixin:
                 **metal_generic_buffer_resource_types(self, global_vars),
             },
             ast=ast,
+        )
+        promote_in_generic_copies(
+            ast, generic_function_specializations.values(), "metal"
         )
         self.function_return_types.update(
             {

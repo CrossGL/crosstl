@@ -753,9 +753,11 @@ def test_monogame_style_vertex_semantics_generate_valid_glsl_helpers():
 
     generated = GLSLCodeGen().generate(parse_crossgl(generate_crossgl(hlsl)))
 
-    assert "struct VSOutput" in generated
+    # SpriteVertexShader is the vertex entry: GLSL main reads its attributes and writes the position and varyings.
+    assert "layout(location = 0) in vec4 position;" in generated
+    assert "layout(location = 5) in vec2 texCoord;" in generated
     assert (
-        "VSOutput SpriteVertexShader(vec4 position, vec4 color, vec2 texCoord)"
+        "void main() {\n    gl_Position = position;\n    Color = color;\n    TextureCoordinate = texCoord;"
         in generated
     )
     assert "vec4 position layout(location = 0)" not in generated
@@ -2170,7 +2172,7 @@ def test_brace_initializer_declarations_generate_crossgl():
 
     assert "RayDesc myRay = {origin, 0.0, rayDir, 10000.0};" in output
     assert "MyPayload payload = {0};" in output
-    assert "void main(inout MyPayload payload @ payload)" in output
+    assert "void Miss(inout MyPayload payload @ payload) @ stage_entry" in output
     assert "in BuiltInTriangleIntersectionAttributes attr @ hit_attribute" in output
     parse_crossgl(output)
 
@@ -2285,7 +2287,7 @@ def test_codegen_sizeof_type_operand_from_dxc_implicit_cast():
     # Path: tools/clang/test/HLSLFileCheck/hlsl/types/cast/implicit-cast-almost-identical.hlsl
     output = generate_crossgl("uint main() : OUT { return abs(sizeof(float)); }")
 
-    assert "return abs(4);" in output
+    assert "return abs(4u);" in output
     assert "sizeof(" not in output
     parse_crossgl(output)
 
@@ -2307,9 +2309,9 @@ def test_codegen_sizeof_vector_array_operands_from_dxc_unary_sizeof():
         enable_16bit_types=True,
     )  # The test's RUN line passes -enable-16bit-types: half is 2 bytes.
 
-    assert "buffer_append(buf, 24);" in output
-    assert "buffer_append(buf, 12);" in output
-    assert "buffer_append(buf, 48);" in output
+    assert "buffer_append(buf, 24u);" in output
+    assert "buffer_append(buf, 12u);" in output
+    assert "buffer_append(buf, 48u);" in output
     assert "sizeof(" not in output
     parse_crossgl(output)
 

@@ -46,7 +46,7 @@ from .array_utils import (
     format_c_style_array_declaration,
     split_array_type_suffix,
 )
-from .call_graph import end_guarded_recursion
+from .call_graph import CallGraph, end_guarded_recursion
 from .counter_loops import (
     any_start_counter_loop_terminates,
     any_start_counter_loops,
@@ -1241,6 +1241,36 @@ class OpenGLProgramStructureMixin:
         """Name read-only storage parameters that no writable binding aliases."""
         self.immutable_storage = checked_immutable_storage(records)
 
+    def glsl_index_self_calls(self, ast):
+        # The resource and address-space passes can replace whole functions.
+        # Resolve recursive overloads on the nodes this attempt will render.
+        self.glsl_self_calls = {}
+        if self.glsl_has_self_calls:
+            graph = CallGraph(ast)
+            self.glsl_self_calls = {
+                id(graph.functions[index]): frozenset(map(id, sites[index]))
+                for index, sites in enumerate(graph.call_sites)
+                if index in sites
+            }
+
+    def glsl_copy_control_flow(self, source_func, clone, copied_nodes):
+        # Resource specialization keeps control flow. Transfer the proofs and
+        # recursive calls only to copies of their original nodes.
+        if self_calls := self.glsl_self_calls.get(id(source_func)):
+            self.glsl_self_calls[id(clone)] = frozenset(
+                id(copied_nodes[key]) for key in self_calls if key in copied_nodes
+            )
+        for proven in (
+            self.glsl_software_subgroup_uniform_for_node_ids,
+            self.glsl_software_subgroup_uniform_if_node_ids,
+            self.glsl_software_subgroup_zero_trip_for_node_ids,
+        ):
+            proven.update(
+                id(copied_nodes[node_id])
+                for node_id in tuple(proven)
+                if node_id in copied_nodes
+            )
+
     def generate_program(self, ast, target_stage=None):
         """Render an AST to GLSL, optionally filtering stage entry points.
 
@@ -1248,7 +1278,7 @@ class OpenGLProgramStructureMixin:
         """
         refuse_left_addresses(ast, "opengl")
         graph = end_guarded_recursion(ast)
-        self.glsl_self_calls = graph.self_call_nodes() if graph else {}
+        self.glsl_has_self_calls = bool(graph and graph.self_call_nodes())
         self.glsl_overloaded_names = (
             {name for name, group in graph.by_name.items() if len(group) > 1}
             if graph
@@ -1363,13 +1393,16 @@ class OpenGLProgramStructureMixin:
         )
         if immutable:
             code = with_immutable_storage_header(code, immutable)
-        code = with_glsl_fixed_samplers(
-            code,
-            fixed_sampler_records(ast),
-            getattr(self, "combined_sampler_pairs", ()),
-            ast,
-            self.stage_function_names(ast, target_stage),
-        )
+        fixed_samplers = fixed_sampler_records(ast)
+        if fixed_samplers:
+            code = with_glsl_fixed_samplers(
+                code,
+                fixed_samplers,
+                getattr(self, "combined_sampler_pairs", ()),
+                ast,
+                self.stage_function_names(ast, target_stage),
+                self.glsl_module_identifier_name,
+            )
         return with_dispatch_region_header(code, region)
 
     def _generate_program(self, ast, target_stage=None):

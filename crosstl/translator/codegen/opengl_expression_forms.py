@@ -3,8 +3,13 @@
 import math
 
 from ..ast import (
+    ArrayAccessNode,
     ArrayLiteralNode,
+    IdentifierNode,
+    LiteralNode,
+    TernaryOpNode,
 )
+from .array_utils import split_outer_array_dimension
 from .generic_struct_utils import (
     generate_struct_constructor_expression,
 )
@@ -403,6 +408,34 @@ class OpenGLExpressionFormMixin:
         with glsl_expression_type_scope(self):
             return self.generate_glsl_array_access_expression_in_scope(expr)
 
+    def glsl_indexed_array_choice(self, array, index):
+        """Select one element instead of copying two whole arrays into a conditional.
+
+        glslang may lower a choice between two variables to OpSelect. Before
+        SPIR-V 1.4 that instruction only accepts scalar and vector results.
+        Keep calls lazy and leave a subscript with side effects in one place.
+        """
+        if not isinstance(index, (IdentifierNode, LiteralNode)):
+            return None
+        left, right = array.true_expr, array.false_expr
+        if not isinstance(left, IdentifierNode) or not isinstance(
+            right, IdentifierNode
+        ):
+            return None
+        left_type = self.type_name_string(self.glsl_source_expression_type(left))
+        shape = split_outer_array_dimension(left_type)
+        if not shape or not shape[1] or self.glsl_value_type_info(shape[0]) is None:
+            return None
+        if left_type != self.type_name_string(self.glsl_source_expression_type(right)):
+            return None
+        element = TernaryOpNode(
+            array.condition,
+            ArrayAccessNode(left, index),
+            ArrayAccessNode(right, index),
+            source_location=getattr(array, "source_location", None),
+        )
+        return self.generate_glsl_ternary_expression(element)
+
     def generate_glsl_array_access_expression_in_scope(self, expr):
         if hasattr(expr, "array") and hasattr(expr, "index"):
             emulated_matrix_column = self.generate_glsl_emulated_matrix_index(expr)
@@ -427,6 +460,10 @@ class OpenGLExpressionFormMixin:
             storage_access = self.glsl_storage_pointer_access_expression(expr)
             if storage_access is not None:
                 return storage_access
+            if isinstance(expr.array, TernaryOpNode):
+                choice = self.glsl_indexed_array_choice(expr.array, expr.index)
+                if choice is not None:
+                    return choice
             indexed_aggregate = self.glsl_indexed_aggregate_literal_expression(expr)
             if indexed_aggregate is not None:
                 return indexed_aggregate

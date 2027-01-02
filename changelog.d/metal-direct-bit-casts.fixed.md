@@ -1,2 +1,0 @@
-- `as_type<char>(byte)` that is an operand itself, without a variable for the result, has the sign of its type in SPIR-V, HLSL and OpenGL output, and so has `as_type<short>` in SPIR-V output. The value kept the sign of the operand.
-- `as_type<ushort>` of a `ushort` and other casts of a value to its own type are translated to WGSL, CUDA, HIP, Rust and Mojo. They gave invalid WGSL and were refused elsewhere.

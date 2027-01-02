@@ -91,6 +91,16 @@ _VALUES = (
     A.ArrayAccessNode, A.ArrayLiteralNode, A.BinaryOpNode, A.CastNode, A.ConstructorNode, A.MemberAccessNode,
     A.SwizzleNode, A.TernaryOpNode, A.UnaryOpNode,
 )  # fmt: skip
+# These common nodes can contain writes, but neither write nor change
+# which invocations run their children. Keep the full check for subclasses.
+_NESTED_WRITES_ONLY = (
+    A.IdentifierNode,
+    A.BinaryOpNode,
+    A.ArrayAccessNode,
+    A.MemberAccessNode,
+    A.ExpressionStatementNode,
+    A.BlockNode,
+)
 
 
 class _Unproven(Exception):
@@ -506,6 +516,10 @@ class _Uniformity:
         """Mark what ``node`` writes; ``same`` tells whether every invocation runs it equally often."""
         if node is None or isinstance(node, A.LiteralNode):
             return
+        if type(node) in _NESTED_WRITES_ONLY:
+            for child in self._children(node):
+                self._visit(child, same)
+            return
         if isinstance(node, A.VariableNode):
             if (
                 not (same and self.value(node.initial_value))
@@ -653,6 +667,17 @@ class _Exits:
         if not even:
             return True
         for branch in _branches(statement):
+            # All lanes take this branch or none do. If every path returns,
+            # even lanes that leave an inner loop early cannot meet the
+            # barrier after the branch. A jump to an enclosing loop can.
+            if (
+                not inside
+                and isinstance(statement, A.IfNode)
+                and len(branch) > 1
+                and isinstance(branch[-1], A.ReturnNode)
+                and not any(_jumps(part) for part in branch)
+            ):
+                continue
             follows = barrier_follows
             for inner in reversed(branch):
                 if self._leaves_unevenly(inner, follows):
@@ -1159,15 +1184,14 @@ def _uniform_parameters(facts, entry):
     }
 
 
-def workgroup_parameters(facts, kernels):
+def workgroup_parameters(facts, kernels, of_entry=None):
     """Each function of ``kernels``, by its id, with the parameters that hold one value in the workgroup.
 
-    Such a parameter of a helper gets an argument with one value in every call.
+    Such a parameter of a helper gets an argument with one value in every call. ``of_entry`` tells the parameters of
+    a kernel itself.
     """
-    found = {
-        id(entry): (entry, _uniform_parameters(facts, entry))
-        for _, entry, _, _ in kernels
-    }
+    of_entry = of_entry or _uniform_parameters
+    found = {id(entry): (entry, of_entry(facts, entry)) for _, entry, _, _ in kernels}
     for _, _, helpers, _ in kernels:
         for function in helpers:
             if id(function) not in found:

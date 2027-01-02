@@ -1,0 +1,1 @@
+The checks for undeclared types, identifiers and functions can reuse the order of a complete shader walk when checking the same declarations. Selecting different entries or removing an unused template still triggers a fresh walk.

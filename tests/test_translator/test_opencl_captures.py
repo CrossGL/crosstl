@@ -70,3 +70,35 @@ def test_long_chains_do_not_revisit_covered_edges(tmp_path, monkeypatch):
     code = _opencl(tmp_path, "\n".join(helpers), f"f{count-1}(i)")
     assert f"outp[i] = f{count-1}(i, b);" in code
     assert count <= visits <= count * 3
+
+
+def test_captured_value_result_arguments_save_one_address_and_copy_back(tmp_path):
+    code = _opencl(
+        tmp_path,
+        """
+        shared int tile[2];
+        shared int other[2];
+        void grow(inout int p) { tile[0] = 5; p += 1; }
+        void put(out int p) { p = tile[0] + 2; }
+        void explicitRef(inout shared int p) { tile[0] = 7; p += 1; }
+        void separate(inout int p) { p += 1; }
+        int run(uint j) {
+            uint k = 0u;
+            tile[k] = a[j];
+            grow(tile[k++]);
+            put(tile[0]);
+            other[k] = b[j];
+            separate(other[k]);
+            explicitRef(tile[0]);
+            return tile[0] + other[k];
+        }
+        """,
+        "run(i)",
+    )
+    assert code.count("k++") == 1
+    assert code.count("= &tile[") == 2
+    assert "grow(&cgl_argument" in code and "put(&cgl_argument" in code
+    assert code.count("= *cgl_address") == 1  # Only the inout reads its argument.
+    assert code.count(" = cgl_argument") == 2
+    assert "separate(&other[k])" in code
+    assert "explicitRef(&tile[0], tile)" in code

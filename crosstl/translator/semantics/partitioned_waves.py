@@ -38,6 +38,7 @@ from .lane_reads import (
     parse_helper_function,
     type_spelling,
     wave_operand_type,
+    wave_operation_names,
 )
 from .rewrite import call, child_slots, get_child, set_child
 from .scoped_walk import ScopedWalker
@@ -86,6 +87,12 @@ _IDENTITIES = {
     ("xor", "i"): "0",
     ("xor", "u"): "0u",
     ("xor", "b"): "false",
+}
+# The smallest and largest 64-bit integers.
+_WIDE_IDENTITIES = {
+    ("min", "i"): "9223372036854775807l",
+    ("min", "u"): "18446744073709551615ul",
+    ("max", "i"): "(-9223372036854775807l - 1l)",
 }
 _COMBINE = {
     "sum": "result + other",
@@ -144,7 +151,9 @@ def _lowered_operations(target) -> frozenset[str]:
 def _helper_source(name, operator, scope, value: HubType, spelling):
     scalar = type_spelling(value.with_lanes(1)) if value.lanes > 1 else spelling
     identity = _IDENTITIES[(operator, value.kind)]
-    if value.kind == "f" and value.bits != 32:
+    if value.bits == 64:
+        identity = _WIDE_IDENTITIES.get((operator, value.kind), identity)
+    if value.kind != "b" and value.bits != 32:
         identity = f"{scalar}({identity})"
     if value.lanes > 1:
         identity = f"{spelling}({identity})"
@@ -172,9 +181,10 @@ def _helper_source(name, operator, scope, value: HubType, spelling):
 class _PartitionedWaveLowering(ScopedWalker):
     infers_locals = True
 
-    def __init__(self, program, target):
+    def __init__(self, program, target, wide=()):
         super().__init__(program)
         self.target = target
+        self.wide = {id(node) for node in wide}
         self.operations = _lowered_operations(target)
         self.replacements: dict[int, A.FunctionCallNode] = {}
         # The replaced calls, kept alive so that their ids are not reused before :meth:`finish`.
@@ -188,7 +198,9 @@ class _PartitionedWaveLowering(ScopedWalker):
         }
 
     def lowered(self, node) -> bool:
-        return isinstance(node, A.WaveOpNode) and node.operation in self.operations
+        return isinstance(node, A.WaveOpNode) and (
+            id(node) in self.wide if self.wide else node.operation in self.operations
+        )
 
     def refuse(self, node, what, reason_code):
         raise PartitionedWaveUnsupportedError(
@@ -210,7 +222,18 @@ class _PartitionedWaveLowering(ScopedWalker):
         if value is None:
             self.refuse(node, "the operand type cannot be inferred", "operand-type")
         operator, scope = _OPERATIONS[node.operation]
-        spelling = folded_type_spelling(value)
+        arguments, narrow = list(node.arguments), None
+        if (
+            value.kind in "iu"
+            and value.bits < 32
+            and not (scope == "exclusive" and operator in ("min", "max"))
+        ):
+            # The low bits of the 32-bit result are the result of the small type. Only the identity of a minimum or
+            # maximum over no lane at all differs.
+            narrow = type_spelling(value)
+            value = HubType(value.kind, 32, value.lanes)
+            arguments[0] = call(type_spelling(value), arguments[:1])
+        spelling = (type_spelling if value.bits == 64 else folded_type_spelling)(value)
         if (
             spelling is None
             or (operator, value.kind) not in _IDENTITIES
@@ -222,7 +245,9 @@ class _PartitionedWaveLowering(ScopedWalker):
                 "operand-type",
             )
         name = self.helper(node.operation, operator, scope, value, spelling)
-        replacement = call(name, list(node.arguments))
+        replacement = call(name, arguments)
+        if narrow is not None:
+            replacement = call(narrow, [replacement])
         replacement.source_location = getattr(node, "source_location", None)
         self.replacements[id(node)] = replacement
         self.originals.append(node)
@@ -266,17 +291,21 @@ class _PartitionedWaveLowering(ScopedWalker):
         functions[:0] = self.functions
 
 
-def lower_partitioned_wave_operations(program, target) -> int:
-    """Lower ``program``'s partitioned wave operations for ``target``; return the number of calls lowered."""
+def lower_partitioned_wave_operations(
+    program, target, wide=(), *, operations=None
+) -> int:
+    """Lower ``program``'s partitioned wave operations for ``target``; return the number of calls lowered.
+
+    With ``wide``, the nodes of operations on 64-bit numbers, only those are lowered.
+    """
     if not isinstance(program, A.ShaderNode):
         return 0
     lowered = _lowered_operations(target)
-    if not any(
-        isinstance(node, A.WaveOpNode) and node.operation in lowered
-        for node in program.walk()
-    ):
+    if operations is None:
+        operations = wave_operation_names(program)
+    if not wide and lowered.isdisjoint(operations):
         return 0
-    lowering = _PartitionedWaveLowering(program, str(target or ""))
+    lowering = _PartitionedWaveLowering(program, str(target or ""), wide)
     lowering.run_program()
     lowering.finish()
     return len(lowering.replacements)

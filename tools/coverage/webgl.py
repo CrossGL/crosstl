@@ -32,6 +32,10 @@ from . import (
 from .model import Result
 
 RUNTIME = "webgl2-swiftshader"
+VULKAN_SOURCES = frozenset({"glsl", "hlsl", "slang", "wgsl"})
+VULKAN_QUADS = frozenset(
+    {"discard", "front-facing", "flat-interpolation", "fragment-coordinate"}
+)
 PACKAGE = "CROSSTL_COVERAGE_PLAYWRIGHT"
 SCRIPT = Path(__file__).with_name("webgpu") / "webgl.mjs"
 VERTEX = {
@@ -109,6 +113,12 @@ def projection(feature, *, pair=False):
 
 
 def _uniform_inputs(result):
+    if (
+        result.feature.language == "gles"
+        and result.into == "webgl"
+        and result.projected_colors
+    ):
+        return ["fin"]
     color = projection(result.feature, pair=bool(result.into))
     if color and f"color = {color};" in result.sources[0]:
         return re.findall(
@@ -231,6 +241,15 @@ def _samples(feature):
     }
 
 
+def _run_browser(command, body, env, *, timeout):
+    process = subprocess.run(
+        command, input=body, text=True, capture_output=True, env=env, timeout=timeout
+    )
+    if process.returncode:
+        raise RuntimeError(process.stderr[:600] or "the WebGL 2 worker stopped")
+    return json.loads(process.stdout)
+
+
 def _readbacks(items):
     configured = os.environ.get(PACKAGE)
     node = shutil.which("node")
@@ -242,6 +261,24 @@ def _readbacks(items):
     requests = [
         {
             "name": r.feature.name,
+            **(
+                {"fromGles": True}
+                if r.feature.language == "gles" and r.into == "webgl"
+                else {}
+            ),
+            **(
+                {
+                    "vulkanSource": r.feature.language,
+                    "vulkanQuad": r.feature.name in VULKAN_QUADS,
+                }
+                if r.into == "webgl" and r.feature.language in VULKAN_SOURCES
+                else {}
+            ),
+            **(
+                {"constantColor": True}
+                if r.projected_colors and "color = vec4(0.0);" in r.sources[0]
+                else {}
+            ),
             "samples": _samples(r.feature),
             "texture": (
                 webgl_textures.descriptor(r.feature.name)
@@ -267,17 +304,8 @@ def _readbacks(items):
     env = os.environ.copy()
     for key in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
         env.pop(key, None)
-    process = subprocess.run(
-        [node, str(SCRIPT), configured, chrome],
-        input=json.dumps({"requests": requests, "positions": _POSITIONS}),
-        text=True,
-        capture_output=True,
-        env=env,
-        timeout=60,
-    )
-    if process.returncode:
-        raise RuntimeError(process.stderr[:600] or "the WebGL 2 worker stopped")
-    data = json.loads(process.stdout)
+    body = json.dumps({"requests": requests, "positions": _POSITIONS})
+    data = _run_browser([node, str(SCRIPT), configured, chrome], body, env, timeout=60)
     if not isinstance(data, dict):
         raise RuntimeError("incomplete WebGL 2 results")
     version, renderer, browser = data["version"], data["renderer"], data["browser"]
@@ -295,7 +323,7 @@ def _readbacks(items):
     return f"Chromium {browser}. {version}. {renderer}.", data["results"]
 
 
-def _judge(result, identity, pair, *, device=RUNTIME):
+def _judge(result, identity, pair, *, device=RUNTIME, projection=""):
     from . import execution
 
     if (
@@ -305,7 +333,19 @@ def _judge(result, identity, pair, *, device=RUNTIME):
     ):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
-    if name in webgl_textures.NAMES:
+    if name == "centroid-interpolation" and result.into:
+        from . import webgl_centroid
+
+        if reason := webgl_centroid.missing(result, pair):
+            return replace(result, unrun=f"on {device}, {reason}")
+        identity += " Both centroid inputs and a four-sample partial-pixel control were verified."
+    if projection:
+        from . import webgl_es_functions
+
+        expected = webgl_es_functions.expected(name, projection)
+        if expected is None:
+            return replace(result, unrun=f"on {device}, unexpected ES function draw")
+    elif name in webgl_textures.NAMES:
         # A pair carrying a companion is the original zero-offset draw.
         # Direct rows and the companion itself use the nonzero literal.
         expected = webgl_textures.cases(name, shifted=not result.companion_sources)[1]
@@ -339,6 +379,10 @@ def _judge(result, identity, pair, *, device=RUNTIME):
             or record.get("unrun")
             or not isinstance(record.get("values"), list)
             or len(record["values"]) != len(expected)
+            or (
+                projection
+                and any(type(v) not in (float, int) for v in record["values"])
+            )
         ):
             reason = (
                 record.get("rebound") or record.get("unrun") or "incomplete readback"
@@ -348,6 +392,28 @@ def _judge(result, identity, pair, *, device=RUNTIME):
             )
         else:
             values = record["values"]
+            if (
+                index
+                and result.into == "webgl"
+                and name in ("view-index", "centroid-interpolation")
+                and record.get("control") != expected
+            ):
+                return replace(
+                    result, unrun=f"on {device}, inconclusive WebGL {name} control"
+                )
+            if name == "view-index" and result.into:
+                if (index or result.into == "webgl") and record.get(
+                    "multiview"
+                ) is not True:
+                    return replace(
+                        result, unrun=f"on {device}, missing two-view control"
+                    )
+                if index:
+                    identity += (
+                        " Two views verified on Mesa layers 1 and 2 and WebGL layers 0 and 1."
+                        if result.into == "webgl"
+                        else " Two views verified on layers 1 and 2."
+                    )
             if not index and name in webgl_math.NAMES:
                 slot = webgl_math.native_difference(name, values, expected)
                 if slot is None:
@@ -367,7 +433,16 @@ def _judge(result, identity, pair, *, device=RUNTIME):
                 if name != "invariant-position":
                     continue
                 # Equal position values alone cannot establish invariance.
-                invariant = webgl_invariant.position(record.get("module"))
+                if index and result.into:
+                    identity += " Checked gl_Position in the ANGLE module and glslang vertex tree."
+                if not index and result.into == "webgl":
+                    invariant = webgl_invariant.native_position(result)
+                elif index and result.into in ("gles", "glsl"):
+                    invariant = webgl_invariant.translated_position(result)
+                    missing = "The glslang vertex tree for the translation lacks invariant gl_Position."
+                else:
+                    invariant = webgl_invariant.position(record.get("module"))
+                    missing = "The compiled gl_Position output lacks Invariant."
                 if invariant:
                     continue
                 if invariant is None or not index:
@@ -379,13 +454,15 @@ def _judge(result, identity, pair, *, device=RUNTIME):
                     result,
                     outcome="wrong",
                     runtime=device,
-                    detail=f"on {device}, the translation {execution.LOST_INVARIANCE}\nThe compiled gl_Position output lacks Invariant.\n{identity}",
+                    detail=f"on {device}, the translation {execution.LOST_INVARIANCE}\n{missing}\n{identity}",
                 )
             else:
                 slot = next(
                     i for i, (x, y) in enumerate(zip(values, expected)) if x != y
                 )
             detail = f"Component {slot} is {values[slot]}, expected {expected[slot]}."
+            if projection:
+                detail += f" {name} {projection} draw."
             if not index:
                 return replace(
                     result,

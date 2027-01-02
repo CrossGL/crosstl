@@ -110,7 +110,7 @@ def test_directx_runtime_comparison_preserves_required_runtime_and_workload():
     )[1]
     required_tests = re.findall(r"tests/[^\s\\]+", resource_command)
     compared_tests = re.findall(r'"(tests/[^"\s]+)"', script)
-    assert len(required_tests) == 36
+    assert len(required_tests) == 37
     assert "tests/test_translator/test_metadata_preconditions.py" in required_tests
     assert "tests/test_translator/test_metadata_elements.py" in required_tests
     assert "tests/test_translator/test_scalar_return_bounds.py" in required_tests
@@ -184,7 +184,7 @@ def test_native_collective_batches_limit_software_driver_threads():
     assert step["run"].count("-n auto -vv --durations=25") == 2
     batches = step["run"].split("python -m pytest ")[1:]
     assert len(batches) == 2
-    for index, (batch, count) in enumerate(zip(batches, (49, 36))):
+    for index, (batch, count) in enumerate(zip(batches, (49, 37))):
         selectors = re.findall(r"tests/[^\s\\]+", batch)
         assert len(selectors) == len(set(selectors)) == count
         assert not re.search(r"(?:^|\s)(?:-m|--maxfail)(?:\s|=|$)", batch)
@@ -252,7 +252,11 @@ def test_resource_selection_retains_every_native_opt_in():
                 required.add(identity)
             if any(term in name for term in expression.split(" or ")):
                 selected.add(identity)
-    assert len(required) == 76
+    assert len(required) == 77
+    assert (
+        "tests/test_translator/test_configured_metal_dispatch.py",
+        "test_metal_configured_variants_execute",
+    ) in required
     assert required <= selected
     for name in (
         "test_record_members_execute_natively",
@@ -378,13 +382,18 @@ def test_project_arithmetic_selection_retains_every_device_test():
     selectors = re.findall(
         r"tests/test_translator/test_[a-z_]+\.py(?:::[a-z_]+)?", step
     )
-    assert len(selectors) == len(set(selectors)) == 9
+    assert len(selectors) == len(set(selectors)) == 10
+    assert {
+        "tests/test_translator/test_cuda_half_bitcasts.py::test_raw_half_casts_execute",
+        "tests/test_translator/test_half_bitcast_identity.py::test_half_bitcasts_execute",
+        "tests/test_translator/test_half_bitcast_identity.py::test_half_buffer_bitcasts_execute",
+    } <= set(selectors)
     assert selectors[0] == (
         "tests/test_translator/test_metal_arithmetic_ownership.py::"
         "test_arithmetic_builtin_ownership_executes"
     )
     modules = {selector.split("::")[0] for selector in selectors}
-    assert len(modules) == 8
+    assert len(modules) == 9
     selected = set()
     required = set()
     for module in modules:
@@ -412,7 +421,7 @@ def test_project_arithmetic_selection_retains_every_device_test():
                 for node in ast.walk(function)
             ):
                 required.add(identity)
-    assert len(required) == 13
+    assert len(required) == 14
     assert selected == required
 
 

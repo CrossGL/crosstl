@@ -315,7 +315,17 @@ def _hlsl_push_reference(text, operation):
     return {"slot": 0, "kind": "uniform", "register": "b0"}
 
 
-def _hlsl(text, group, constants, slots, *, queue=None, cbv=None):
+def _hlsl(
+    text,
+    group,
+    constants,
+    slots,
+    *,
+    queue=None,
+    cbv=None,
+    sample_query=None,
+    texture_slot=None,
+):
     entry = _single(ENTRY_PATTERNS["hlsl"], text)
     from . import directx_resources
 
@@ -329,6 +339,10 @@ def _hlsl(text, group, constants, slots, *, queue=None, cbv=None):
         raise InterfaceChanged(f"Unexpected HLSL registers: {registers}")
     # The kernel's other resources bind as :mod:`.directx_resources` describes.
     buffers, extras = directx_resources.split(declared, slots)
+    if texture_slot is not None:
+        from .directx_texture_table import table_bindings
+
+        extras = table_bindings(buffers, extras, texture_slot)
     if implicit:
         if extras or slots != (0, 1):
             raise InterfaceChanged("Expected only the two HLSL push probe buffers")
@@ -363,6 +377,8 @@ def _hlsl(text, group, constants, slots, *, queue=None, cbv=None):
         if found["group"] != (1, 1, 1):
             raise InterfaceChanged("The HLSL counter probe requires one invocation")
         found["d3d12_queue"] = directx_resources.queue_record(buffers, extras, *queue)
+    elif sample_query is not None:
+        found["extras"] = [directx_resources.sample_query_record(extras, *sample_query)]
     elif extras:
         found["extras"] = directx_resources.records(extras, text)
     return found
@@ -669,8 +685,10 @@ def interface(
     omitted_input=False,
     spec_id_zero=None,
     specialize_group_x=False,
+    d3d12_texture_slot=None,
     d3d12_queue=None,
     d3d12_cbv=None,
+    d3d12_sample_query=None,
     vulkan_local_size=None,
 ):
     """Entry point, workgroup size, ordered storage slots and constants block of an artifact.
@@ -695,10 +713,18 @@ def interface(
     ):
         raise InterfaceChanged("A fixed 2D local size requires unspecialized Vulkan")
     options = {}
+    if d3d12_sample_query is not None:
+        if target != "hlsl" or input_count != 1 or slots is not None or constants:
+            raise InterfaceChanged("Expected a direct HLSL sample query with one input")
+        options["sample_query"] = d3d12_sample_query
     if d3d12_cbv is not None:
         if target != "hlsl" or not constants:
             raise InterfaceChanged("Expected an HLSL constants block")
         options["cbv"] = d3d12_cbv
+    if d3d12_texture_slot is not None:
+        if target != "hlsl" or input_count != 1 or constants or slots is not None:
+            raise InterfaceChanged("Expected a texture table with one HLSL input")
+        options["texture_slot"] = d3d12_texture_slot
     if d3d12_queue is not None:
         if target != "hlsl" or input_count != 3 or slots is not None or constants:
             raise InterfaceChanged(

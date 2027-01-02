@@ -1,1 +1,0 @@
-Elements of constant arrays work as texture offsets, `dotAccSatEXT` saturates sums of 32-bit components as SPIR-V does, SPIR-V output finds the size of an element of an array of separate textures, and HLSL output tells apart images whose sizes it asks for.

@@ -58,10 +58,10 @@ def _block_size(params):
     return 16 * ((params["size"] + 3) // 4)
 
 
-def _layout(program, names, params):
-    if "Uniforms" not in program:
+def _layout(program, names, params, block_name="Uniforms"):
+    if block_name not in program:
         return None
-    block = program["Uniforms"]
+    block = program[block_name]
     if block.binding != 0 or block.size != 512 * len(names):
         return None
     expected = {
@@ -93,14 +93,14 @@ def _layout(program, names, params):
     return expected
 
 
-def _interface(driver, program, names, params, texture):
+def _interface(driver, program, names, params, texture, *, es_function=False):
     """Check every active member of both std140 blocks and the single output."""
     gl = driver._gl
     count = _I()
     driver.glGetProgramiv(program.glo, _ACTIVE_UNIFORM_BLOCKS, ct.byref(count))
     if count.value != 1 + bool(params):
         return False
-    expected = _layout(program, names, params)
+    expected = _layout(program, names, params, "B0" if es_function else "Uniforms")
     driver.glGetProgramiv(program.glo, _ACTIVE_UNIFORMS, ct.byref(count))
     if expected and texture:
         name, sampler = webgl_pair_textures.field(texture)
@@ -214,21 +214,52 @@ def _framebuffer(gl, colors, stack, clear=_SENTINEL, *, depth=False):
         gl("glClearBufferfv", None, _U, _I, _P)(0x1800, i, (ct.c_float * 4)(*clear))
 
 
+def _qualifier(version, feature):
+    location = "layout(location = 0) " if version == "#version 320 es" else ""
+    interpolation = {
+        "flat-interpolation": "flat ",
+        "centroid-interpolation": "centroid ",
+    }.get(feature, "")
+    return interpolation + location
+
+
+def _control(version, feature):
+    qualifier = _qualifier(version, feature)
+    if feature == "view-index":
+        return f"""{version}
+#extension GL_OVR_multiview2 : require
+precision highp float;
+{qualifier}in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() {{ color = vec4(uv, float(gl_ViewID_OVR), 1.0); }}
+"""
+    return f"""{version}
+precision highp float;
+{qualifier}in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() {{ color = vec4(uv, 0.0, 1.0); }}
+"""
+
+
 def _vertex(version, feature):
+    qualifier = _qualifier(version, feature)
+    if feature == "view-index":
+        version += "\n#extension GL_OVR_multiview2 : require\nlayout(num_views = 2) in;"
     if feature == "point-coordinate":
-        return version + """
-out vec2 uv;
-void main() {
+        return f"""{version}
+{qualifier}out vec2 uv;
+void main() {{
     uv = vec2(0.75, 0.25);
     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
     gl_PointSize = 4.0;
-}
+}}
 """
-    qualifier = "flat " if feature == "flat-interpolation" else ""
+    # Match the WebGL edge x + y = 3.625 in the four-pixel viewport.
+    shrink = "\n    uv *= 0.453125;" if feature == "centroid-interpolation" else ""
     return f"""{version}
 {qualifier}out vec2 uv;
 void main() {{
-    uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));{shrink}
     gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
 }}
 """
@@ -262,13 +293,7 @@ def _fragment(driver, context, source, feature, stack, own):
             raise
         # Prove this context can link the same vertex shader with the
         # expected interface before attributing a rejected link to the target.
-        qualifier = "flat " if feature == "flat-interpolation" else ""
-        control = f"""{source.splitlines()[0]}
-precision highp float;
-{qualifier}in vec2 uv;
-layout(location = 0) out vec4 color;
-void main() {{ color = vec4(uv, 0.0, 1.0); }}
-"""
+        control = _control(source.splitlines()[0], feature)
         own(context.program(vertex_shader=vertex, fragment_shader=control))
         return {"rejected": str(error)}
     count = _I()
@@ -287,6 +312,14 @@ void main() {{ color = vec4(uv, 0.0, 1.0); }}
     if outputs != expected:
         return {"rebound": f"expected {expected}, found {outputs}"}
     vao = own(context.vertex_array(program, []))
+    if feature == "view-index":
+        from . import webgl_views
+
+        return webgl_views.draw(driver, context, vertex, vao, stack, own)
+    if feature == "centroid-interpolation":
+        from . import webgl_centroid
+
+        return webgl_centroid.draw(gl, context, vertex, vao, stack, own)
     # Keep (0, 0) as the origin for gl_FragCoord. Check two extra rows and
     # columns for stray writes in addition to every covered or discarded pixel.
     clear = (-1.0, -2.0, -3.0, -4.0)
@@ -349,7 +382,18 @@ def _loose_input(driver, program, feature):
     )
 
 
-def _render(driver, context, source, names, samples, feature, *, loose=False):
+def _render(
+    driver,
+    context,
+    source,
+    names,
+    samples,
+    feature,
+    *,
+    loose=False,
+    es_function=False,
+    constant=False,
+):
     with ExitStack() as stack:
 
         def own(resource):
@@ -383,16 +427,22 @@ def _render(driver, context, source, names, samples, feature, *, loose=False):
             if feature in webgl_textures.NAMES
             else None
         )
+        if es_function and constant and texture and "u0" not in program:
+            # An unused sampler may disappear from the constant-color draw.
+            texture = None
         if loose:
             if names != ["fin"] or not _loose_input(driver, program, feature):
                 return {"unrun": "unexpected WebGL math uniform or output layout"}
-        elif not _interface(driver, program, names, params, texture):
+        elif not _interface(
+            driver, program, names, params, texture, es_function=es_function
+        ):
             return {
                 "rebound": (
                     "expected the declared std140 blocks and one vec4 at location 0"
                 )
             }
-        if texture and not webgl_pair_textures.bind(driver, program, stack, texture):
+        bind = webgl_pair_textures.bind_es if es_function else webgl_pair_textures.bind
+        if texture and not bind(driver, program, stack, texture):
             return {"rebound": "unexpected sampler units"}
         vao = own(context.vertex_array(program, []))
         color = own(context.renderbuffer((18, 3), components=4, dtype="f4"))
@@ -456,6 +506,17 @@ def _version(es, feature):
     return "#version 330 core\n"
 
 
+def profiles(row):
+    """The browser must consume the original ESSL 300 shader, with no profile changes on Mesa."""
+    return (
+        row.into in ("gles", "glsl")
+        and len(row.sources) == 2
+        and all(isinstance(s, str) for s in row.sources)
+        and row.sources[0].startswith("#version 300 es\n")
+        and row.sources[1].startswith(_version(row.into == "gles", row.feature.name))
+    )
+
+
 def draw(driver, api, identity, job):
     """Use the isolated EGL worker and its exact compiler profile."""
     from . import linking, webgl_math, webgl_pairs
@@ -468,8 +529,30 @@ def draw(driver, api, identity, job):
     if not version or version.startswith("OpenGL ES") != es:
         return {"unrun": "unexpected GL context"}
     stage = "vertex" if job["feature"] in webgl_pairs.VERTICES else "fragment"
-    if not source.startswith(_version(es, job["feature"])):
+    es_function = False
+    if job.get("native_es"):
+        from . import webgl_es_functions, webgl_from_gles
+
+        es_function = job["feature"] in webgl_es_functions.NAMES
+
+        if not (
+            es
+            and version.startswith("OpenGL ES 3.2 ")
+            and (
+                job["feature"] in webgl_from_gles.NAMES
+                or es_function
+                and job.get("names") == ["fin"]
+            )
+            and source.startswith("#version 320 es\n")
+        ):
+            return {"unrun": "unexpected native OpenGL ES graphics profile"}
+    elif not source.startswith(_version(es, job["feature"])):
         return {"unrun": f"unexpected translated {stage} version"}
+    if job["feature"] == "view-index":
+        from . import webgl_views
+
+        if reason := webgl_views.unavailable(driver._gl):
+            return {"unrun": reason}
     checked = driver.link(linking.SHADER_TYPES[stage], source)
     math_probe = job["feature"] in webgl_math.NAMES
     if not math_probe and checked["status"] != "linked":
@@ -504,7 +587,14 @@ def draw(driver, api, identity, job):
             info["original"] = reference["values"]
             if checked["status"] != "linked":
                 return {"rejected": linking._said(checked), **info}
-        result = _render(driver, context, source, *args)
+        result = _render(
+            driver,
+            context,
+            source,
+            *args,
+            es_function=es_function,
+            constant=job.get("constant", False),
+        )
         if (error := context.error) != "GL_NO_ERROR":
             return {"unrun": error}
         return {**result, **info}

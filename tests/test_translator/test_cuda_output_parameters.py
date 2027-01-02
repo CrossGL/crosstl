@@ -15,6 +15,8 @@ from crosstl.translator.codegen.cuda_refusals import CudaLoweringRefused
 from crosstl.translator.codegen.hip_refusals import HipLoweringRefused
 from tools.coverage import validators
 
+from .test_cuda_hip_matrix_helpers import run_on_host
+
 DIRECTIONS = """
 shader main {
     struct Pair { float a; float b; }
@@ -186,7 +188,7 @@ shader main {{
         # Deduced type arguments, an overload, and a call in a specialized body.
         ("bump(v.xy, vec2(1.0));", "bump_vec2(cgl_out_0, "),
         ("both(a, a);", "both_float(cgl_out_0, cgl_out_1);"),
-        ("inc<vec2>(v.zw, w);", "inc_vec2_overload1(cgl_out_0, w);"),
+        ("inc<vec2>(v.zw, w);", "inc_vec2(cgl_out_0, w);"),
         ("twice<float>(a);", "both_float(cgl_out_0, cgl_out_1); x = cgl_out_0;"),
     ],
 )
@@ -330,3 +332,46 @@ kernel void probe(device float* o [[buffer(0)]], uint i [[thread_position_in_gri
     code = crosstl.translate(str(path), backend=backend, format_output=False)
     assert "two(q, q);" in code
     _validates(backend, code)
+
+
+@pytest.mark.parametrize(("suffix", "backend"), [(".cu", "cuda"), (".hip", "hip")])
+@pytest.mark.parametrize(
+    ("setup", "call"),
+    [
+        ("auto* p = i++ ? &a[1] : &a[0];", "p->next()"),
+        ("auto p = true ? a : nullptr;", "p[i++].next()"),
+    ],
+)
+def test_a_method_updates_the_inferred_pointee_once(
+    tmp_path, suffix, backend, setup, call
+):
+    source = tmp_path / ("counter" + suffix)
+    source.write_text(
+        """
+        struct Counter {
+            int n;
+            __device__ int next() { return ++n; }
+            __device__ int next() const { return n + 4; }
+        };
+        extern "C" __global__ void count(int* result) {
+            Counter a[2] = {{1}, {3}};
+            int i = 0;
+            SETUP
+            int value = CALL;
+            result[0] = 1000 * i + 100 * value + 10 * a[0].n + a[1].n;
+        }
+        """.replace("SETUP", setup).replace("CALL", call),
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(source), backend=backend, format_output=False)
+    assert " = auto(" not in code
+    _validates(backend, code)
+    host = """
+        float* o;
+        void compute_main() {
+            int result[1] = {};
+            count(result);
+            o[0] = result[0];
+        }
+    """
+    assert run_on_host(tmp_path, code + host, {"o": [-1]})["o"] == [1223]

@@ -139,23 +139,45 @@ def _expected(name, driver=None):
     yield from (_GUARD,) * 4
 
 
-def _read(driver, shader, name, count):
+def _read(
+    driver,
+    shader,
+    name,
+    count,
+    *,
+    positions=None,
+    instances=_INSTANCES,
+    patch=None,
+    clockwise=False,
+):
     gl = driver._gl
     geometry = shader if name in gles_geometry.PROBES else None
     tessellation = None
-    positions = _POSITIONS
+    width = None
     varyings = [b"gl_Position"]
     if name in gles_control.PROBES:
-        tessellation = (shader, gles_control.evaluation(name))
-        positions = gles_control.positions(name)
+        if patch is None:
+            positions = gles_control.positions(name)
+            observer = gles_control.evaluation(name)
+        else:
+            observer, width = patch
+        tessellation = (shader, observer)
         varyings.append(b"levels")
         if name == "tessellation-patch-output":
             varyings.append(b"patchValue")
     elif name in gles_tessellation.PROBES:
-        tessellation = (gles_tessellation.control(name), shader)
-        positions = gles_tessellation.positions(name)
-    elif geometry:
-        positions = gles_geometry.positions(name)
+        if patch is None:
+            positions = gles_tessellation.positions(name)
+            control = gles_tessellation.control(name)
+        else:
+            control, width = patch
+        tessellation = (control, shader)
+    elif positions is None:
+        positions = gles_geometry.positions(name) if geometry else _POSITIONS
+    if patch is not None and (
+        not positions or not width or width < 0 or len(positions) % width
+    ):
+        raise ValueError("expected complete input patches")
     vertex = shader if name in PROBES else _PASS_THROUGH_VERTEX
     attribute = b"position" if name in PROBES else b"data"
     if extra := _EXTRA.get(name):
@@ -180,9 +202,15 @@ void main() {{ color = vec4(1.0); }}
         if gl("glGetAttribLocation", _I, _U, ctypes.c_char_p)(program, attribute) != 0:
             raise RuntimeError("expected position at attribute 0")
         if tessellation:
-            layout = "tessellation-evaluation" if name in gles_control.PROBES else name
+            layout = name
+            if name in gles_control.PROBES:
+                layout = (
+                    "tessellation-winding-cw"
+                    if clockwise
+                    else "tessellation-evaluation"
+                )
             mode, capture = gles_tessellation.modes(
-                driver, stack, program, layout, input_width=len(positions)
+                driver, stack, program, layout, input_width=width or len(positions)
             )
         elif geometry:
             mode, capture = gles_geometry.modes(driver, program, name)
@@ -216,7 +244,7 @@ void main() {{ color = vec4(1.0); }}
         end = gl("glEndTransformFeedback", None)
         begin(capture)
         try:
-            draw(mode, 0, len(positions), _INSTANCES if name in PROBES else 1)
+            draw(mode, 0, len(positions), instances if name in PROBES else 1)
         finally:
             end()
         if error := gl("glGetError", _U)():

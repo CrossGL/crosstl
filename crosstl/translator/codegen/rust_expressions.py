@@ -8,9 +8,11 @@ from ..ast import (
     BlockNode,
     ConstructorNode,
     LambdaNode,
+    LiteralNode,
     MatchNode,
     MemberAccessNode,
     MeshOpNode,
+    PrimitiveType,
     RayQueryOpNode,
     RayTracingOpNode,
     TextureNode,
@@ -469,8 +471,12 @@ class RustExpressionMixin:
         )
         if component_store is not None:
             return component_store
-        operand = self.generate_expression(operand_expr)
         assignment_op = "+=" if op == "++" else "-="
+        one = LiteralNode(1, PrimitiveType("int"))
+        swizzle = self.generate_swizzle_assignment(operand_expr, one, assignment_op)
+        if swizzle is not None:
+            return swizzle
+        operand = self.generate_expression(operand_expr)
         increment = self.rust_increment_literal(
             self.expression_result_type(operand_expr)
         )

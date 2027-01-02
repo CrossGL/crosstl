@@ -160,3 +160,20 @@ def test_other_subgroup_barriers_remain_available_in_fragment(tmp_path, name):
 def test_stage_restriction_does_not_apply_to_non_glsl_targets():
     program = Parser(Lexer(FRAGMENT).get_tokens()).parse()
     assert refuse_misplaced_builtin_functions(program, "metal") == 0
+
+
+def test_shared_barrier_counts_all_calls_once_per_reaching_entry():
+    source = """shader Probe {
+        void sharedBarrier() {
+            subgroupMemoryBarrierShared();
+            subgroupMemoryBarrierShared();
+        }
+        compute {
+            void first() { sharedBarrier(); sharedBarrier(); }
+        }
+        compute {
+            void second() { sharedBarrier(); }
+        }
+    }"""
+    program = Parser(Lexer(source).get_tokens()).parse()
+    assert refuse_misplaced_builtin_functions(program, "opengl") == 4

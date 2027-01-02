@@ -45,6 +45,7 @@ from .rule_table import (
     WRAP,
     source_families,
 )
+from .scoped_walk import entry_declarations
 
 INT32_MIN = -(1 << 31)
 INT32_MAX = (1 << 31) - 1
@@ -105,6 +106,7 @@ class Annotator:
         if not self.families and not _has_untyped_intrinsics(self.program):
             return
         program, scope = self.program, self.scope
+        self.entry_declarations = entry_declarations(program)
         for constant in getattr(program, "constants", None) or []:
             scope.declare(constant.name, constant.const_type)
             value = self.constant_value(constant.value)
@@ -138,6 +140,12 @@ class Annotator:
         if is_helper(function):
             return
         self.scope.push()
+        # Hoisted kernel arguments hide same-named arguments of other entries.
+        for declared in self.entry_declarations.get(function.name, ()):
+            if isinstance(declared, A.VariableNode):
+                self._declare_variables((declared,))
+            else:
+                self.scope.declare_cbuffer(declared)
         for parameter in function.parameters or []:
             self.scope.declare(parameter.name, parameter.param_type)
         if function.body is not None:

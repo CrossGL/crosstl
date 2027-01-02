@@ -16,7 +16,8 @@ each access as the scalars it covers:
 - A pointer local (``int* p = (int*)&f;``) that is only dereferenced and never moved is the variable it points into.
 
 Other uses, such as a cast pointer that a function receives, stay as they are for the passes and generators after this
-one. So does a ``double`` read from or written as words where the target has no ``packDouble2x32``.
+one. So does a ``double`` read from or written as words where the target has no ``packDouble2x32``: Metal output
+casts the pointer.
 """
 
 from __future__ import annotations
@@ -54,9 +55,9 @@ _SHARED = frozenset(
 # CUDA and HIP output cast the pointer itself, and CrossGL keeps the cast. So does Metal output for a Metal program,
 # whose casts name the address space.
 _NATIVE_POINTERS = frozenset({"", "cgl", "crossgl", "cuda", "hip"})
-# These targets take the two words of a ``double``.
+# These targets take the two words of a ``double``. In WGSL output it is its words.
 _DOUBLE_WORDS = frozenset(
-    {"directx", "hlsl", "opengl", "glsl", "slang", "spirv", "vulkan"}
+    {"directx", "hlsl", "opengl", "glsl", "slang", "spirv", "vulkan", "wgsl"}
 )
 
 

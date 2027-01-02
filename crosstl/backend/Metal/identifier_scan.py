@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
-from .name_patterns import any_name
+from .name_patterns import identifier_branches
 
 __all__ = [
     "LITERAL_TEXT",
@@ -29,10 +29,8 @@ _SHORT_TEXT = 2000
 
 @lru_cache(maxsize=256)
 def _name_pattern(names):
-    alternatives = any_name(sorted(names))
-    return re.compile(
-        rf"{SKIPPED_TEXT}|(?<!\w)(?P<name>{alternatives})(?!\w)", re.DOTALL
-    )
+    alternatives = identifier_branches(sorted(names))
+    return re.compile(rf"(?P<name>{SKIPPED_TEXT}|{alternatives})", re.DOTALL)
 
 
 def named_identifiers(code, names, start=0):
@@ -48,5 +46,7 @@ def named_identifiers(code, names, start=0):
     if not names:
         return
     for match in _name_pattern(names).finditer(code, start):
-        if match.lastgroup is not None:
+        # One capture around the alternatives leaves each branch's
+        # initial exposed. Literals and comments always begin with punctuation.
+        if code[match.start()] not in "\"'/":
             yield match

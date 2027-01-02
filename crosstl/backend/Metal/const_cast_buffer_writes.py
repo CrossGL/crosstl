@@ -36,6 +36,7 @@ from .MetalAst import (
     UnaryOpNode,
     VariableNode,
 )
+from .source_nodes import source_nodes
 
 __all__ = ["mark_const_cast_written_buffers"]
 
@@ -43,31 +44,8 @@ _STEP_OPERATORS = frozenset({"++", "--"})
 _POINTER_ARITHMETIC = frozenset({"+", "-"})
 
 
-def _nodes(root):
-    """Every AST node below ``root`` in a deterministic depth-first order."""
-    seen = set()
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if id(node) in seen:
-            continue
-        seen.add(id(node))
-        if isinstance(node, (list, tuple)):
-            stack.extend(reversed(node))
-            continue
-        if isinstance(node, dict):
-            stack.extend(reversed(list(node.values())))
-            continue
-        if not hasattr(node, "__dict__") or isinstance(node, type):
-            continue
-        yield node
-        children = []
-        for field, value in vars(node).items():
-            if field in ("parent", "source_location"):
-                continue
-            if isinstance(value, (list, tuple, dict)) or hasattr(value, "__dict__"):
-                children.append(value)
-        stack.extend(reversed(children))
+def _nodes(root, *, stable_lists=False):
+    return source_nodes(root, forward_fields=True, stable_lists=stable_lists)
 
 
 def _words(text):
@@ -221,7 +199,7 @@ class _FunctionWrites:
 
 def mark_const_cast_written_buffers(ast):
     """Set ``metal_storage_written`` on each ``device const`` pointer parameter a function stores through."""
-    for function in _nodes(ast):
+    for function in _nodes(ast, stable_lists=True):
         if not isinstance(function, FunctionNode):
             continue
         params = [
@@ -232,7 +210,7 @@ def mark_const_cast_written_buffers(ast):
         if not params or getattr(function, "body", None) is None:
             continue
         analysis = _FunctionWrites({param.name for param in params})
-        body = list(_nodes(function.body))
+        body = list(_nodes(function.body, stable_lists=True))
         analysis.collect_aliases(body)
         written = analysis.written(body)
         for param in params:

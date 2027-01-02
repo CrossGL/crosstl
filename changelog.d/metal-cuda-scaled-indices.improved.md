@@ -1,1 +1,0 @@
-Metal now translates CUDA nearest-neighbor sampling kernels that multiply unsigned 64-bit coordinates by double scale factors. The generated integer code preserves both rounding steps before truncation.

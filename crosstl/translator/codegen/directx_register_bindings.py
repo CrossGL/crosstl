@@ -26,6 +26,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import DirectXRefusal
+from ..semantics.argument_conditions import argument_condition
 from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..validation import expression_debug_name
 from .array_utils import evaluate_literal_int_expression, split_array_type_suffix
@@ -235,6 +236,9 @@ class DirectXRegisterBindingMixin:
         if "register" in attr_names:
             return False
         if self.directx_relocatable_binding_annotation(node):
+            return True
+        # Two Metal arguments that are each there only with a function constant may name one index.
+        if argument_condition(node) is not None:
             return True
         return "binding" in attr_names and "set" in attr_names
 

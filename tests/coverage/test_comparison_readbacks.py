@@ -48,11 +48,37 @@ def test_direct_comparisons_require_the_normal_signed_input_and_float_result(
     )
 
 
-@pytest.mark.parametrize("name", sorted(scalar_operators.NAMES))
+@pytest.mark.parametrize(
+    "old,new",
+    [("float fin", "int fin"), ("int iin", "uint iin"), ("float outp", "int outp")],
+)
+@pytest.mark.parametrize(
+    "name",
+    [
+        "bool-vector-logic",
+        "bool-vector-conversion",
+        "vector-comparison",
+        "vector-conversion",
+        "vector-truncation",
+    ],
+)
+def test_boolean_logic_needs_both_typed_inputs_and_the_float_result(name, old, new):
+    row = _row("gles", name)
+    assert gles_compute.accepts(row)
+    altered = row.sources[0].replace(old, new)
+    assert altered != row.sources[0]
+    assert not gles_compute.accepts(replace(row, sources=(altered, altered)))
+
+
+@pytest.mark.parametrize("name", sorted(scalar_operators.INPUTS))
 def test_compute_hosts_check_the_entire_native_result(name):
-    samples = execution.direct_inputs(name, "iin")
     feature = construct_feature("gles", name)
-    np.testing.assert_array_equal(samples, execution.probe_inputs(feature, "iin"))
+    inputs = tuple(
+        execution.direct_inputs(name, key) for key in scalar_operators.INPUTS[name]
+    )
+    for values, key in zip(inputs, scalar_operators.INPUTS[name]):
+        np.testing.assert_array_equal(values, execution.probe_inputs(feature, key))
+    samples = inputs if len(inputs) > 1 else inputs[0]
     size = execution.THREADS
     expected = scalar_operators.expected(name, samples, size)
     assert not scalar_operators.mismatch(name, samples, expected, size)
@@ -87,6 +113,129 @@ def test_the_unsigned_tie_keeps_every_original_mask_on_the_input_ramps():
         scalar_operators.expected(name, inputs, execution.THREADS),
         np.resize(words, execution.THREADS),
     )
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("float* fin", "int* fin"),
+        ("int* iin", "uint* iin"),
+        ("float* outp", "int* outp"),
+    ],
+)
+@pytest.mark.parametrize(
+    "name", ["vector-comparison", "vector-conversion", "vector-truncation"]
+)
+def test_opencl_vector_comparison_needs_both_typed_inputs(name, old, new):
+    row = _row("opencl", name)
+    assert opencl_compute.accepts(row)
+    altered = row.sources[0].replace(old, new)
+    assert altered != row.sources[0]
+    assert not opencl_compute.accepts(replace(row, sources=(altered, altered)))
+
+
+def _check_vector_comparison(monkeypatch, language, host):
+    changes = [
+        ("float r =", "eq.x = eq.y; float r =", 59),
+        ("float r =", "eq = eq.yx; float r =", 59),
+        ("all(eq)", "any(eq)", 59),
+        ("all(eq)", "false", 5),
+    ]
+    _check_vectors(
+        monkeypatch,
+        language,
+        host,
+        "vector-comparison",
+        "floating vector comparisons",
+        changes,
+    )
+
+
+def _check_vector_truncation(monkeypatch, language, host):
+    changes = [
+        ("float r =", "b.x += 1.0; float r =", 64),
+        ("float r =", "b.y = 0.0; float r =", 64),
+        ("float r =", "j.x += 16; j.y -= 1; float r =", 64),
+        ("float r =", "c.x += 32.0; c.y -= 1.0; float r =", 64),
+    ]
+    _check_vectors(
+        monkeypatch,
+        language,
+        host,
+        "vector-truncation",
+        "truncated vector components",
+        changes,
+    )
+
+
+def _check_vector_conversion(monkeypatch, language, host):
+    shift = "uint2 h =" if language == "opencl" else "uvec2 h ="
+    changes = [
+        (shift, "u.x ^= 1u; " + shift, 64),
+        (shift, "u.y ^= 1u; " + shift, 64),
+        ("float r =", "h.x ^= 1u; float r =", 64),
+        ("float r =", "u = u.yx; float r =", 64),
+    ]
+    _check_vectors(
+        monkeypatch,
+        language,
+        host,
+        "vector-conversion",
+        "numeric vector conversions",
+        changes,
+    )
+
+
+def _check_vectors(monkeypatch, language, host, name, rule, changes):
+    monkeypatch.delenv(execution.executed.EXECUTIONS, raising=False)
+    row = _row(language, name)
+    source = row.sources[0]
+    rows = [row]
+    for old, new, _ in changes:
+        assert source.count(old) == 1
+        bad = source.replace(old, new)
+        rows.extend(
+            replace(row, sources=programs)
+            for programs in ((source, bad), (bad, source), (bad, bad))
+        )
+    results, used = execution.run(rows, host.RUNTIME, workers=1)
+    assert used == [host.RUNTIME] and len(results) == len(rows)
+    assert results[0].runtime == host.RUNTIME and results[0].outcome == "supported"
+    for i, (_, _, different) in enumerate(changes):
+        wrong, bad_native, both = results[1 + 3 * i : 4 + 3 * i]
+        assert wrong.runtime == host.RUNTIME and wrong.outcome == "wrong"
+        assert f"\n{different} output words differ." in wrong.detail
+        for withheld in (bad_native, both):
+            assert not withheld.runtime and withheld.outcome == "supported"
+            assert f"native {name} wrote" in withheld.unrun
+            assert rule in withheld.unrun
+
+
+def test_es_vector_comparison_detects_swapped_components(monkeypatch):
+    pytest.importorskip("moderngl")
+    from .test_linking import _context
+
+    if not _context("opengles"):
+        pytest.skip("requires an OpenGL ES context")
+    _check_vector_comparison(monkeypatch, "gles", gles_compute)
+
+
+def test_es_vector_truncation_detects_changes_hidden_by_the_sum(monkeypatch):
+    pytest.importorskip("moderngl")
+    from .test_linking import _context
+
+    if not _context("opengles"):
+        pytest.skip("requires an OpenGL ES context")
+    _check_vector_truncation(monkeypatch, "gles", gles_compute)
+
+
+def test_es_vector_conversion_checks_the_entire_unsigned_result(monkeypatch):
+    pytest.importorskip("moderngl")
+    from .test_linking import _context
+
+    if not _context("opengles"):
+        pytest.skip("requires an OpenGL ES context")
+    _check_vector_conversion(monkeypatch, "gles", gles_compute)
 
 
 def test_es_high_bit_tie_detects_an_exclusive_comparison(monkeypatch):

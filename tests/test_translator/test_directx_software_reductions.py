@@ -406,6 +406,7 @@ def _execute_words(
     buffer_byte_offset=None,
     buffer_view_executor=None,
     module_compiler=None,
+    observe_input=False,
 ):
     compiler = _compile if module_compiler is None else module_compiler
     artifact, module = compiler(generated, tmp_path, flags=compile_flags)
@@ -430,6 +431,7 @@ def _execute_words(
             dtype="uint32",
             shape=(len(values),),
             value=values,
+            observe_input=observe_input and slot == 0,
             allocation=(
                 RuntimeAllocationView(
                     allocation_id=name,
@@ -458,6 +460,10 @@ def _execute_words(
             workgroup_count=workgroup_count,
         ),
     )
+    if observe_input:
+        # Snapshot before dispatch. The binding shares its mutable values with the upload list.
+        uploaded = inputs["inputWords"]
+        original = struct.pack(f"<{len(uploaded)}I", *uploaded)
     (tmp_path / "inputs.json").write_text(json.dumps(inputs))
     (tmp_path / "expected.json").write_text(json.dumps(expected))
     state = SimpleNamespace(details={})
@@ -472,6 +478,8 @@ def _execute_words(
     evidence = {
         "type": value_type,
         "logicalWidth": 32,
+        "entryPoint": request.entry_point,
+        "buffers": {name: binding.to_json() for name, binding in buffers.items()},
         "workgroupSize": list(workgroup_size),
         "workgroupCount": list(workgroup_count),
         "bufferByteOffset": buffer_byte_offset,
@@ -509,6 +517,19 @@ def _execute_words(
         retain_runtime()
     if buffer_byte_offset is not None:
         assert state.details["directxRuntime"]["runtime"] == "native-buffer-views"
+    if observe_input:
+        # Compare the full upload, including the guard, only after saving both readbacks.
+        observed = bytes.fromhex(outputs["inputWords"]["observationBytes"])
+        if observed != original:
+            # A full pytest diff of a zeroed readback can outlive the WARP run.
+            offset = next(
+                (i for i, (a, b) in enumerate(zip(original, observed)) if a != b),
+                min(len(original), len(observed)),
+            )
+            raise AssertionError(
+                f"The read-only input or its guard changed at byte {offset} "
+                f"(expected {len(original)} bytes, got {len(observed)})"
+            )
     actual = outputs["outputWords"]["values"]
     assert actual[len(expected) :] == guard
     assert len(actual) == len(expected) + len(guard)
@@ -548,6 +569,10 @@ def test_word_executor_retains_runtime_identity(
         def dispatch(self, adapter, state, request):
             before = json.loads((tmp_path / "evidence.json").read_text())
             assert before["availability"]["details"]["device"] == "Test device"
+            assert before["entryPoint"] == "CSMain"
+            assert before["buffers"] == {
+                key: binding.to_json() for key, binding in request.buffers.items()
+            }
             state.details["dispatched"] = True
             assert request.loaded_artifact == b"compiled"
             for binding in request.buffers.values():
@@ -599,6 +624,74 @@ def test_word_executor_retains_runtime_identity(
         assert "dispatchError" not in evidence
     assert evidence["moduleSha256"] == hashlib.sha256(b"compiled").hexdigest()
     assert flags == [("-Gis",)]
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [None, 0, -1, "zeroed", "short", "long"],
+    ids=["intact", "first-byte", "guard", "zeroed", "short", "long"],
+)
+def test_multiwave_reduction_retains_read_only_bytes(tmp_path, monkeypatch, corrupt):
+    from crosstl.project.native_runtime_drivers import _prepare_directx_buffers
+    from tests.test_translator import test_directx_multiwave_reduction as reduction
+
+    artifact = tmp_path / "translated.hlsl"
+    artifact.write_text("source")
+    binary = tmp_path / "translated.dxil"
+    binary.write_bytes(b"compiled")
+    monkeypatch.setattr(reduction, "_translate", lambda *a: ("source", None))
+    monkeypatch.setattr(reduction, "_compile", lambda *a, **k: (artifact, binary))
+    monkeypatch.setattr(reduction, "REPEATS", 1)
+    inputs = reduction._inputs("uint") + [0x6A15BEEF] * 32
+    raw = bytearray(struct.pack(f"<{len(inputs)}I", *inputs))
+    size = len(raw)
+    if corrupt == "zeroed":
+        raw[:] = bytes(size)
+        offset = 0
+    elif corrupt == "short":
+        raw.pop()
+        offset = size - 1
+    elif corrupt == "long":
+        raw.append(0)
+        offset = size
+    elif corrupt is not None:
+        raw[corrupt] ^= 1
+        offset = corrupt % size
+
+    class Runtime:
+        def is_available(self, adapter, request):
+            return SimpleNamespace(available=True, reason=None, details={})
+
+        def dispatch(self, adapter, state, request):
+            source, destination = _prepare_directx_buffers(request.buffers)
+            assert source.namespace == "srv" and source.observe_input
+            assert source.payload == struct.pack(f"<{len(inputs)}I", *inputs)
+            assert destination.namespace == "uav" and not destination.observe_input
+            if corrupt == 0:
+                # Even if a driver modifies the host list, the original upload is immutable.
+                request.buffers["inputWords"].value[0] ^= 1
+            return {
+                "inputWords": {"observationBytes": raw.hex()},
+                "outputWords": {
+                    "values": reduction._reference("uint") + [0x6A15BEEF] * 32
+                },
+            }
+
+    monkeypatch.setattr(sys.modules[__name__], "DirectXComputeRuntime", Runtime)
+    if corrupt is None:
+        reduction._run_reduction(tmp_path, "uint", observe_width=False)
+    else:
+        with pytest.raises(AssertionError, match="read-only input") as error:
+            reduction._run_reduction(tmp_path, "uint", observe_width=False)
+        assert str(error.value) == (
+            f"The read-only input or its guard changed at byte {offset} "
+            f"(expected {size} bytes, got {len(raw)})"
+        )
+    work = tmp_path / "dispatch-0"
+    assert json.loads((work / "inputs.json").read_text())["inputWords"] == inputs
+    actual = json.loads((work / "readback.json").read_text())
+    assert actual["inputWords"]["observationBytes"] == raw.hex()
+    assert actual["outputWords"]["values"][-1] == 0x6A15BEEF
 
 
 def test_software_reduction_oracle_checks_special_values():

@@ -10,6 +10,7 @@ from .array_utils import split_array_type_suffix
 from .slang_structured_atomics import (
     FLOAT_ATOMICS,
     INTEGER_ATOMICS,
+    inner_place,
     structured_buffer_atomic_location,
 )
 
@@ -115,6 +116,72 @@ class SlangStructuredBuffersMixin:
             )
             return self.structured_buffer_atomic_target_resource_type(object_expr)
         return self.structured_buffer_resource_type(target)
+
+    def slang_boolean_buffer_writer(self, node):
+        """Store a Boolean swizzle without taking a Boolean pointer into integer storage.
+
+        Slang lowers Boolean vectors in structured buffers to integer vectors for SPIR-V. A multi-lane store
+        can still use OpAccessChain with a pointer to bool for each component. Passing the vector by reference
+        evaluates its address once, and single-component stores use the actual storage type. Capture the entire
+        right side by value before writing a lane, including for a swap of two lanes in the same vector.
+        """
+        target = node.left
+        if not isinstance(target, MemberAccessNode) or node.operator not in (
+            "=",
+            "&=",
+            "|=",
+            "^=",
+        ):
+            return None
+        mask = str(target.member)
+        if not re.fullmatch(r"[xyzw]{2,4}|[rgba]{2,4}", mask) or len(set(mask)) != len(
+            mask
+        ):
+            return None
+        vector = self.convert_type(self.expression_result_type(target.object))
+        if vector not in ("bool2", "bool3", "bool4"):
+            return None
+        mask = mask.translate(str.maketrans("rgba", "xyzw"))
+        lanes = "xyzw"[: int(vector[-1])]
+        if not set(mask) <= set(lanes):
+            return None
+        resource = self.structured_buffer_atomic_target_resource_type(target.object)
+        if not self.is_writable_structured_buffer_resource_type(resource):
+            # Slang can inline a helper and pass the buffer member by reference.
+            root = target.object
+            while isinstance(root, (MemberAccessNode, ArrayAccessNode)):
+                root = inner_place(root)
+            name = getattr(root, "name", None)
+            if not name or not any(
+                getattr(param, "name", None) == name
+                and self.slang_parameter_direction_qualifiers(param) & {"out", "inout"}
+                for param in self.slang_parameters
+            ):
+                return None
+
+        value = f"bool{len(mask)}"
+        if node.operator != "=" and self.convert_type(
+            self.expression_result_type(node.right)
+        ) not in ("bool", value):
+            return None
+        op = {"=": "store", "&=": "and", "|=": "or", "^=": "xor"}[node.operator]
+        name = self.helper_function_name(f"__crossgl_{op}_{vector}_{mask}")
+        if name not in self.helper_functions:
+            if len(mask) == len(lanes):
+                order = "".join(lanes[mask.index(c)] for c in lanes)
+                source = "value" if order == lanes else f"value.{order}"
+                stores = f"    dest = {source};"
+            else:
+                stores = "\n".join(
+                    f"    dest.{dst} = value.{src};" for dst, src in zip(mask, lanes)
+                )
+            if node.operator != "=":
+                stores = f"    value = dest.{mask} {node.operator[0]} value;\n{stores}"
+            self.register_helper_function(
+                name,
+                f"{value} {name}(__ref {vector} dest, {value} value) {{\n{stores}\n    return value;\n}}",
+            )
+        return name
 
     def unique_expression_temp_name(self, base_name):
         candidate = base_name
@@ -465,6 +532,7 @@ class SlangStructuredBuffersMixin:
 
         buffer = self.generate_expression(args[0])
         value = self.generate_expression(args[1])
+        value = self.slang_storage_array_elements.append_value(value, buffer_type)
         return f"{buffer}.Append({value})"
 
     def buffer_consume_expression(self, args):
@@ -489,7 +557,9 @@ class SlangStructuredBuffersMixin:
             )
 
         buffer = self.generate_expression(args[0])
-        return f"{buffer}.Consume()"
+        return self.slang_storage_array_elements.consumed_value(
+            f"{buffer}.Consume()", buffer_type
+        )
 
     def buffer_counter_expression(self, func_name, args):
         """``IncrementCounter()`` / ``DecrementCounter()``, which Slang keeps on an ``RWStructuredBuffer``."""
@@ -590,6 +660,9 @@ class SlangStructuredBuffersMixin:
                 "    uint stride;\n"
                 "    buffer.GetDimensions(count, stride);\n"
             )
+        buffer_type = self.slang_storage_array_elements.wrapped_resource_type(
+            buffer_type
+        )
         return (
             f"uint {helper_name}({buffer_type} buffer)\n"
             "{\n"
@@ -758,6 +831,9 @@ class SlangStructuredBuffersMixin:
                 )
             receiver_expr = self.generate_expression(receiver)
             args_expr = ", ".join(self.generate_expression(arg) for arg in args)
+            args_expr = self.slang_storage_array_elements.append_value(
+                args_expr, receiver_type
+            )
             return f"{receiver_expr}.{member}({args_expr})"
 
         if member == "Consume":
@@ -779,6 +855,8 @@ class SlangStructuredBuffersMixin:
                     result_type or "uint",
                 )
             receiver_expr = self.generate_expression(receiver)
-            return f"{receiver_expr}.{member}()"
+            return self.slang_storage_array_elements.consumed_value(
+                f"{receiver_expr}.{member}()", receiver_type
+            )
 
         return None

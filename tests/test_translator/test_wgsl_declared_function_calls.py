@@ -104,3 +104,18 @@ def test_declared_function_and_alias_of_other_arity(tmp_path):
     value = stored_value(output)
     assert "lerp(x, 1.0)" in value
     assert "mix(x, 1.0, 0.5)" in value
+
+
+def test_math_builtin_calls_do_not_use_the_escaped_user_name(tmp_path):
+    output = translate(
+        tmp_path,
+        """
+    float sin(float x, float y) { return x + y; }
+    float dot(float x) { return x + 1.0; }
+    float ldexp(float x) { return x * 2.0; }""",
+        "sin(x, 2.0) + sin(x) + dot(x) + dot(vec3(x), vec3(1.0)) + ldexp(x) + ldexp(x, 2)",
+    )
+    value = stored_value(output)
+    assert "sin_(x, 2.0)" in value and "sin(x)" in value
+    assert "dot_(x)" in value and "dot(vec3<f32>(x), vec3<f32>(1.0))" in value
+    assert "ldexp_(x)" in value and "ldexp(x, 2)" in value

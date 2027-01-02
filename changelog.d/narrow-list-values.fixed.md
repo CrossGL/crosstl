@@ -1,1 +1,0 @@
-- CrossGL and OpenCL input: the values of a brace list are converted to the 8- and 16-bit integers that they initialize (`int8 a[2] = {200, x};`) in HLSL, OpenGL and Metal output, which kept 200. CUDA and HIP output, whose compilers refuse such a list, has the conversion too.

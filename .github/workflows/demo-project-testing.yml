@@ -42,10 +42,13 @@ permissions:
   contents: read
   actions: read
 
+# Pushes and scheduled sweeps both use refs/heads/main. A newer pending job
+# replaces the previous one in its group, even with cancel-in-progress off.
+# Include the event in each group so a push cannot displace a nightly check.
 jobs:
   ci-plan:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-ci-plan
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-ci-plan
       cancel-in-progress: false
     name: MLX validation plan
     runs-on: ubuntu-24.04
@@ -86,7 +89,7 @@ jobs:
 
   mlx-smoke:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-smoke
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-smoke
       cancel-in-progress: false
     name: MLX translation and numerical smoke
     needs: ci-plan
@@ -109,6 +112,8 @@ jobs:
       - name: Install system packages
         uses: ./.github/actions/apt-install
         with:
+          # A remote archive restore can outlast this entire 15-minute job.
+          cache: "false"
           packages: libegl1 libgl1-mesa-dri libglx-mesa0 libopengl0 glslang-tools spirv-tools
       - name: Install smoke prerequisites
         run: |
@@ -160,7 +165,7 @@ jobs:
 
   warp-conformance:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-warp-conformance
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-warp-conformance
       cancel-in-progress: false
     # Executes fixed HLSL wave controls and the translated multi-wave reduction
     # on the system WARP library and every checksum-pinned release. The
@@ -180,20 +185,9 @@ jobs:
       - name: Install CrossTL and the Direct3D runtime
         run: python -m pip install -e ".[directx-runtime]" pytest pytest-xdist "PyYAML>=6,<7"
       - name: Install pinned DXC
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $ProgressPreference = "SilentlyContinue"
-          $archive = Join-Path $env:RUNNER_TEMP "dxc.zip"
-          $root = Join-Path $env:RUNNER_TEMP "dxc"
-          Invoke-WebRequest -Uri "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602.24/dxc_2026_05_27.zip" -OutFile $archive
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne "cf658aacf070d3045e31b8f1f8a696c2945f37c1095019481ef7c513368db3b4") {
-            throw "DXC archive checksum mismatch."
-          }
-          Expand-Archive $archive -DestinationPath $root
-          $bin = Join-Path $root "bin/x64"
-          if (-not (Test-Path "$bin/dxc.exe")) { throw "DXC executable missing." }
-          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        uses: ./.github/actions/install-windows-d3d12
+        with:
+          dxc-only: "true"
       - name: Execute the controls on every WARP library
         shell: pwsh
         timeout-minutes: 30
@@ -235,7 +229,16 @@ jobs:
             } else {
               $archive = Join-Path $env:RUNNER_TEMP "warp-$version.zip"
               $root = Join-Path $env:RUNNER_TEMP "warp-$version"
-              Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$version/microsoft.direct3d.warp.$version.nupkg" -OutFile $archive -TimeoutSec 60
+              for ($attempt = 1; $attempt -le 3; $attempt++) {
+                try {
+                  Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$version/microsoft.direct3d.warp.$version.nupkg" -OutFile $archive -TimeoutSec 60
+                  break
+                } catch {
+                  if ($attempt -eq 3) { throw }
+                  Write-Warning "WARP $version download failed on attempt $attempt. Retrying."
+                  Start-Sleep -Seconds (5 * $attempt)
+                }
+              }
               if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $case.archiveSHA256) {
                 throw "WARP archive checksum mismatch: $version"
               }
@@ -277,13 +280,17 @@ jobs:
             warp-conformance/*/pytest/**/failures.json
             warp-conformance/*/pytest/**/readback.json
             warp-conformance/*/pytest/**/evidence.json
+            warp-conformance/*/pytest/**/inputs.json
+            warp-conformance/*/pytest/**/expected.json
+            warp-conformance/*/pytest/**/translated.hlsl
+            warp-conformance/*/pytest/**/translated.dxil
           retention-days: 14
           if-no-files-found: warn
 
   opengl:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-opengl
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-opengl
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'opengl')
     env:
@@ -442,7 +449,7 @@ jobs:
   metal:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-metal
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-metal
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'metal')
     env:
@@ -577,7 +584,7 @@ jobs:
   metal-float:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-metal-float
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-metal-float
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'metal-float')
     env:
@@ -634,7 +641,7 @@ jobs:
   directx:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-directx
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-directx
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'directx')
     env:
@@ -777,7 +784,7 @@ jobs:
   metal-host:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-metal-host
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-metal-host
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'metal-host')
     env:
@@ -1080,7 +1087,7 @@ jobs:
   native-metal-reference:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-native-metal-reference
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-native-metal-reference
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'native-metal-reference')
     env:
@@ -1149,7 +1156,7 @@ jobs:
   directx-dispatch-sequence:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-directx-dispatch-sequence
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-directx-dispatch-sequence
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'directx-dispatch-sequence')
     env:
@@ -1226,7 +1233,7 @@ jobs:
   opengl-dispatch-sequence:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-opengl-dispatch-sequence
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-opengl-dispatch-sequence
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'opengl-dispatch-sequence')
     env:
@@ -1278,7 +1285,7 @@ jobs:
   portable-host:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-portable-host-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-portable-host-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'portable-host')
     env:
@@ -1668,6 +1675,7 @@ jobs:
               tests/test_translator/test_partial_static_owners.py \
               tests/test_translator/test_software_subgroup_workgroup_ranges.py \
               tests/test_translator/test_project_workgroup_rules.py::test_selected_entry_rules_execute \
+              tests/test_translator/test_configured_metal_dispatch.py::test_metal_configured_variants_execute \
               tests/test_translator/test_project_subgroup_applicability.py \
               2>&1 | tee .mlx-portable-host/resource-values.log
       - name: Compare WARP arithmetic across codegen revisions
@@ -2489,7 +2497,7 @@ jobs:
 
   small-row-reductions:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-small-row-reductions-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-small-row-reductions-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'small-row-reductions')
     env:
@@ -2711,7 +2719,7 @@ jobs:
 
   upstream-ops-host:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-upstream-ops-host-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-upstream-ops-host-${{ strategy.job-index }}
       cancel-in-progress: false
     # Nightly, dispatch and ci:full only: a queue group or a push runs no group (ci_plan.QUEUE_EVENTS).
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'upstream-ops-host')
@@ -2977,7 +2985,7 @@ jobs:
 
   half-host:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-half-host-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-half-host-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'half-host')
     env:
@@ -3220,7 +3228,7 @@ jobs:
 
   quantized-host:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-quantized-host-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-quantized-host-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'quantized-host')
     env:
@@ -3517,7 +3525,7 @@ jobs:
 
   quantized-upstream-host:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-quantized-upstream-host-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-quantized-upstream-host-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'quantized-upstream-host')
     env:
@@ -3608,7 +3616,7 @@ jobs:
 
   integer64-host:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-integer64-host-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-integer64-host-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'integer64-host')
     env:
@@ -3748,7 +3756,7 @@ jobs:
 
   slice-update-host:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-slice-update-host-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-slice-update-host-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'slice-update-host')
     env:
@@ -3908,7 +3916,7 @@ jobs:
 
   conv-host:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-conv-host-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-conv-host-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'conv-host')
     env:
@@ -4015,7 +4023,7 @@ jobs:
 
   scatter-host:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-scatter-host-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-scatter-host-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'scatter-host')
     env:
@@ -4148,7 +4156,7 @@ jobs:
   row-packages:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-row-packages-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-row-packages-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'row-packages')
     env:
@@ -4203,7 +4211,7 @@ jobs:
 
   reductions:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-reductions-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-reductions-${{ strategy.job-index }}
       cancel-in-progress: false
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'reductions')
     env:
@@ -4410,7 +4418,7 @@ jobs:
   translator-native:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-translator-native-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-translator-native-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -4478,32 +4486,9 @@ jobs:
       - &step-install-windows-directx-shader-compiler
         name: Install Windows DirectX Shader Compiler
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ProgressPreference = "SilentlyContinue"
-          $archive = Join-Path $env:RUNNER_TEMP "dxc.zip"
-          $dxcRoot = Join-Path $env:RUNNER_TEMP "dxc"
-          $dxcUri = "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602.24/dxc_2026_05_27.zip"
-          for ($attempt = 1; $attempt -le 5; $attempt++) {
-            try {
-              Invoke-WebRequest -Uri $dxcUri -OutFile $archive
-              break
-            } catch {
-              if ($attempt -eq 5) {
-                throw
-              }
-              Write-Warning "DXC download failed on attempt $attempt; retrying."
-              Start-Sleep -Seconds (10 * $attempt)
-            }
-          }
-          Expand-Archive -Path $archive -DestinationPath $dxcRoot -Force
-          $dxc = Get-ChildItem -Path $dxcRoot -Recurse -Filter dxc.exe |
-            Where-Object { $_.FullName -match "\\bin\\x64\\dxc.exe$" } |
-            Select-Object -First 1
-          if ($null -eq $dxc) {
-            throw "dxc.exe not found in release archive."
-          }
-          $dxc.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        uses: ./.github/actions/install-windows-d3d12
+        with:
+          dxc-only: "true"
 
       - name: Prove native artifact contract refresh
         shell: bash
@@ -4873,6 +4858,7 @@ jobs:
               tests/test_translator/test_metal_additive_profile.py \
               tests/test_translator/test_precise_returns.py \
               tests/test_translator/test_metal_half_widening.py::test_half_widening_profile_executes \
+              tests/test_translator/test_cuda_half_bitcasts.py::test_raw_half_casts_execute \
               tests/test_translator/test_half_bitcast_identity.py::test_half_bitcasts_execute \
               tests/test_translator/test_half_bitcast_identity.py::test_half_buffer_bitcasts_execute
 
@@ -5100,7 +5086,7 @@ jobs:
   mlx-metal-porting:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-metal-porting-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-metal-porting-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -6637,7 +6623,7 @@ jobs:
   mlx-current-native-parity:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-current-native-parity-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-current-native-parity-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       MLX_LEG_SELECTED: ${{ contains(fromJSON(needs.ci-plan.outputs.legs), format('mlx-current-native-parity[{0}]', matrix.group)) }}
@@ -7714,7 +7700,7 @@ jobs:
   mlx-current-quantized-parity:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-current-quantized-parity-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-current-quantized-parity-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       MLX_LEG_SELECTED: ${{ contains(fromJSON(needs.ci-plan.outputs.legs), format('mlx-current-quantized-parity[{0}]', matrix.group)) }}
@@ -7814,7 +7800,7 @@ jobs:
   mlx-current-gemm-parity:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-current-gemm-parity-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-current-gemm-parity-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       MLX_LEG_SELECTED: ${{ contains(fromJSON(needs.ci-plan.outputs.legs), format('mlx-current-gemm-parity[{0}]', matrix.group)) }}
@@ -7902,7 +7888,7 @@ jobs:
   mlx-unary-metal-sources:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-unary-metal-sources-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-unary-metal-sources-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -7972,7 +7958,7 @@ jobs:
 
   mlx-unary-metal-roundtrip:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-unary-metal-roundtrip
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-unary-metal-roundtrip
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8024,7 +8010,7 @@ jobs:
   mlx-unary-complete-opengl-translation:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-unary-complete-opengl-translation-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-unary-complete-opengl-translation-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8095,7 +8081,7 @@ jobs:
   mlx-unary-complete-directx-translation:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-unary-complete-directx-translation-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-unary-complete-directx-translation-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8158,7 +8144,7 @@ jobs:
   mlx-binary-metal-sources:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-binary-metal-sources-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-binary-metal-sources-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8224,7 +8210,7 @@ jobs:
 
   mlx-binary-complete-metal-roundtrip:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-binary-complete-metal-roundtrip
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-binary-complete-metal-roundtrip
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8270,7 +8256,7 @@ jobs:
   mlx-copy-metal-sources:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-copy-metal-sources-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-copy-metal-sources-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8336,7 +8322,7 @@ jobs:
 
   mlx-copy-complete-metal-roundtrip:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-copy-complete-metal-roundtrip
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-copy-complete-metal-roundtrip
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8382,7 +8368,7 @@ jobs:
   mlx-reduce-metal-sources:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-reduce-metal-sources-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-reduce-metal-sources-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8448,7 +8434,7 @@ jobs:
 
   mlx-reduce-complete-metal-roundtrip:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-reduce-complete-metal-roundtrip
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-reduce-complete-metal-roundtrip
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8494,7 +8480,7 @@ jobs:
   mlx-quantized-metal-sources:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-quantized-metal-sources-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-quantized-metal-sources-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8561,7 +8547,7 @@ jobs:
 
   mlx-quantized-complete-metal-roundtrip:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-quantized-complete-metal-roundtrip
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-quantized-complete-metal-roundtrip
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8625,7 +8611,7 @@ jobs:
   mlx-quantized-wide-opengl:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-quantized-wide-opengl
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-quantized-wide-opengl
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8676,7 +8662,7 @@ jobs:
   mlx-reduce-complete-opengl-translation:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-reduce-complete-opengl-translation-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-reduce-complete-opengl-translation-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8735,7 +8721,7 @@ jobs:
   mlx-copy-complete-opengl-translation:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-copy-complete-opengl-translation-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-copy-complete-opengl-translation-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8794,7 +8780,7 @@ jobs:
   mlx-copy-complete-directx-translation:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-copy-complete-directx-translation-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-copy-complete-directx-translation-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8853,7 +8839,7 @@ jobs:
   mlx-reduce-complete-directx-translation:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-reduce-complete-directx-translation-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-reduce-complete-directx-translation-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8912,7 +8898,7 @@ jobs:
   mlx-binary-complete-opengl-translation:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-binary-complete-opengl-translation-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-binary-complete-opengl-translation-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -8971,7 +8957,7 @@ jobs:
   mlx-binary-complete-directx-translation:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-binary-complete-directx-translation-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-binary-complete-directx-translation-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -9030,7 +9016,7 @@ jobs:
   mlx-full-corpus-scout:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-full-corpus-scout
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-mlx-full-corpus-scout
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -9091,7 +9077,7 @@ jobs:
 
   result:
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-result
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-result
       cancel-in-progress: false
     # The one MLX check that branch protection and the merge queue require. Jobs
     # the selected tier skips count as passing; a failed or cancelled job fails it.

@@ -7,6 +7,7 @@ from crosstl.translator.codegen.directx_codegen import (
     DirectXNative16BitUnsupportedError,
     HLSLCodeGen,
 )
+from crosstl.translator.codegen.lowering_refusals import LoweringRefused
 
 
 def test_memo_replays_the_native_16_bit_requirement_on_every_hit():
@@ -56,6 +57,39 @@ def test_memo_follows_declarations_made_after_the_first_lookup(declare, expected
     assert generator.map_type("Payload") == "Payload"
     declare(generator)
     assert generator.map_type("Payload") == expected
+
+
+@pytest.mark.parametrize(
+    "name", ["Float16", "dim3", "HitObject", "atomic_uint", "__half"]
+)
+def test_foreign_type_refusal_follows_each_program(name):
+    generator = HLSLCodeGen()
+    source = f"shader S {{ float f(float a) {{ return ({name})a; }} }}"
+    declared = f"""shader S {{
+        struct {name} {{ float value; }};
+        {name} keep({name} x) {{ return x; }}
+    }}"""
+
+    def check_refusal():
+        with pytest.raises(LoweringRefused) as exc:
+            generator.generate(parse(source))
+        assert f"the built-in type '{name}' has no DirectX spelling" in str(exc.value)
+
+    check_refusal()
+    check_refusal()
+    valid = generator.generate(parse(declared))
+    assert f"struct {name}" in valid
+    check_refusal()
+    assert generator.generate(parse(declared)) == valid
+
+
+def test_a_lookup_before_rendering_cannot_hide_an_unmapped_type():
+    generator = HLSLCodeGen()
+    assert generator.map_type("Float16") == "Float16"
+    source = "shader S { float f(float a) { return Float16(a); } }"
+    with pytest.raises(LoweringRefused) as exc:
+        generator.generate(parse(source))
+    assert "the built-in type 'Float16' has no DirectX spelling" in str(exc.value)
 
 
 def test_memo_follows_float16_widening():

@@ -7,7 +7,7 @@ and ``sign``, but GLSL.std.450 ``Trunc`` takes 16- and 32-bit operands only and 
 the binary64 helper works on the two words of the value instead:
 
 * ``|x| < 1``: ``+-1`` from 0.5 on and ``+-0`` below it, with the sign of ``x``;
-* ``|x| >= 2^52``, infinities and NaNs: ``x`` itself;
+* ``|x| >= 2^52``, infinities and NaNs: ``x`` itself, after quieting a signalling NaN;
 * otherwise the bit of weight 0.5 is added to the significand, the carry propagating into the exponent, and the
   fraction bits are cleared, unless they are all zero already.
 
@@ -42,6 +42,9 @@ _ROUND_AWAY = f"""double {ROUND_AWAY}(double x) {{
         return {BITS}(sign, 0u);
     }}
     if (e >= 52) {{
+        if (e == 1024 && ((hx & 0x000FFFFFu) | lx) != 0u) {{
+            return {BITS}(hx | 0x00080000u, lx);
+        }}
         return x;
     }}
     if (e < 20) {{

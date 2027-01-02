@@ -1,4 +1,0 @@
-- HLSL output translates functions that take an array in constant memory by reference and are called with both a table of the program and a buffer. A `float3` table and a `float3` buffer have different layouts, so the function is written once for each.
-- HLSL output no longer reads a local array of `float3` as if it were the buffer of the same name, which gave invalid code.
-- WGSL output writes the values of arrays whose length is a named constant, such as `int c[COUNT] = {9}`.
-- Rust output no longer refuses a program because a local variable has the name of a buffer that the kernel does not use.

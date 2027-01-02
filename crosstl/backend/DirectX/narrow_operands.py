@@ -1,4 +1,4 @@
-"""The types that HLSL gives the operands of 16-bit arithmetic, written as casts.
+"""The types that HLSL gives the operands of 16-bit arithmetic and literals in front of a shift, written as casts.
 
 An unsuffixed literal has no type of its own in HLSL. DXC gives it the type of the operand beside it, so with a
 ``float16_t h`` and a ``uint16_t u`` both ``h * 0.1`` and ``u + 1`` are computed in 16 bits: the first multiplies by the
@@ -14,6 +14,9 @@ binary16 value nearest to 0.1, the second is 0 for a ``u`` of 65535. CrossGL rea
 :func:`convert_narrow_operands` rewrites a program that names 16-bit types. An operand is cast where CrossGL would
 choose another type and is left alone otherwise, for example in ``h * f`` with a ``float f``. ``b.Store(a, u + 1)`` stores
 as many bytes as its value's type has, so such a call gets its template argument here too.
+
+An unsuffixed literal that is shifted by a ``uint`` is a ``uint`` as well: ``(1 << u) - 5`` is never negative and
+``-1 >> u`` shifts zeros in. Shifted by any other type, it is an ``int``.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from ..common_ast import (
     TernaryOpNode,
     VariableNode,
 )
+from .DirectxAst import IntegerLiteral
 from .expression_types import is_untyped_literal, numeric_shape, numeric_type
 from .program_types import ProgramTypes, fields, is_node, strings
 
@@ -55,6 +59,35 @@ def _operator(node):
 
 def _half(value):
     return CastNode("float16_t", value)
+
+
+def _unsigned(value):
+    """The literal expression ``value`` as a ``uint``."""
+    if type(value) is int and value >= 0:
+        return IntegerLiteral(value, "u")
+    return CastNode("uint", value)
+
+
+def _shifts_a_literal(value):
+    """Whether the tree ``value`` has a literal without a type that something else than a literal shifts."""
+    pending, seen = [value], set()
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend(node)
+        elif isinstance(node, dict):
+            pending.extend(node.values())
+        elif is_node(node) and id(node) not in seen:
+            seen.add(id(node))
+            if (
+                isinstance(node, BinaryOpNode)
+                and _operator(node) in _SHIFTS
+                and is_untyped_literal(node.left)
+                and not is_untyped_literal(node.right, suffixes=True)
+            ):
+                return True
+            pending.extend(item for _name, item in fields(node))
+    return False
 
 
 def _wrapped(value, bits, signed):
@@ -140,6 +173,10 @@ class _NarrowOperands(ProgramTypes):
         if operator in _COMMON_TYPE:
             self.common(node, ("left", "right"), scope)
         elif operator in _SHIFTS:
+            if is_untyped_literal(node.left):
+                if self.element(node.right, scope) == "uint":
+                    node.left = _unsigned(node.left)
+                return
             shifted = self.element(node.left, scope)
             if shifted in _NARROW and self.element(node.right, scope) in _INTEGERS:
                 node.right = self.converted(node.right, shifted, scope)
@@ -244,8 +281,10 @@ class _NarrowOperands(ProgramTypes):
 
 
 def convert_narrow_operands(ast):
-    """Write the conversions of 16-bit operands in ``ast`` as casts, in place."""
-    if not any(_NARROW_NAME.search(text) for text in strings(ast)):
+    """Write the conversions of 16-bit operands and shifted literals in ``ast`` as casts, in place."""
+    if not any(
+        _NARROW_NAME.search(text) for text in strings(ast)
+    ) and not _shifts_a_literal(ast):
         return
     limit = sys.getrecursionlimit()
     try:

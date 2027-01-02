@@ -345,6 +345,8 @@ class HipExpressionMixin:
         saved_pos = self.pos
         try:
             self.skip_newlines()
+            if self.match("TYPENAME"):
+                return True
             saw_integral_sign = False
             while self.match(*self.TYPE_QUALIFIER_TOKENS):
                 if self.current_token.type in {"SIGNED", "UNSIGNED"}:
@@ -687,6 +689,9 @@ class HipExpressionMixin:
         return KernelLaunchNode(kernel_name, blocks, threads, shared_mem, stream, args)
 
     def parse_primary_expression(self):
+        if self.match("TYPENAME") and "TYPENAME" not in self.MEMBER_NAME_TOKENS:
+            # ``typename Traits<T>::type(x)`` ([expr.type.conv]): the word only says that the name is a type.
+            self.advance()
         if self.match("LBRACKET") and self.is_lambda_expression_start():
             return self.parse_lambda_expression()
 

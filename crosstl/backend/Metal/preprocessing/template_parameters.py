@@ -11,6 +11,7 @@ from typing import (
 )
 
 from ..source_analysis_cache import memoized
+from ..template_argument_kinds import argument_kind_fits
 from ..template_argument_text import unfolded_template_argument_text
 from ..template_function_parameters import template_function_pointer_parameter
 from ..text_scanners import (
@@ -20,13 +21,34 @@ from ..text_scanners import (
 )
 from .support import (
     IDENTIFIER_RE,
-    METAL_NAMESPACE_DELIMITER_RE,
     SOURCE_ANALYSIS_CACHE_LIMIT,
     _MetalTemplateFunction,
     _TemplateParameter,
 )
 
+# `enable_if_t<C>`, the default of a type parameter that only selects overloads.
+_ENABLER_DEFAULT_RE = re.compile(
+    r"\s*(?:typename\s+)?(?:::\s*)?(?:metal\s*::\s*)?enable_if(?:_t)?\s*<"
+)
+_REMOVE_CV_ALIAS = re.compile(r"using\s+remove_cv_t\s*=")
 _PARAMETER_ANGLE_STOP = re.compile(r"[\"'(<>]|//|/\*")
+
+# Give each scan a literal prefix. A leading boundary would make the engine
+# try every character in a materialized library. Check it after the keyword.
+_REMOVE_CV_DECLARATIONS = tuple(
+    re.compile(rf"{keyword}(?<=\b{keyword}){suffix}")
+    for keyword, suffix in (
+        ("struct", r"\s+remove_cv_t\b"),
+        ("class", r"\s+remove_cv_t\b"),
+        ("union", r"\s+remove_cv_t\b"),
+        ("using", r"\s+remove_cv_t\s*="),
+        ("typedef", r"\b[^;{}]*\bremove_cv_t\s*;"),
+    )
+)
+
+
+def _declares_cv_alias(masked: str) -> bool:
+    return any(pattern.search(masked) for pattern in _REMOVE_CV_DECLARATIONS)
 
 
 class MetalTemplateParameterMixin:
@@ -38,7 +60,7 @@ class MetalTemplateParameterMixin:
         Only a global ``using namespace metal`` admits the unqualified spelling.
         Any source type declaration with the same name disables this shortcut for
         the whole materialization snapshot: resolving through a possibly
-        possibly shadowed declaration would be a silent specialization guess.
+        shadowed declaration would be a silent specialization guess.
         """
         return memoized(
             self._source_analysis(code).values,
@@ -47,14 +69,33 @@ class MetalTemplateParameterMixin:
         )
 
     def _scan_unqualified_remove_cv_t_available(self, code: str) -> bool:
+        if "namespace" not in code or "using" not in code or "metal" not in code:
+            return False
         ignored_spans = self._find_comment_and_literal_spans(code)
-        masked = self._mask_comments_and_literals(code)
-        if re.search(
-            r"\b(?:struct|class|union)\s+remove_cv_t\b"
-            r"|\busing\s+remove_cv_t\s*="
-            r"|\btypedef\b[^;{}]*\bremove_cv_t\s*;",
-            masked,
+        lexical_scopes = self._find_lexical_brace_scopes(code)
+        for match in re.finditer(
+            r"\busing\s+namespace\s+(?:::)?metal\s*;",
+            code,
         ):
+            if self._containing_span(match.start(), ignored_spans) is not None:
+                continue
+            if self._innermost_lexical_scope(
+                lexical_scopes,
+                match.start(),
+                len(code),
+            ) == (0, len(code)):
+                return "remove_cv_t" not in code or not self._declares_remove_cv_t(
+                    code, ignored_spans
+                )
+        return False
+
+    def _declares_remove_cv_t(self, code, ignored_spans):
+        masked = self._mask_comments_and_literals(code)
+        if _declares_cv_alias(masked):
+            return True
+        # The template scan can only find a shadow when the same alias
+        # spelling occurs in the raw source after a template parameter list.
+        if _REMOVE_CV_ALIAS.search(code) is None:
             return False
         position = 0
         while True:
@@ -69,25 +110,7 @@ class MetalTemplateParameterMixin:
             if angle_end is None:
                 continue
             cursor = self._skip_cpp_trivia(code, angle_end + 1)
-            alias_match = re.match(
-                r"using\s+remove_cv_t\s*=",
-                code[cursor:],
-            )
-            if alias_match is not None:
-                return False
-
-        lexical_scopes = self._find_lexical_brace_scopes(code)
-        for match in re.finditer(
-            r"\busing\s+namespace\s+(?:::)?metal\s*;",
-            code,
-        ):
-            if self._containing_span(match.start(), ignored_spans) is not None:
-                continue
-            if self._innermost_lexical_scope(
-                lexical_scopes,
-                match.start(),
-                len(code),
-            ) == (0, len(code)):
+            if _REMOVE_CV_ALIAS.match(code, cursor) is not None:
                 return True
         return False
 
@@ -656,12 +679,20 @@ class MetalTemplateParameterMixin:
         ]
 
     def _template_parameter_constraints(self, template_parameters: str) -> List[str]:
-        # SFINAE constraint texts from the anonymous non-type parameters, in
-        # source order, for overload selection.
+        # SFINAE constraint texts, in source order, for overload selection: of the
+        # anonymous non-type parameters, `enable_if_t<C, bool> = true`, and of the
+        # defaults of type parameters, `typename = enable_if_t<C>`.
         return [
-            parameter.constraint_text
+            (
+                parameter.default.strip()
+                if parameter.is_type_parameter
+                else parameter.constraint_text
+            )
             for parameter in self._parse_template_parameter_list(template_parameters)
-            if parameter.is_constraint and parameter.constraint_text
+            if (parameter.is_constraint and parameter.constraint_text)
+            or parameter.is_type_parameter
+            and parameter.default is not None
+            and _ENABLER_DEFAULT_RE.match(parameter.default)
         ]
 
     def _template_parameter_defaults(self, template_parameters: str) -> Dict[str, str]:
@@ -900,6 +931,9 @@ class MetalTemplateParameterMixin:
                 argument_index += variadic_count
                 continue
             if argument_index < len(template_arguments):
+                argument = template_arguments[argument_index]
+                if not argument_kind_fits(self, template, name, argument):
+                    return False
                 argument_index += 1
                 continue
             if name not in defaults:
@@ -1212,64 +1246,44 @@ class MetalTemplateParameterMixin:
     def _scan_namespace_spans(self, code: str) -> List[Tuple[int, int, str]]:
         spans: List[Tuple[int, int, str]] = []
         anonymous_spans: List[Tuple[int, int]] = []
-        brace_stack: List[Tuple[int, Optional[Tuple[str, ...]], str]] = []
-        active_namespace: List[str] = []
-        i = 0
-        while i < len(code):
-            match = METAL_NAMESPACE_DELIMITER_RE.search(code, i)
-            if match is None:
-                break
-            i = match.start()
-            if code[i] in "\"'":
-                _literal, consumed = self._read_string(code, i)
-                i += consumed
-                continue
-            if code.startswith("//", i):
-                newline = code.find("\n", i + 2)
-                if newline == -1:
-                    break
-                i = newline + 1
-                continue
-            if code.startswith("/*", i):
-                comment_end = code.find("*/", i + 2)
-                if comment_end == -1:
-                    break
-                i = comment_end + 2
-                continue
-            if (
-                code.startswith("namespace", i)
-                and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] == "_"))
-                and (
-                    i + len("namespace") == len(code)
-                    or not (
-                        code[i + len("namespace")].isalnum()
-                        or code[i + len("namespace")] == "_"
-                    )
-                )
-            ):
-                components, cursor = self._read_namespace_components(
-                    code,
-                    i + len("namespace"),
-                )
-                cursor = self._skip_cpp_trivia(code, cursor)
-                if cursor < len(code) and code[cursor] == "{":
-                    full_namespace = "::".join([*active_namespace, *components])
-                    brace_stack.append((cursor, components, full_namespace))
-                    active_namespace.extend(components)
-                    i = cursor + 1
-                    continue
-            if code[i] == "{":
-                brace_stack.append((i, None, ""))
-            elif code[i] == "}" and brace_stack:
-                open_brace, components, full_namespace = brace_stack.pop()
-                if components is not None:
-                    spans.append((open_brace + 1, i, full_namespace))
-                    if components:
-                        del active_namespace[-len(components) :]
-                    else:
-                        anonymous_spans.append((open_brace + 1, i))
-            i += 1
         self._source_analysis(code).anonymous_namespace_spans = anonymous_spans
+        if "namespace" not in code:
+            return spans
+
+        # Only namespace headers need parsing. Reuse the lexical scopes to
+        # skip ordinary braces and the mask to ignore quoted or commented names.
+        masked = self._mask_comments_and_literals(code)
+        ends = None
+        active: List[Tuple[int, Tuple[str, ...]]] = []
+        cursor = 0
+        while (start := masked.find("namespace", cursor)) != -1:
+            cursor = start + len("namespace")
+            if start and (code[start - 1].isalnum() or code[start - 1] == "_"):
+                continue
+            if cursor < len(code) and (code[cursor].isalnum() or code[cursor] == "_"):
+                continue
+            components, brace = self._read_namespace_components(code, cursor)
+            if brace >= len(code) or code[brace] != "{":
+                continue
+
+            cursor = brace + 1
+            if ends is None:
+                ends = dict(self._find_lexical_brace_scopes(code))
+            while active and active[-1][0] < start:
+                active.pop()
+            parent = active[-1][1] if active else ()
+            path = parent + components
+            # An unclosed namespace still qualifies its complete children.
+            end = ends.get(cursor, len(code))
+            active.append((end, path))
+            if end < len(code):
+                spans.append((cursor, end, "::".join(path)))
+                if not components:
+                    anonymous_spans.append((cursor, end))
+
+        # Consumers expect the order in which the closing braces occur.
+        spans.sort(key=lambda span: span[1])
+        anonymous_spans.sort(key=lambda span: span[1])
         return spans
 
     @staticmethod

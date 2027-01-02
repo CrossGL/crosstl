@@ -1,0 +1,1 @@
+Metal expressions such as `::token` and `source::token` now read the object visible at the point of use. A local variable or parameter with the same name no longer changes the result, including in initializers and `sizeof`.

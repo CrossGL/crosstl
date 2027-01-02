@@ -1,1 +1,0 @@
-- The value that an atomic reads converts to the type of its place, as in Metal: a `float`, a vector, a `bool`, a 64-bit integer, a condition or an operand of `!`, `&&` and `||`. HLSL and Slang output refused many of these, and OpenGL output of `float3 seen = atomic_load_explicit(&count, order)` did not compile.

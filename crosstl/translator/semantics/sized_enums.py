@@ -116,12 +116,16 @@ class _Lowering:
             return A.FunctionCallNode(A.IdentifierNode(name), [_literal(number)])
         if isinstance(value, A.NamedType) and value.name in self.types:
             return copy.deepcopy(self.types[value.name])
-        if isinstance(value, A.IdentifierNode) and value.name in self.types:
-            # The function of a conversion, ``Kind(1)``.
-            name = str(getattr(self.types[value.name], "name", self.types[value.name]))
-            return A.IdentifierNode(name)
         if id(value) in self.visited:
             return value
+        if isinstance(value, A.FunctionCallNode):
+            # Only the callee of a conversion such as Kind(1) is a type.
+            callee = value.function
+            if isinstance(callee, A.IdentifierNode) and callee.name in self.types:
+                kind = self.types[callee.name]
+                value.function = value.name = A.IdentifierNode(
+                    str(getattr(kind, "name", kind))
+                )
         if isinstance(value, A.StageMap):
             # Several entries share a key, so that only their nodes change.
             for stage in value.values():

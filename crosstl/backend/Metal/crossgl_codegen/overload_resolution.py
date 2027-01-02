@@ -34,7 +34,9 @@ class MetalOverloadResolutionMixin:
         )
         return f"{function_name}({rendered_arguments})"
 
-    def metal_source_overload_groups_for_name(self, function_name):
+    def metal_source_overload_groups_for_name(
+        self, function_name, *, source_offset=None
+    ):
         explicitly_global = str(function_name).startswith("::")
         function_name = str(function_name).lstrip(":")
         signature_groups = self.metal_source_overload_groups.get(function_name)
@@ -42,6 +44,7 @@ class MetalOverloadResolutionMixin:
             self, "metal_builtin_name_collision_groups", set()
         ):
             namespace = "" if explicitly_global else self.function_lookup_namespace()
+            collisions = getattr(self, "metal_enum_functions", {}).get(function_name)
             for scope in self.namespace_lookup_scopes(namespace):
                 qualified_name = f"{scope}::{function_name}" if scope else function_name
                 visible_names = {qualified_name}
@@ -49,9 +52,23 @@ class MetalOverloadResolutionMixin:
                     visible_names.update(
                         f"{target}::{function_name}"
                         for target in nominated_namespaces_in_scope(
-                            namespace, scope, self.visible_using_namespace_targets
+                            namespace,
+                            scope,
+                            lambda directive_scope: self.visible_using_namespace_targets(
+                                directive_scope, use_offset=source_offset
+                            ),
                         )
                     )
+                if collisions:
+                    matches = collisions.lookup(
+                        signature_groups,
+                        visible_names,
+                        source_offset,
+                        qualified=explicitly_global,
+                    )
+                    if matches is not None:
+                        return matches or None
+                    continue
                 scoped = {
                     signature: declarations
                     for signature, declarations in signature_groups.items()
@@ -69,9 +86,17 @@ class MetalOverloadResolutionMixin:
         unscoped_groups = self.metal_source_overload_groups.get(unscoped_name)
         if not unscoped_groups:
             return None
+        collisions = getattr(self, "metal_enum_functions", {}).get(unscoped_name)
         for qualified_name in self.qualified_function_lookup_names(
             function_name, explicitly_global
         ):
+            if collisions:
+                matches = collisions.lookup(
+                    unscoped_groups, (qualified_name,), source_offset, qualified=True
+                )
+                if matches is not None:
+                    return matches or None
+                continue
             qualified_groups = {}
             for signature, declarations in unscoped_groups.items():
                 matching = [
@@ -169,6 +194,9 @@ class MetalOverloadResolutionMixin:
     def resolve_transported_metal_source_overload(
         self, function_name, arguments, source_location=None
     ):
+        source_offset = (
+            source_location.get("offset") if isinstance(source_location, dict) else None
+        )
         library_operation = self.qualified_metal_math_operation(function_name)
         if library_operation is None and str(function_name) in getattr(
             self, "metal_using_declared_library_names", set()
@@ -178,7 +206,7 @@ class MetalOverloadResolutionMixin:
             self, "metal_builtin_name_collision_groups", set()
         ):
             binding, function = self.resolve_metal_user_function_overload(
-                function_name, arguments
+                function_name, arguments, source_offset=source_offset
             )
             if (
                 binding == "none"
@@ -188,7 +216,9 @@ class MetalOverloadResolutionMixin:
                 and self.is_materialized_metal_stdlib_wrapper(function)
             ):
                 return None
-        signature_groups = self.metal_source_overload_groups_for_name(function_name)
+        signature_groups = self.metal_source_overload_groups_for_name(
+            function_name, source_offset=source_offset
+        )
         if not signature_groups:
             return None
 
@@ -235,7 +265,9 @@ class MetalOverloadResolutionMixin:
                     argument_type,
                     parameter,
                 )
-                if match_rank is None:
+                if match_rank is None or not self.metal_reference_can_bind(
+                    argument, match_rank, parameter
+                ):
                     break
                 ranks.append(match_rank)
             else:
@@ -321,7 +353,9 @@ class MetalOverloadResolutionMixin:
         explicitly_global = str(function_name).startswith("::")
         unscoped_name = str(function_name).lstrip(":")
         if unscoped_name in getattr(self, "metal_builtin_name_collision_groups", set()):
-            groups = self.metal_source_overload_groups_for_name(function_name)
+            groups = self.metal_source_overload_groups_for_name(
+                function_name, source_offset=source_offset
+            )
             return [
                 declaration
                 for declarations in (groups or {}).values()
@@ -503,6 +537,10 @@ class MetalOverloadResolutionMixin:
         refuse_unresolved_local_alias_type(self, text)
         decltype_type = self.resolve_metal_decltype_type(text)
         is_local_alias = text in self.local_type_alias_names
+        if is_local_alias:
+            enum = self._local_enum_owner(text)
+            if enum is not None:
+                return self.sanitize_identifier(enum)
         is_type_alias = text in self.type_aliases
         is_materialized_type = any(
             text in bindings for bindings in self.template_type_bindings

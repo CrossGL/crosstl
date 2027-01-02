@@ -7,11 +7,12 @@ without the raw flag is invalid, and WARP then removes the device when the pipel
 """
 
 import struct
+from types import SimpleNamespace
 
 import pytest
 
-from . import native
-from .process import run
+from . import native, worker
+from .process import CommandResult, run
 
 SHADER = b"DXBC" + bytes(60)
 
@@ -194,6 +195,71 @@ def test_the_worker_accepts_the_request(tmp_path, kind, count, d3d12_request_par
     checked = run([d3d12_request_parser, request, "--validate"])
     assert checked.status == "accepted", checked.log
     assert checked.log.strip() == f"{count + 2} allocations, 1 dispatches"
+
+
+@pytest.mark.parametrize(
+    "code,message,status",
+    [
+        (
+            3,
+            "unavailable D3D12 multisample UAV: requires OPTIONS14.WriteableMSAATexturesSupported",
+            "unavailable",
+        ),
+        (
+            1,
+            "unavailable D3D12 multisample UAV: requires Shader Model 6.7",
+            "runtime-error",
+        ),
+        (3, "CreateCommittedResource multisample failed", "runtime-error"),
+        (1, "CreateComputePipelineState failed", "driver-rejected"),
+    ],
+)
+def test_only_a_missing_uav_capability_reports_unavailable(
+    tmp_path, monkeypatch, code, message, status
+):
+    device = SimpleNamespace(
+        name="fixture",
+        is_hardware=False,
+        vendor_id=5140,
+        dedicated_video_memory=0,
+        dedicated_system_memory=0,
+        shared_system_memory=1024,
+    )
+    monkeypatch.setattr(native, "_d3d12_software_device", lambda: (None, device))
+    monkeypatch.setenv("CROSSTL_CONFORMANCE_D3D12_WORKER", "worker")
+    monkeypatch.setattr(
+        native,
+        "run",
+        lambda *args, **kwargs: CommandResult(
+            (), "rejected", code, f"CROSSTL_DIRECTX_PROGRESS {{}}\n{message}\n"
+        ),
+    )
+    shader = tmp_path / "shader.dxil"
+    shader.write_bytes(SHADER)
+    job = _job(
+        tmp_path,
+        [
+            {"register": "u0", "kind": "structured", "stride": 4},
+            {"register": "u1", "kind": "structured", "stride": 16},
+        ],
+    )
+    job.update(
+        adapter="d3d12",
+        binary=str(shader),
+        extras=[
+            {
+                "kind": "sample-load",
+                "register": "u8",
+                "extent": (4, 4, 1),
+                "dimension": 14,
+                "levels": 1,
+            }
+        ],
+    )
+    recorded = worker.execute_job(job)
+    assert recorded["status"] == status
+    assert message.removeprefix("unavailable ") in recorded["message"]
+    assert (tmp_path / "output.bin").read_bytes() == b"\xef\xbe\xad\xde" * 40
 
 
 def test_worker_accepts_a_single_constant_buffer_in_space_one(

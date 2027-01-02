@@ -254,3 +254,81 @@ def test_pair_draws_keep_source_width_and_reject_wrong_lanes_and_mode(tmp_path):
     mode, reference = checked[4:]
     assert not mode.runtime and "derivative instruction" in mode.unrun
     assert not reference.runtime and "native probe" in reference.unrun
+
+
+@pytest.mark.parametrize("name", ["dFdx", "dFdy", "fwidth"])
+def test_the_es_derivative_host_is_only_for_exact_matrix_operations(name):
+    es = _feature("gles", name, 3, name)
+    gl = replace(es, language="glsl")
+    assert vulkan_projections.partners(es, gl)
+    assert vulkan_projections.partners(gl, es)
+    assert derivatives.source(es).startswith("#version 320 es\nprecision highp float;")
+    assert not vulkan_projections.supports(es)
+    for direction in ("input", "output"):
+        assert not draws.accepts(Result(es, direction, "supported"))
+    for other in (
+        replace(es, name=name + "Coarse", crossgl=name + "Coarse"),
+        replace(es, target="vulkan"),
+        replace(es, stage="compute"),
+        _feature("gles", name, 2, name),
+    ):
+        assert not vulkan_projections.partners(other, gl)
+        assert not vulkan_projections.partners(gl, other)
+    for version in ("ESSL 310", "ESSL 320", "ESSL 300", "GLSL 460", ""):
+        module = f"OpCapability Shader\nOpSource {version}\n"
+        assert draws._supported_module(module, "", name, language="gles") == (
+            version in {"ESSL 310", "ESSL 320"}
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_es_derivative_pairs_preserve_the_original_probes_and_compare_changing_slopes(
+    tmp_path,
+):
+    device = runtimes.provision(runtimes.RUNTIMES["vulkan-lavapipe"])
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("needs the pinned GLSL and SPIR-V compilers")
+    es = _feature("gles", "dFdy", 3, "dFdy")
+    gl = replace(es, language="glsl")
+    forward, back = runner.run(
+        [(es, PAIR, "glsl", gl), (gl, PAIR, "gles", es)], workers=1, keep=tmp_path
+    )
+    for row in (forward, back):
+        assert row.outcome == "supported" and draws.accepts(row)
+        feature = row.feature
+        folder = tmp_path / f"{feature.language}-to-{row.into}" / "dFdy"
+        original = probes.build(feature, feature.language).source
+        assert (folder / "probe.frag").read_text() == original
+        assert "outp[" in original
+        assert all("outp[" not in side for side in row.sources)
+        assert (folder / "draw-native.frag").read_text() == row.sources[0]
+        assert (folder / "draw-translated.frag").read_text() == row.sources[1]
+    native, target = forward.sources
+    source, generated = back.sources
+
+    def reversed_slope(shader):
+        assert "dFdy(a)" in shader
+        return shader.replace("dFdy(a)", "-dFdy(a)")
+
+    results, used = execution.run(
+        [
+            forward,
+            back,
+            replace(back, sources=(source, reversed_slope(generated))),
+            replace(back, sources=(source, generated.replace("dFdy(", "dFdx("))),
+            replace(forward, sources=(reversed_slope(native), reversed_slope(target))),
+        ],
+        "vulkan-lavapipe",
+        workers=1,
+    )
+    assert used == ["vulkan-lavapipe"]
+    assert all(r.outcome == "supported" and r.runtime == used[0] for r in results[:2])
+    for wrong in results[2:4]:
+        assert wrong.outcome == "wrong" and wrong.runtime == used[0]
+        assert execution.failure(wrong.detail) == execution.DIVERGED
+        assert "48 output words differ" in wrong.detail
+    assert not results[-1].runtime and "pixel (0, 0)" in results[-1].unrun

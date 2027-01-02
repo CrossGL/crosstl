@@ -1,0 +1,1 @@
+CUDA and HIP shader imports now name the kernel launches and runtime calls that the host application must perform. A file with only host runtime calls raises an import error instead of returning a shader that silently omits the work.

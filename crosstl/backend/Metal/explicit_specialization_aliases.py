@@ -146,11 +146,20 @@ def resolve_explicit_specialization_aliases(preprocessor: Any, code: str) -> str
         return code
     names = any_name(sorted({name for name, _arguments in aliases}))
     replacements = []
-    for match in re.finditer(
+    qualified = re.compile(
         rf"(?<![\w:.])(?:typename\s+)?(?:(?:::\s*)?{_SCOPE})({names})\s*<",
-        masked,
         re.ASCII,
-    ):
+    )
+    # First find a possible template name. Its qualifiers cannot cross a
+    # semicolon or the opening angle of a previous candidate. Searching the
+    # original text keeps the left boundary and replacement offsets intact.
+    previous = 0
+    for candidate in re.finditer(rf"(?:{names})\s*<", masked, re.ASCII):
+        start = masked.rfind(";", previous, candidate.start()) + 1
+        match = qualified.search(masked, max(previous, start), candidate.end())
+        previous = candidate.end()
+        if match is None:
+            continue
         angle_end = preprocessor._find_matching_angle(masked, match.end() - 1)
         if angle_end is None:
             continue

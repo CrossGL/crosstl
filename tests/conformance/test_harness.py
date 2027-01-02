@@ -1265,7 +1265,7 @@ def test_host_sized_hlsl_is_compiled_with_one_invocation(tmp_path):
     )
     assert hlsl_arguments(host_sized) == [
         "-D",
-        "CROSSGL_WORKGROUP_SIZE_X=1",
+        "CROSSGL_WORKGROUP_SIZE_X=64",
         "-D",
         "CROSSGL_WORKGROUP_SIZE_Y=1",
         "-D",

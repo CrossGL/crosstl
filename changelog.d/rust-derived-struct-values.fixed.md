@@ -1,0 +1,1 @@
+Read Rust `Default::default()` from the type of a declaration or return, including derived shader outputs and their hand-written field defaults. Preserve explicit zero initialization of typed numeric arrays.

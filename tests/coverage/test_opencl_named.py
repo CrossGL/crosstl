@@ -22,6 +22,16 @@ _ORIGINS = ("hlsl", "slang", "wgsl")
 _ARRAY = Feature(
     "opencl", "type", "array-initializer", None, "OpTypeArray OpConstantComposite"
 )
+_POINTS = Feature("opencl", "type", "vector-array", None, "OpTypeArray OpTypeVector")
+_UNARY = Feature(
+    "opencl", "operator", "vector-unary-operators", None, "OpFNegate OpNot"
+)
+_ARITHMETIC = Feature(
+    "opencl", "operator", "vector-scalar-arithmetic", None, "OpFSub OpFDiv"
+)
+_SCALE = Feature(
+    "opencl", "operator", "vector-scalar-product", None, "OpVectorTimesScalar"
+)
 _LOGIC = Feature(
     "opencl", "control-flow", "short-circuit-logic", None, "OpLogicalAnd OpLogicalOr"
 )
@@ -260,6 +270,130 @@ def test_unchanged_sources_and_fresh_buffers_across_compiler_environments(monkey
         assert cell["executions"] == {host.RUNTIME: 7}
 
 
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"),
+    reason="requires DXC, slangc, naga, lavapipe and PoCL",
+)
+def test_opencl_reports_swaps_that_preserve_the_sum(monkeypatch):
+    monkeypatch.setenv("CROSSTL_CONFORMANCE_MESA", "host")
+    rows = []
+    for language, swap in (
+        ("hlsl", "v = v.yx;"),
+        ("slang", "w = w.yx;"),
+        ("wgsl", "v = v.yx; w = w.yx;"),
+    ):
+        row = _pair(language, _SCALE)
+        source, kernel = row.sources
+        store = "outp[i] = (w.x + w.y);"
+        assert kernel.count(store) == 1
+        changed = kernel.replace(store, f"{swap} {store}")
+        rows.extend((row, replace(row, sources=(source, changed))))
+
+    results, used = execution.run(rows, host.RUNTIME, workers=1)
+    assert set(used) == set(host.DEVICES) and len(results) == len(rows)
+    for clean, altered in zip(results[::2], results[1::2]):
+        assert clean.runtime == altered.runtime == host.RUNTIME
+        assert clean.outcome == "supported"
+        assert altered.outcome == "wrong" and "got 0x42000000" in altered.detail
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"),
+    reason="requires DXC, slangc, naga, lavapipe and PoCL",
+)
+def test_opencl_reports_scalar_arithmetic_with_unchanged_sum(monkeypatch):
+    changes = (
+        ("hlsl", "e.x += 32; g.x -= 1;"),
+        ("slang", "e.y += 1; g.y += 1;"),
+        ("wgsl", "a.x += 2.0f; c.x -= 1.0f;"),
+    )
+    _assert_changed_components(monkeypatch, _ARITHMETIC, changes)
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"),
+    reason="requires DXC, slangc, naga, lavapipe and PoCL",
+)
+def test_opencl_reports_unary_changes_with_unchanged_sum(monkeypatch):
+    changes = (
+        ("hlsl", "n.x += 16.0f; n.y -= 1.0f;"),
+        ("slang", "b.x += 16; b.y -= 1;"),
+        ("wgsl", "c.x += 16; c.y -= 1;"),
+    )
+    _assert_changed_components(monkeypatch, _UNARY, changes)
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"),
+    reason="requires DXC, slangc, naga, lavapipe and PoCL",
+)
+def test_opencl_reports_unobserved_array_components(monkeypatch):
+    changes = (
+        ("hlsl", "pts[1].x = pts[2].x;"),
+        ("slang", "if (iin[i] % 3 != 0) pts[0].y += 1.0f;"),
+        ("wgsl", "if (iin[i] % 3 != 2) pts[2].y += 1.0f;"),
+    )
+    _assert_changed_components(monkeypatch, _POINTS, changes)
+
+
+def _assert_changed_components(monkeypatch, target, changes):
+    monkeypatch.setenv("CROSSTL_CONFORMANCE_MESA", "host")
+    rows = []
+    for language, change in changes:
+        row = _pair(language, target)
+        source, kernel = row.sources
+        store = "outp[i] = "
+        assert kernel.count(store) == 2
+        changed = kernel.replace(store, f"{change} {store}", 1)
+        rows.extend((row, replace(row, sources=(source, changed))))
+
+    results, used = execution.run(rows, host.RUNTIME, workers=1)
+    assert set(used) == set(host.DEVICES) and len(results) == len(rows)
+    for clean, altered in zip(results[::2], results[1::2]):
+        assert clean.runtime == altered.runtime == host.RUNTIME
+        assert clean.outcome == "supported"
+        assert altered.outcome == "wrong" and "got 0x4b800000" in altered.detail
+
+
+def test_rust_scalar_arithmetic_requires_both_named_buffers():
+    from tools.coverage import runner
+
+    row = _raw("rust", _ARITHMETIC)
+    assert host.accepts(row)
+    probe = probes.build(row.feature, "rust")
+    kernel = runner.translate(
+        probe.source,
+        probe.suffix,
+        runner.OUTPUT_BACKENDS["opencl"],
+        runner.INPUT_BACKENDS["rust"],
+    )
+    assert "16777216.0f" in kernel
+    assert opencl_named.bounded(
+        kernel, ["fin", "iin"], language="rust", name=_ARITHMETIC.name
+    )
+    assert not opencl_named.bounded(
+        kernel, ["iin", "fin"], language="rust", name=_ARITHMETIC.name
+    )
+
+
+def test_rust_scalar_products_keep_their_private_opencl_layout():
+    from tools.coverage import runner
+
+    row = _raw("rust", _SCALE)
+    assert host.accepts(row)
+    probe = probes.build(row.feature, "rust")
+    kernel = runner.translate(
+        probe.source,
+        probe.suffix,
+        runner.OUTPUT_BACKENDS["opencl"],
+        runner.INPUT_BACKENDS["rust"],
+    )
+    assert "32.0f" in kernel
+    assert opencl_named.bounded(kernel, ["fin"], language="rust", name=_SCALE.name)
+    changed = kernel.replace("outp[i]", "outp[0]")
+    assert not opencl_named.bounded(changed, ["fin"], language="rust", name=_SCALE.name)
+
+
 def test_rust_storage_slices_and_their_opencl_arguments_are_not_interchangeable():
     from tools.coverage import runner
 
@@ -328,6 +462,8 @@ def test_rust_dynamic_access_requires_a_private_vec4_and_both_clamped_indices():
         ("iin[i] & 3", "iin[i] & 7"),
         ("(k + 1) & 3", "(k + 1)"),
         ("unsafe { vector_insert_dynamic", "unsafe { other"),
+        ("v.z != 4.0", "v[k + 4] != 4.0"),
+        ("outp[i] = 1024.0;", "outp[i + 1] = 1024.0;"),
         ("fin[i]", "fin[0]"),
         ("let k =", "let mut k ="),
     ):

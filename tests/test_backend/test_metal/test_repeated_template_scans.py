@@ -64,6 +64,39 @@ def test_named_identifiers_of_an_open_comment_or_literal():
         assert [match.start() for match in matches] == [0]
 
 
+@pytest.mark.parametrize("padding", (0, 3000), ids=("short", "long"))
+def test_name_scans_see_both_boundaries_and_keep_original_offsets(padding):
+    # Position 1 begins inside xf. The same check excludes the suffix of 1.0f.
+    code = (
+        r"""xf 1.0f foo2x fμ μfoo x_ ::f /*foo*/foo "f \" foo"μ 'f'_ """
+        + " " * padding
+        + "foo2; // μ\n μ2(f)"
+    )
+    names = {"f", "foo", "foo2", "μ", "μ2", "_", "1.0f", "::f"}
+    matches = list(identifier_scan.named_identifiers(code, names, start=1))
+    assert [match.group("name") for match in matches] == [
+        "f",
+        "foo",
+        "μ",
+        "_",
+        "foo2",
+        "μ2",
+        "f",
+    ]
+    for match in matches:
+        assert match.string is code
+        assert match.pos == 1
+        assert match.lastgroup == "name"
+        assert match.span("name") == match.span()
+
+
+def test_long_name_scan_keeps_deep_shared_prefixes_and_skips_open_comments():
+    names = ["a" * n for n in range(1, 100)]
+    code = " ".join([*names, "a" * 100, "/* a aa"])
+    found = identifier_scan.named_identifiers(code, names)
+    assert [match.group() for match in found] == names
+
+
 class _Converter:
     def __init__(self, names, nested=()):
         self.struct_name_map = {name: self.sanitize_identifier(name) for name in names}

@@ -9832,6 +9832,61 @@ kernel void k(device float* o [[buffer(0)]],
         assert "WARNING" not in spv_code
         assert_spirv_module_validates(spv_code, tmp_path, target_env="vulkan1.1")
 
+    @pytest.mark.parametrize("vector", [False, True], ids=["scalar", "vector"])
+    def test_wave_shuffle_and_fill_up_carries_bfloat16_bits(self, tmp_path, vector):
+        """The two lane moves in MLX's bfloat scans must preserve the stored bits."""
+        move = (
+            "bfloat16vec2 r = WaveShuffleAndFillUp(bfloat16vec2(x, y), bfloat16vec2(y, x), 2u);"
+            if vector
+            else "bfloat16 r = WaveShuffleAndFillUp(x, y, 2u);"
+        )
+        store = (
+            "result[i] = r.x; result[64u + i] = r.y;" if vector else "result[i] = r;"
+        )
+        src = f"""
+        shader BfloatShuffle {{
+            compute k {{
+                layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+                buffer bfloat16* bits;
+                buffer bfloat16* result;
+                void main() {{
+                    uint i = gl_GlobalInvocationID.x;
+                    bfloat16 x = bits[i];
+                    bfloat16 y = bits[64u + i];
+                    {move}
+                    {store}
+                }}
+            }}
+        }}
+        """
+        path = tmp_path / "shuffle.cgl"
+        path.write_text(src)
+        code = crosstl.translate(str(path), backend="vulkan", format_output=False)
+
+        # Both shuffles must take the zero-extended storage bits. The select
+        # stays 32-bit, so the device need not support 16-bit subgroup ops.
+        def payload_type(width):
+            scalar = re.search(rf"(%\d+) = OpTypeInt {width} 0\b", code).group(1)
+            if not vector:
+                return scalar
+            return re.search(rf"(%\d+) = OpTypeVector {scalar} 2\b", code).group(1)
+
+        wide = payload_type(32)
+        narrow = payload_type(16)
+        moves = []
+        for op in ("OpGroupNonUniformShuffleUp", "OpGroupNonUniformShuffle"):
+            dest, source = re.search(
+                rf"(%\d+) = {op} {wide} %\d+ (%\d+) %\d+", code
+            ).groups()
+            assert f"{source} = OpUConvert {wide} " in code
+            moves.append(dest)
+        selected = re.search(
+            rf"(%\d+) = OpSelect {wide} %\d+ {moves[0]} {moves[1]}\b", code
+        ).group(1)
+        assert re.search(rf"OpUConvert {narrow} {selected}\b", code)
+        assert "OpConvertFToU" not in code
+        assert_spirv_module_validates(code, tmp_path, target_env="vulkan1.1")
+
     def test_wave_shuffle_and_fill_up_uses_vector_select_for_uvec2(self, tmp_path):
         source_code = """
         shader WaveShuffleAndFillUpVector {
@@ -33983,7 +34038,9 @@ class TestSpirvShaderValidation:
             "spirv.specialization_array_initializer",
         )
 
-    def test_specialization_sized_block_member_before_tail_is_rejected(self):
+    def test_specialization_sized_block_member_before_tail_keeps_its_default_offset(
+        self, tmp_path
+    ):
         source_code = """
         shader SpecializationArrayBlockLayout {
             const int WIDTH @constant_id(7) = 2;
@@ -34001,19 +34058,12 @@ class TestSpirvShaderValidation:
         }
         """
 
-        with pytest.raises(
-            UnsupportedSPIRVFeatureError,
-            match=(
-                "SPIR-V block layout cannot assign stable offsets after "
-                "specialization-sized member Params.values"
-            ),
-        ) as exc_info:
-            VulkanSPIRVCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
-
-        assert exc_info.value.feature == "specialization-sized block member layout"
-        assert exc_info.value.missing_capabilities == (
-            "spirv.specialization_array_layout",
+        # GL_KHR_vulkan_glsl: the layout follows the default size, and specialization does not change it.
+        spv_code = VulkanSPIRVCodeGen().generate(
+            Parser(Lexer(source_code).tokens).parse()
         )
+        assert re.search(r"OpMemberDecorate %\d+ 1 Offset 32", spv_code)
+        assert_spirv_module_validates(spv_code, tmp_path)
 
     def test_specialized_value_binding_resolves_local_array_extent(self, tmp_path):
         specialized_source = """

@@ -40,13 +40,23 @@ class IdentifierIndex:
     __slots__ = ("_places", "names", "starts")
 
     def __init__(self, code: str) -> None:
-        found = [match for match in _CODE.finditer(code) if match.lastindex]
-        self.starts: list[int] = [match.start() for match in found]
-        self.names: list[str] = [match.group() for match in found]
-        if not code.isascii():
-            read = [_from_first_letter(*it) for it in zip(self.names, self.starts)]
-            self.names = [name for name, _ in read if name]
-            self.starts = [start for name, start in read if name]
+        # Keep only the spelling and offset of each match. Expanded templates
+        # can contain hundreds of thousands of identifiers.
+        starts: list[int] = []
+        names: list[str] = []
+        ascii_only = code.isascii()
+        for match in _CODE.finditer(code):
+            if not match.lastindex:
+                continue
+            start, name = match.start(), match.group()
+            if not ascii_only:
+                name, start = _from_first_letter(name, start)
+                if not name:
+                    continue
+            starts.append(start)
+            names.append(name)
+        self.starts = starts
+        self.names = names
         self._places: dict[str, list[int]] | None = None
 
     def places(self, names, start: int = 0, end: int | None = None):

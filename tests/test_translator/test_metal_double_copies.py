@@ -8,8 +8,8 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 
 SOURCE = """
@@ -81,17 +81,25 @@ def test_ternary_between_two_buffer_reads_is_a_copy(tmp_path, suffix):
         "dst[i] = src[i]; unsigned converted = (dst[i] = fill);",
     ],
 )
-def test_no_numeric_operation_uses_the_word_representation(tmp_path, suffix, statement):
+def test_numeric_operations_compute_in_integers(tmp_path, suffix, statement):
+    """The words are copied, never added or compared as integers."""
     source = SOURCE.replace("dst[i] = i == 6 ? fill : src[i];", statement)
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, source)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    # The value harness has no buffer for a scalar argument, and groups that write ``dst[i + 1]`` need their own two.
+    source = source.replace("double* dst, double fill)", "double* dst)")
+    source = source.replace("route(dst, src, fill, i)", "route(dst, src, 0.0, 2 * i)")
+    # Mesa takes the ``float`` of a ``double`` for the ``double``, so every value here is a ``float``.
+    items = [1.25, -0.0, 0.0, -3.5, 2.0**90, 7.0, 0.375, 2.0]
+    buffers = [("d", items), ("d", [5.5, -1.0, 4.0, -0.0, 3.0, 1.0, 8.0, 0.0, 9.0])]
+    assert_same_values(tmp_path, source, buffers, 4, "." + suffix)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
-def test_no_implicit_conversion_at_a_helper_call(tmp_path, suffix):
+def test_an_argument_is_converted_at_a_helper_call(tmp_path, suffix):
     source = SOURCE.replace("route(dst, src, fill, i);", "route(dst, src, i, i);")
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, source)
+    code = _translate(tmp_path, suffix, source)
+    assert "route(dst, src, cgl_double_from_uint(i), i);" in code
+    assert has_no_double(code)
 
 
 @pytest.mark.skipif(shutil.which("xcrun") is None, reason="needs the Metal compiler")

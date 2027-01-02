@@ -6,6 +6,53 @@ Notable changes to CrossTL for people who install and use it, newest first. Inte
 
 ---
 
+## [4.0.0] - 2027-01-01
+
+Happy New Year, everyone! Thank you for sharing shaders, reporting bugs and contributing fixes throughout 2026.
+
+CrossTL 4.0.0 lets you translate one kernel from a larger source file, check CrossGL against a target before generating code, and run double-precision calculations on targets without a native `double`. If you bind resources from host code, regenerate your binding tables and check the strides below before upgrading.
+
+The [full 4.0.0 notes](https://github.com/CrossGL/crosstl/blob/fc6ebcecbde25e6a23290b3542731ae9a9dd024f/CHANGELOG.md#400---2027-01-01) cover 1,217 changes.
+
+### Breaking Changes
+
+- Metal stage inputs match outputs by name or `[[user(KEY)]]`. Give both sides the same key if you used different names and relied on field order.
+- HLSL register spaces map to separate ranges in Metal. Use the generated Vulkan bindings when Metal stages reuse one slot for incompatible resources, since the bindings can now differ.
+- Metal arrays of `float3` advance 16 bytes per element and arrays of `packed_float3` advance 12. Remove any extra padding you added for packed data.
+- HLSL `ConstantBuffer<T>` keeps the source offsets even when the target needs a wrapper around the block.
+- CUDA and HIP projects targeting Metal, DirectX, WGSL, OpenGL or Vulkan expose bindings and defaults for `__constant__` scalars with 32-bit literal initializers. A host can override a value for one dispatch, even when a single-file translation would inline it.
+- Metal, HLSL, Slang, CUDA, HIP and OpenCL C now report a missing quoted header with its file and line. Supply the header or add its directory to `include_paths`.
+- CrossGL reports mismatched matrix dimensions, unused constructor arguments and calls with the wrong number of arguments.
+- If a CUDA kernel uses warp-level matrix instructions, choose an explicit block size that fills complete 32-thread warps or leave the launch size to the host.
+- Converting a whole buffer address to an integer now fails on targets that cannot represent it. Alignment checks such as `(size_t)p & 15` still work.
+
+### Added
+
+- Use `crosstl.translate(path, backend="vulkan", entry_point="scale")` to select one CUDA, HIP or OpenCL C kernel. A different kernel in the file can use features the target lacks.
+- `crosstl.check(source, backend="opencl")` recognizes OpenCL C built-ins such as `get_fence` while checking CrossGL text. Omitting the keyword keeps the usual CrossGL checks.
+- Metal, WGSL and OpenGL ES output can store a `double` in two words and use integer arithmetic while preserving the eight bytes the host wrote. Software arithmetic is slower than `float`, and double atomics still need another target.
+- Use `hlsl-vulkan` with DXC’s `-spirv` for point sprites, combined image samplers and Vulkan buffer device addresses. For Direct3D 12 draws with nonzero vertex or instance bases, `directx-12-draw-bases` uses Shader Model 6.8.
+- WGSL output represents texel buffers as storage buffers, with explicit `r32f` and `rg32f` elements occupying 4 and 8 bytes. An ordinary unformatted HLSL `Buffer<float>` uses 16 bytes per element, while an atomic `RWBuffer<uint>` uses 4.
+- Dense GLSL `GL_ARM_tensors` reads, writes and size queries use one buffer per tensor. Place the dimensions before the data or set `source_options={"tensor_buffers": False}` to require the opaque resource.
+
+### Improved
+
+- Large Metal files spend less time resolving type aliases and instantiating templates. When generating GLSL for a file with many kernels, each entry includes only the structures it uses.
+- CUDA and HIP projects can choose gradual underflow or flush-to-zero for single-precision multiplication with `binary32_multiplication_profile`. Native multiplication remains the default.
+
+### Fixed
+
+- The 815 fixes in the full notes include Slang matrix products in WGSL and the length of HLSL input patches in Rust. In WebGL 2, conditionals that return structures now evaluate only the selected branch.
+- SPIR-V keeps the declared element types in structures with nested arrays and preserves specialization constants that set stage input and output lengths. Ray-tracing shaders can pass an acceleration structure through helpers without declaring its type twice.
+- User functions named like Metal ray-tracing null checks now run normally. A call to `is_null_acceleration_structure` could previously return false without evaluating its arguments.
+
+### Known limitations
+
+- Naga 30.0.1 can emit SPIR-V with invalid layout decorations for WGSL workgroup arrays and structures. If you compile WGSL to SPIR-V with Naga, validate that intermediate module before passing it to Vulkan.
+- Slang 2026.20 can emit invalid SPIR-V for a write such as `items[i].flags.yx = value` when `flags` is a Boolean vector in a structured buffer. Evaluate the index and value once and write the two components separately.
+
+---
+
 ## [3.11.0] - 2026-12-28
 
 The [full 3.11.0 notes](https://github.com/CrossGL/crosstl/blob/d184c60a879f6d98d342c1708d036e9ac60d95bb/CHANGELOG.md#3110---2026-12-28) describe each of the release's 503 changes.

@@ -1,0 +1,1 @@
+OpenCL C now preserves private array arguments when a helper also reads or writes the original array through a global variable. This fixes overwritten inputs and early writes from `out` and `inout` parameters.

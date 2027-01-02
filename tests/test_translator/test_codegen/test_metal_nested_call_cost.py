@@ -9,10 +9,12 @@ first argument is no texture or image resource now skips the attempt (``texture_
 import pytest
 
 import crosstl
+from crosstl.translator.ast import IdentifierNode
 from crosstl.translator.codegen import metal_codegen
 from crosstl.translator.codegen.texture_call_names import (
     names_sampled_texture_operation,
 )
+from crosstl.translator.refusals import MetalRefusal, TargetRefusal
 
 DEPTH = 6
 
@@ -77,3 +79,48 @@ def test_texture_operation_names_are_recognized():
         assert names_sampled_texture_operation(name), name
     for name in ("mix2", "dot", "max"):
         assert not names_sampled_texture_operation(name), name
+
+
+def test_only_calls_with_a_texture_candidate_reach_the_texture_validators(monkeypatch):
+    generator = metal_codegen.MetalCodeGen()
+    operand = IdentifierNode("src")
+    args = [operand, IdentifierNode("uv")]
+    attempts = []
+    validate = generator.validate_texture_call_arity
+
+    def count(name, arguments):
+        attempts.append(name)
+        return validate(name, arguments)
+
+    monkeypatch.setattr(generator, "validate_texture_call_arity", count)
+    assert generator.generate_texture_call_value("mix2", args) is None
+    assert generator.generate_texture_call_value("textureHelper", []) is None
+    assert not attempts
+
+    # A different overload can accept a texture in the same position.
+    generator.current_texture_parameters["src"] = "texture2d<float>"
+    assert generator.generate_texture_call_value("mix2", args) is None
+    assert attempts == ["mix2"]
+    generator.current_texture_parameters.clear()
+    assert generator.generate_texture_call_value("mix2", args) is None
+    assert attempts == ["mix2"]
+
+
+def test_texture_intrinsics_still_diagnose_missing_or_unrelated_operands():
+    generator = metal_codegen.MetalCodeGen()
+    with pytest.raises(
+        TargetRefusal, match="texture operation 'texture' requires at least 2"
+    ):
+        generator.generate_texture_call_value("texture", [])
+    with pytest.raises(
+        MetalRefusal, match="requires a declared texture or image resource argument: x"
+    ):
+        generator.generate_texture_call_value(
+            "texture", [IdentifierNode("x"), IdentifierNode("uv")]
+        )
+    with pytest.raises(
+        MetalRefusal, match="requires a storage image resource argument: x"
+    ):
+        generator.generate_texture_call_value(
+            "imageLoad", [IdentifierNode("x"), IdentifierNode("offset")]
+        )

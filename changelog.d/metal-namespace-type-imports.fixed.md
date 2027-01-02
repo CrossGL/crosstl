@@ -1,0 +1,1 @@
+The Metal importer now uses block-local `using namespace` directives when resolving type aliases in casts, declarations, `sizeof` and `alignof`. Existing variables and struct members keep their declared types.

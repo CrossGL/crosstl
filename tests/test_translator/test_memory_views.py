@@ -23,7 +23,7 @@ from crosstl.translator.codegen.opengl_values import OpenGLPrivatePointerParamet
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.resource_aggregates import ResourceAggregateError
 from tests.conformance.runtimes import provision
-from tests.kernel_value_helpers import vulkan_environment
+from tests.kernel_value_helpers import link_workgroup_tile, vulkan_environment
 from tools.coverage import execution, lowering
 
 from .test_memory_pointers import _buffer_arguments
@@ -242,6 +242,8 @@ def _results(tmp_path, target, source, suffix, buffers):
         pytest.skip("no host Vulkan runtime with vkrun")
     assembly = _assembly(target, code)
     assert assembly, code
+    if target == "wgsl" and "OpTypePointer Workgroup" in assembly:
+        assembly = link_workgroup_tile(tmp_path, assembly)
     packed = [struct.pack(f"<{len(b)}I", *b) for b in buffers]
     return [
         list(struct.unpack(f"<{len(data) // 4}I", data))
@@ -272,6 +274,20 @@ def test_views_of_two_buffers_and_their_lengths(tmp_path, target):
 
 
 @pytest.mark.parametrize("target", TARGETS)
+def test_atomics_on_a_view_of_one_of_two_buffers(tmp_path, target):
+    body = """
+        uint* p = (uint*)(uint16_t*)words;
+        if (outp[1] == 1u) { p = (uint*)(uint16_t*)other; }
+        outp[0] = atomicAdd(p[1], 3u);
+    """
+    buffers = [[1, 2], [5, 6], [0, 1]]
+    words, other, outp = _results(
+        tmp_path, target, CROSSGL.format(body=body), ".cgl", buffers
+    )
+    assert (words, other, outp) == ([1, 2], [5, 9], [6, 1])
+
+
+@pytest.mark.parametrize("target", TARGETS)
 def test_an_entry_point_moves_its_own_buffer_parameters(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
@@ -292,8 +308,6 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
 @pytest.mark.parametrize(
     "body",
     [
-        # Atomics on one of two buffers.
-        "uint* p = (uint*)(uint16_t*)words; p = (uint*)(uint16_t*)other; outp[0] = atomicAdd(p[1], 1u);",
         # A write through a 64-bit view that moves over a local array.
         "uint local[4]; uint64_t* p = (uint64_t*)local; p++; p[0] = uint64_t(words[0]); outp[0] = local[3];",
     ],

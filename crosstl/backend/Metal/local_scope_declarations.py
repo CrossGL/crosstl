@@ -44,6 +44,7 @@ class ScopeDeclaration:
     """One declared name: ``type_text``, ``pointer`` and ``extents`` are the parts of its declaration.
 
     ``position`` and ``end`` delimit the declaration statement, and ``depth`` counts the blocks around it.
+    For a later declarator of that statement, ``visible_from`` records its own start.
     """
 
     name: str
@@ -54,6 +55,7 @@ class ScopeDeclaration:
     end: int
     depth: int
     kind: str = "variable"
+    visible_from: int = 0
 
 
 def matching_close(masked: str, opening: int) -> int | None:
@@ -159,7 +161,11 @@ def _declared(masked: str, start: int, depth: int, single: bool):
             ScopeDeclaration(name, "", "", "", start, end, depth, "definition"),
         ]
     match = _DECLARATION.match(masked, start)
-    if match is None or re.match(r"[A-Za-z_]\w*", match["type"]).group() in _KEYWORDS:
+    if match is None:
+        return []
+    # A global type such as ::math::Vector starts with a scope operator.
+    first = re.match(r"[A-Za-z_]\w*", match["type"])
+    if first and first.group() in _KEYWORDS:
         return []
     if (
         match["type"].split()[-1] in {"const", "constexpr", "static"}
@@ -179,8 +185,15 @@ def _declared(masked: str, start: int, depth: int, single: bool):
             depth,
         )
     ]
-    if not single:
-        for declarator in split_arguments(masked, None, match.end() - 1, end)[1:]:
+    if not single and masked.find(",", match.end(), end) != -1:
+        # In "int a = f(x), x = 1" the first initializer still sees the outer x.
+        parts = split_arguments(masked, None, match.end() - 1, end)
+        cursor = match.end()
+        for index, declarator in enumerate(parts):
+            offset = masked.index(declarator, cursor, end)
+            cursor = offset + len(declarator)
+            if index == 0:
+                continue
             named = re.match(
                 r"\s*(?P<pointer>[*&]*)\s*(?P<name>[A-Za-z_]\w*)\s*(?P<extents>(?:\[[^\[\]]*\]\s*)*)",
                 declarator,
@@ -195,6 +208,7 @@ def _declared(masked: str, start: int, depth: int, single: bool):
                         start,
                         end,
                         depth,
+                        visible_from=offset,
                     )
                 )
     return found
@@ -313,5 +327,6 @@ def visible_declarations(
     return {
         declaration.name: declaration
         for declaration, end in _scoped_declarations(masked, body_start)
+        if declaration.visible_from <= position
         if declaration.position < position < end or (position == len(masked) == end)
     }

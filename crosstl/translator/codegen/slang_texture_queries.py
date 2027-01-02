@@ -6,6 +6,7 @@ from ..ast import (
     IdentifierNode,
     VariableNode,
 )
+from ..wide_image_types import narrow_image_name
 from .array_utils import split_array_type_suffix
 
 
@@ -166,7 +167,11 @@ class SlangTextureQueriesMixin:
         used_helper_names = set(self.helper_functions) | set(
             self.helper_name_aliases.values()
         )
-        while candidate in self.user_symbol_names or candidate in used_helper_names:
+        while (
+            candidate in self.user_symbol_names
+            or candidate in self.slang_variable_names
+            or candidate in used_helper_names
+        ):
             candidate = f"{base_name}_{suffix}"
             suffix += 1
 
@@ -332,6 +337,7 @@ class SlangTextureQueriesMixin:
             "iimage2DMSArray": (("width", "height", "elements"), False, True),
             "uimage2DMSArray": (("width", "height", "elements"), False, True),
         }
+        type_name = narrow_image_name(type_name)
         spec = specs.get(type_name) or specs.get(
             self.sampled_texture_shape_type(type_name)
         )

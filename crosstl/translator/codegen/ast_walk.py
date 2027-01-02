@@ -69,15 +69,14 @@ def walk_ast_values(root: Any) -> Iterator[Any]:
             if kind == _SKIP:
                 continue
             if kind == _MAPPING:
-                # An empty container is skipped without a stack entry: no caller code runs between pushing
-                # its iterator and exhausting it, so it could not gain items first. Most nodes carry an empty
-                # ``annotations`` dictionary and several empty lists.
-                if value:
+                # Skip the empty annotations dict and lists on most nodes. A subclass
+                # can yield children regardless of its length or have no truth value.
+                if type(value) is not dict or value:
                     stack.append(iter(value.values()))
                     break
                 continue
             if kind == _SEQUENCE:
-                if value:
+                if type(value) is not list or value:
                     stack.append(iter(value))
                     break
                 continue

@@ -37,6 +37,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..stage_utils import normalize_stage_name
 from .argument_buffer_data import _type_names
+from .builtin_input_reads import pass_copied_inputs
 from .composite_varyings import composite_parts, structures_used_whole
 from .compute_entry_values import _unique
 from .hub_types import call_name, iter_structs, type_from_node
@@ -72,6 +73,7 @@ __all__ = [
     "copies_of",
     "flatten_nested_stage_interfaces",
     "interface_type_names",
+    "insert_struct_after",
     "member_place",
     "replace_returns",
     "split_member",
@@ -142,7 +144,7 @@ def flatten_nested_stage_interfaces(program, target, apart=frozenset()) -> None:
         for stage in stages(program):
             if normalize_stage_name(getattr(stage, "stage", None)) == "mesh":
                 interfaces.separate_mesh_outputs(stage)
-    interfaces.release_members()
+    interfaces.finish()
 
 
 def interface_type_names(program, without=frozenset()):
@@ -226,6 +228,21 @@ def _move(place, attribute, distance, target):
     attribute.name = f"{base}{int(index or 0) + distance}"
 
 
+def insert_struct_after(program, struct, other):
+    """Declare a companion structure in the scope of the original, including stage-local types."""
+    stages = getattr(program, "stages", None) or {}
+    holders = [program.structs]
+    holders += [
+        getattr(stage, "local_structs", None) or []
+        for stage in (stages.values() if isinstance(stages, dict) else stages)
+    ]
+    for holder in holders:
+        for index, candidate in enumerate(holder):
+            if candidate is struct:
+                holder.insert(index + 1, other)
+                return
+
+
 def stage_interfaces(program, target):
     """What gives the structures of ``program`` their flat forms."""
     return StageInterfaces(program, target)
@@ -265,6 +282,8 @@ class StageInterfaces:
             {}
         )  # Structure name -> (flat structure name, [(flat member name, path, array elements)])
         self.visited = {}
+        # The inputs that became locals: (entry point, name, type).
+        self.copied = []
         self.stage_of = _stage_lookup(program)
         # Structures whose members Metal output declares for a buffer, so no stage can take them.
         self.stored = stored_structures(program) if target == "metal" else frozenset()
@@ -486,17 +505,12 @@ class StageInterfaces:
         return self.flat[struct.name]
 
     def _insert_after(self, struct, flat):
-        stages = getattr(self.program, "stages", None) or {}
-        holders = [self.program.structs]
-        holders += [
-            getattr(stage, "local_structs", None) or []
-            for stage in (stages.values() if isinstance(stages, dict) else stages)
-        ]
-        for holder in holders:
-            for index, candidate in enumerate(holder):
-                if candidate is struct:
-                    holder.insert(index + 1, flat)
-                    return
+        insert_struct_after(self.program, struct, flat)
+
+    def finish(self):
+        """Hand the inputs that became locals to the helpers that read them, and release the flattened structures."""
+        pass_copied_inputs(self.program, self.target, self.copied)
+        self.release_members()
 
     def release_members(self):
         """Remove the semantics of the structures that were flattened, where no entry point takes them any more."""
@@ -639,6 +653,7 @@ class StageInterfaces:
                     q for q in parameter.qualifiers if str(q).lower() != "inout"
                 ]
                 replacements.append(parameter)
+                self.copied.append((function, name, declared))
                 before += copies_of(name, parameter.name, places, inward=True)
             if qualifiers & _OUTPUT_QUALIFIERS:
                 # One output parameter per member, the form every generator takes.

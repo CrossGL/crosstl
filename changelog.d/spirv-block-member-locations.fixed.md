@@ -1,1 +1,0 @@
-- SPIR-V input: the members of an interface block that are flat, not perspective, centroid, sample or patch members keep their locations, also when only the block states one, and 64-bit vectors of three and four parts take two.

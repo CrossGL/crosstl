@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from . import gles_compute, gles_counters
+from . import gles_compute, gles_counters, gles_fences, glsl_fences
 from . import opengl_sampler_pairs as samplers
 from .model import PAIR, Param, Signature, Type
 
@@ -18,6 +18,14 @@ NOT_SELECTED = "the comparison requires both OpenGL and OpenGL ES"
 _LAYOUT = "one 4-byte counter at binding 0, offset 0 and storage bindings 0 and 1"
 
 
+def device(source: str, target: str) -> str:
+    return f"{DEVICES[source]}-to-{DEVICES[target]}"
+
+
+def counter_fence(feature):
+    return feature.name == gles_fences.COUNTER and glsl_fences.applies(feature)
+
+
 def applies(row):
     """Select only comparisons with a native host for each API."""
     return (
@@ -27,6 +35,7 @@ def applies(row):
         and row.feature.language != row.into
         and (
             row.feature.name in gles_counters.PROBES
+            or row.feature.name == gles_fences.COUNTER
             or bool(row.sampler_colors)
             or samplers.supports(row.feature)
         )
@@ -34,7 +43,35 @@ def applies(row):
 
 
 def label(row):
+    if counter_fence(row.feature):
+        return "atomic counter fences"
     return "fragment samplers" if row.feature.stage == "fragment" else "atomic counters"
+
+
+def _schedule(row, side):
+    from . import linking
+
+    language = (row.feature.language, row.into)[side]
+    return gles_fences.counter_schedule(
+        linking.prepared(language, "compute", row.sources[side]),
+        linking.prepared(language, "compute", row.companion_sources[side]),
+        language,
+        native=not side,
+    )
+
+
+def _exchange(row):
+    """Require a separately translated exchange in the original profile of each shader."""
+    return (
+        counter_fence(row.feature)
+        and not row.sampler_colors
+        and len(row.companion_sources) == 2
+        and all(
+            a.partition("\n")[0] == b.partition("\n")[0]
+            for a, b in zip(row.sources, row.companion_sources)
+        )
+        and _schedule(row, 0) == "ordered"
+    )
 
 
 def accepts(row):
@@ -67,6 +104,7 @@ def accepts(row):
                 and feature.signature == _SIGNATURE
                 and gles_compute.accepts(row)
             )
+            or _exchange(row)
             or (
                 samplers.supports(feature)
                 and len(row.sampler_colors) == 2
@@ -108,18 +146,39 @@ def capture(driver, job, api):
         metadata += " replay of " + job["version"]
     context = {"device": identity, "context": metadata}
     gradient = job.get("gradient")
-    if not gradient and (
+    fence = name == gles_fences.COUNTER
+    if fence:
+        exchange, native = job.get("exchange"), job.get("native")
+        unknown = {"unrun": "unexpected counter synchronization schedule"}
+        if gradient or not exchange or type(native) is not bool:
+            return unknown
+        schedule = gles_fences.counter_schedule(
+            source, exchange, language, native=native
+        )
+        if not schedule:
+            return unknown
+        if schedule != "ordered":
+            try:
+                if gles_fences.confirms_omission(exchange, schedule):
+                    return {**context, "omitted": schedule}
+            except RuntimeError as error:
+                return {"unrun": str(error)}
+            return unknown
+    elif not gradient and (
         not gles_compute._interface(source, 1)
         or gles_compute._extra_resources(source, name)
     ):
         return {"unrun": "unexpected counter dispatch or resource layout"}
     stage = "fragment" if gradient else "compute"
-    for program in (source, gradient) if gradient else (source,):
+    companion = exchange if fence else gradient
+    for program in (source, companion) if companion else (source,):
         compiled = driver.link(linking.SHADER_TYPES[stage], program)
         if compiled["status"] != "linked":
             reason = linking._said(compiled)
             if job["lowered"]:
                 return {"unrun": "lower-version replay " + reason}
+            if fence:
+                return {"unrun": reason}
             return {**context, "wrong": reason}
     if gradient:
         return {**context, **samplers.compare(driver, source, gradient, name)}
@@ -128,6 +187,16 @@ def capture(driver, job, api):
     except ImportError as error:
         return {"unrun": str(error)}
     try:
+        if fence:
+            detail = gles_fences.counter_difference(
+                moderngl.get_context(), driver, source, exchange, native=native
+            )
+            return {
+                **context,
+                **(
+                    {"wrong": detail} if detail else {"matched": True, "exchange": True}
+                ),
+            }
         detail = gles_counters.difference(moderngl.get_context(), driver, source, name)
     except gles_compute._UniformMismatch as error:
         detail = f"{execution.REBOUND}\n{error}"
@@ -136,12 +205,54 @@ def capture(driver, job, api):
     return {**context, **({"wrong": detail} if detail else {"matched": True})}
 
 
+def _counter_evidence(record):
+    from . import execution
+
+    keys = record.keys() - {"context", "device"}
+    if keys == {"matched", "exchange"}:
+        return record["matched"] is True and record["exchange"] is True
+    return keys == {"wrong"} and record["wrong"] in (
+        execution._BROKEN["memory-corruption"],
+        f"{execution.DIVERGED}\n{gles_fences.RAW_MISMATCH}",
+        f"{execution.DIVERGED}\n{gles_fences.MISMATCH}",
+    )
+
+
 def _compare(row, source, target):
-    device = f"{DEVICES[row.feature.language]}-to-{DEVICES[row.into]}"
+    from . import execution
+
+    fence = counter_fence(row.feature)
+    runtime = device(row.feature.language, row.into)
     for native, record in ((True, source), (False, target)):
         expected = DEVICES[row.feature.language if native else row.into]
         reason = record.get("unrun")
         if not reason and record.get("device") == expected and record.get("context"):
+            if fence and not native and (call := _schedule(row, 1)) != "ordered":
+                if (
+                    call
+                    and set(record) == {"device", "context", "omitted"}
+                    and record["omitted"] == call
+                ):
+                    loss = (
+                        execution.LOST_BARRIER
+                        if call == "barrier"
+                        else execution.LOST_FENCE
+                    )
+                    return replace(
+                        row,
+                        outcome="wrong",
+                        withheld=runtime,
+                        detail=f"on {runtime}, the translation {loss}\n"
+                        f"The native store and two-lane exchange passed. The translated exchange "
+                        f"lacks {call}() in the glslang tree and was not dispatched.",
+                    )
+                return replace(
+                    row, unrun=f"on {runtime}, conflicting counter fence evidence"
+                )
+            if fence and not _counter_evidence(record):
+                return replace(
+                    row, unrun=f"on {runtime}, incomplete counter fence evidence"
+                )
             if (
                 record.get("matched") is True
                 and not record.get("wrong")
@@ -152,19 +263,33 @@ def _compare(row, source, target):
                 return replace(
                     row,
                     outcome="wrong",
-                    runtime=device,
-                    detail=f"on {device}, the translation {record['wrong']}\n{source['context']} to {target['context']}",
+                    runtime=runtime,
+                    detail=f"on {runtime}, the translation {record['wrong']}\n{source['context']} to {target['context']}",
                 )
             reason = record.get("wrong")
+            if fence and native and reason and "matched" not in record:
+                if reason == execution._BROKEN["memory-corruption"]:
+                    return replace(
+                        row,
+                        unrun=f"on {runtime}, its native probe changed an input or the output guard",
+                    )
+                if reason.startswith(execution.DIVERGED + "\n"):
+                    return replace(
+                        row,
+                        unrun=f"on {runtime}, its native probe diverged from the expected output\n"
+                        + reason.partition("\n")[2],
+                    )
         side = "its native probe" if native else "the translation"
         return replace(
             row,
-            unrun=f"on {device}, {side} did not pass the {label(row)} check\n{reason or 'missing readback'}",
+            unrun=f"on {runtime}, {side} did not pass the {label(row)} check\n{reason or 'missing readback'}",
         )
     layout = samplers.LAYOUT if row.feature.stage == "fragment" else _LAYOUT
+    if fence:
+        layout += ". Both original stores and two-lane exchanges passed. The translation widens memoryBarrierAtomicCounter() to memoryBarrier()."
     detail = f"{source['context']} to {target['context']} with {layout}"
     return replace(
-        row, runtime=device, detail="\n".join(filter(None, (row.detail, detail)))
+        row, runtime=runtime, detail="\n".join(filter(None, (row.detail, detail)))
     )
 
 
@@ -199,6 +324,13 @@ def run(items, root):
                     "lowered": source != raw,
                 }
             )
+            if counter_fence(row.feature):
+                jobs[-1].update(
+                    native=not side,
+                    exchange=linking.prepared(
+                        language, stage, row.companion_sources[side]
+                    ),
+                )
         replies, context = linking._link_chunk(api, jobs, root / language)
         records[language] = replies if context == device else {}
     for index, row in items:

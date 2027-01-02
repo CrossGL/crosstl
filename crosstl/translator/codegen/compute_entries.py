@@ -6,6 +6,7 @@ from copy import copy
 from dataclasses import dataclass
 
 from ..ast import StageMap
+from ..entry_names import has_source_entry_names
 from ..explicit_specializations import (
     explicit_specializations,
     functions_by_called_name,
@@ -25,6 +26,7 @@ class ComputeEntries:
     qualified: dict
     helpers: dict
     positions: dict
+    has_source_names: bool = True
 
     def view(self, program, name, generator):
         # Leave unavailable names to the full selector for its diagnostic.
@@ -106,4 +108,6 @@ def compute_entries(generator, program):
         or explicit_specializations(program.functions[i] for i in qualified.values())
     ):
         return None
-    return ComputeEntries(entries, qualified, by_name, positions)
+    return ComputeEntries(
+        entries, qualified, by_name, positions, has_source_entry_names(program)
+    )

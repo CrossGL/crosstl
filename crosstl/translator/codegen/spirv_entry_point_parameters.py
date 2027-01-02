@@ -17,6 +17,7 @@ from .image_access_contracts import PACKED_IMAGE_FORMAT_CHANNEL_COUNTS
 from .interface_qualifiers import INTERFACE_QUALIFIER_ATTRIBUTES
 from .spirv_argument_tables import plan_entry_descriptor_slots
 from .spirv_conservative_depth import DEPTH_LAYOUT_ATTRIBUTES, record_depth_layout
+from .spirv_exact_lookups import SPIRV_VALUE_COMPONENTS
 from .spirv_extension_builtins import unmapped_builtin_reason
 from .spirv_inline_requirements import is_inline_spirv_attribute
 from .spirv_interface_locations import (
@@ -47,6 +48,8 @@ class SpirvEntryPointParameterMixin:
 
     def resource_type_info(self, type_str: str):
         type_str = self.normalize_resource_type_name(type_str)
+        if type_str in SPIRV_VALUE_COMPONENTS:
+            return None
         input_attachment_info = self.input_attachment_type_info(type_str)
         if input_attachment_info is not None:
             return input_attachment_info
@@ -284,7 +287,7 @@ class SpirvEntryPointParameterMixin:
             return texture_info
 
         image_match = re.fullmatch(
-            r"([iu]?image)(1D|2D|3D|Cube)(MS)?(Array)?", type_str
+            r"((?:[iu]64|[iu])?image)(1D|2D|3D|Cube)(MS)?(Array)?", type_str
         )
         if image_match:
             prefix, dim, ms_suffix, array_suffix = image_match.groups()
@@ -294,8 +297,10 @@ class SpirvEntryPointParameterMixin:
                 "image": "float",
                 "iimage": "int",
                 "uimage": "uint",
+                "i64image": "int64_t",
+                "u64image": "uint64_t",
             }[prefix]
-            return {
+            info = {
                 "kind": "storage_image",
                 "component_type": component_type,
                 "dim": "Cube" if dim == "Cube" else dim,
@@ -305,6 +310,9 @@ class SpirvEntryPointParameterMixin:
                 "sampled": 2,
                 "format": "Unknown",
             }
+            if component_type.endswith("64_t"):
+                info["format"] = "R64i" if prefix == "i64image" else "R64ui"
+            return info
 
         return None
 
@@ -418,6 +426,8 @@ class SpirvEntryPointParameterMixin:
             "r32f": "R32f",
             "r32i": "R32i",
             "r32ui": "R32ui",
+            "r64i": "R64i",
+            "r64ui": "R64ui",
             "rg8": "Rg8",
             "rg8_snorm": "Rg8Snorm",
             "rg8i": "Rg8i",
@@ -454,6 +464,8 @@ class SpirvEntryPointParameterMixin:
 
     def image_format_component_type(self, image_format: str) -> str:
         image_format = str(image_format).lower()
+        if image_format in ("r64i", "r64ui"):
+            return "int64_t" if image_format == "r64i" else "uint64_t"
         if image_format.endswith("ui"):
             return "uint"
         if image_format.endswith("i") and not image_format.endswith("_snorm"):
@@ -1023,6 +1035,7 @@ class SpirvEntryPointParameterMixin:
         execution_model: Optional[str],
     ):
         self.entry_input_interface_variables = {}
+        self.pipeline_slots.enter(execution_model)
         self.entry_descriptor_slots = plan_entry_descriptor_slots(
             self,
             [param for param, _param_type, _value_type in runtime_parameters],
@@ -1087,6 +1100,7 @@ class SpirvEntryPointParameterMixin:
             self.register_declared_resource_metadata(
                 param, local_variable, param_value_type
             )
+        self.pipeline_slots.leave()
         self.entry_descriptor_slots = {}
         self.entry_input_locations = {}
 
@@ -1273,6 +1287,7 @@ class SpirvEntryPointParameterMixin:
                     member_type,
                     member_node,
                     planned_location=location_index,
+                    input_metadata=metadata,
                 )
                 if fields is not None:
                     components.append(

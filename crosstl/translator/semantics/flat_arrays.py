@@ -12,7 +12,8 @@ array is used in a way this cannot write.
 
 A pointer that is given rows of ``m`` and something else, as in ``p = c ? m[1] : z``, needs the array too: the variables
 that such a pointer may point into become one array (:mod:`.chosen_locals`). A pointer to rows of ``m`` alone is an
-index of the row, and leaves the array as it is.
+index of the row, and leaves the array as it is, unless the program compares it with another pointer into ``m`` or
+subtracts one, as the loop ``for (p = m[1]; p != m[1] + 3; ++p)`` does: one index says which of them is the first.
 """
 
 from __future__ import annotations
@@ -25,6 +26,12 @@ from ..codegen.generic_pointer_spaces import function_body_nodes, program_functi
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_structs
 from .memory_places import literal_int, pointee_type
+from .pointer_comparisons import (
+    compare_addresses,
+    compared_values,
+    is_sum,
+    pointer_names,
+)
 from .returned_pointers import TARGETS
 from .rewrite import call, child_slot_list, get_child, set_child
 from .scoped_walk import program_stages
@@ -58,9 +65,13 @@ class WalkedArrayError(TranslationDiagnostic):
 
 
 def flatten_walked_arrays(program, target) -> None:
-    """Give each array of arrays of ``program`` that a pointer to its first element walks a single length."""
+    """Give each array of arrays of ``program`` that a pointer to its first element walks a single length.
+
+    Two addresses in one array compare as indices then (:func:`.pointer_comparisons.compare_addresses`).
+    """
     if str(target or "").lower() in TARGETS and isinstance(program, A.ShaderNode):
         _Arrays(program).flatten(target)
+        compare_addresses(program)
 
 
 class _Array:
@@ -240,11 +251,19 @@ class _Arrays:
         # seen. Only their nested arrays can acquire a use in the next walk.
         if not self.found:
             return
-        for function, names in zip(functions, scopes):
-            if isinstance(getattr(function, "body", None), A.BlockNode):
-                self.function, self.names = function, names
-                self.pointers = _pointers(function)
-                self._read(function.body, None)
+        bodies = [
+            (function, names, _pointers(function))
+            for function, names in zip(functions, scopes)
+            if isinstance(getattr(function, "body", None), A.BlockNode)
+        ]
+        # The names of the parameters that a function compares with another pointer, by the function's id.
+        self.compared = {id(function): set() for function in functions}
+        known = -1
+        while known != (known := sum(map(len, self.compared.values()))):
+            for function, self.names, self.pointers in bodies:
+                self._compare(function)
+        for self.function, self.names, self.pointers in bodies:
+            self._read(self.function.body, None)
 
     def _members(self, program):
         """The arrays that the members of the structures are, by name: a use does not tell which structure it is of."""
@@ -315,6 +334,73 @@ class _Arrays:
                     for shadowed in filter(None, (outer, array)):
                         shadowed.kept = True
         return names
+
+    def _compare(self, function):
+        """Take note of the arrays and parameters that ``function`` compares pointers into, itself or in a callee."""
+        parameters = pointer_names(function) - self.pointers.keys()
+        compared = [
+            side
+            for pair in compared_values(function)
+            if all(self._is_pointer(side, parameters) for side in pair)
+            and not all(isinstance(side, A.ArrayAccessNode) for side in pair)
+            for side in pair
+        ]
+        for node in function_body_nodes(function):
+            if isinstance(node, A.FunctionCallNode):
+                for callee in self.functions.get(call_name(node), ()):
+                    taken = self.compared[id(callee)]
+                    compared += [
+                        argument
+                        for parameter, argument in zip(
+                            callee.parameters or [], node.arguments or []
+                        )
+                        if parameter.name in taken
+                    ]
+        for root in self._pointed(compared):
+            array = self._array_of(root)
+            if array is not None:
+                array.walked = True
+            elif getattr(root, "name", None) in parameters:
+                self.compared[id(function)].add(root.name)
+
+    def _is_pointer(self, node, parameters):
+        """Whether ``node`` is a pointer or a row of an array, which C reads as the pointer to its first element."""
+        if isinstance(node, A.TernaryOpNode):
+            return self._is_pointer(node.true_expr, parameters)
+        if is_sum(node):
+            left, right = (
+                self._is_pointer(side, parameters) for side in (node.left, node.right)
+            )
+            return left != right
+        if isinstance(node, A.UnaryOpNode) and node.operator in _STEPS:
+            return node.operator == "&" or self._is_pointer(node.operand, parameters)
+        root, indices = _indexed(node)
+        array = self._array_of(root)
+        if array is not None:
+            return 0 < len(indices) < len(array.sizes)
+        name = getattr(root, "name", None)
+        return not indices and (name in self.pointers or name in parameters)
+
+    def _pointed(self, pointers):
+        """The variables, parameters and members that ``pointers`` may point into."""
+        met, open_ = set(), list(pointers)
+        while open_:
+            node = open_.pop()
+            if isinstance(node, A.TernaryOpNode):
+                open_ += [node.true_expr, node.false_expr]
+            elif isinstance(node, A.UnaryOpNode) and node.operator in _STEPS:
+                open_.append(node.operand)
+            elif is_sum(node):
+                open_ += [node.left, node.right]
+            else:
+                root, _indices = _indexed(node)
+                name = getattr(root, "name", None)
+                if isinstance(root, A.IdentifierNode) and name in self.pointers:
+                    if name not in met:
+                        met.add(name)
+                        open_ += self.pointers[name]
+                else:
+                    yield root
 
     def _array_of(self, root):
         if isinstance(root, A.IdentifierNode):
@@ -407,6 +493,8 @@ class _Arrays:
             return
         if isinstance(holder, A.FunctionCallNode) and field in ("arguments", "args"):
             self._pass(array, holder, field, key, indices)
+        elif indices and is_sum(holder):
+            array.uses.append((holder, field, key))
         elif indices:
             pointer = self._pointer_given(holder, parent)
             if pointer is None:

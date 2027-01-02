@@ -16,7 +16,7 @@ import signal
 import subprocess
 import tempfile
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import optix, rustgpu, tint
@@ -147,6 +147,19 @@ class Verdict:
     log: str = ""
     # The tool ran out of time, which says more about the machine's load than about the source.
     timed_out: bool = False
+    # A WGSL extension can finish after Naga alone.
+    via_tint: bool = field(default=False, kw_only=True)
+
+
+def tint_passed(reference: Verdict | None, translation: Verdict) -> bool:
+    """Only credit both shaders when Tint actually accepted each of them."""
+    return bool(
+        reference
+        and reference.via_tint
+        and reference.accepted
+        and translation.via_tint
+        and translation.accepted
+    )
 
 
 def _executable(name: str) -> str | None:
@@ -800,15 +813,15 @@ def _slang(
     return _dxc(output, generated, stage, entry, scratch)
 
 
-def checked_slang_hlsl(source: str) -> tuple[str, str]:
-    """Retain the HLSL the Slang compute validator and DXC checked, or why it is unavailable."""
+def checked_slang_hlsl(source: str, *, stage: str = "compute") -> tuple[str, str]:
+    """Retain the HLSL that Slang emitted and DXC checked for this stage."""
     if tool := missing("slang", "hlsl"):
         return "", f"{tool} is not installed"
     with tempfile.TemporaryDirectory(prefix="crosstl-slang-") as scratch:
         name = "probe.slang"
         Path(scratch, name).write_text(source)
         try:
-            verdict = _slang(name, source, "compute", "", "hlsl", scratch)
+            verdict = _slang(name, source, stage, "", "hlsl", scratch)
             if not verdict.accepted:
                 return "", (
                     "validation timed out" if verdict.timed_out else "validation failed"
@@ -846,12 +859,40 @@ def naga_source(source: str) -> str:
     return _NAGA_UNIMPLEMENTED.sub("", source)
 
 
-# The extensions of wgpu, which only naga compiles. A module that enables one says so in its first lines, so Tint would
-# report nothing but the unknown name. naga's view index and early depth test need no directive.
+# Some wgpu extensions need no enable directive. Match an actual storage
+# texture format or access, since r64uint and atomic can also be identifiers.
 _NAGA_EXTENSION = re.compile(
-    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)|@early_depth_test\(",
+    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)|@early_depth_test\("
+    r"|\btexture_storage_(?:1d|2d|2d_array|3d)\s*<\s*(?:r64uint\s*,|\w+\s*,\s*atomic\s*>)",
     re.M,
 )
+
+
+def _uses_naga_extension(source: str) -> bool:
+    """Ignore extension examples in line comments and nested WGSL block comments."""
+    if "//" not in source and "/*" not in source:
+        return bool(_NAGA_EXTENSION.search(source))
+    pieces = []
+    start = depth = 0
+    line = False
+    for mark in re.finditer(r"//|/\*|\*/|\n", source):
+        token = mark[0]
+        if line:
+            if token == "\n":
+                line, start = False, mark.start()
+        elif depth:
+            if token == "/*":
+                depth += 1
+            elif token == "*/":
+                depth -= 1
+                start = mark.end()
+        elif token in ("//", "/*"):
+            pieces.append(source[start : mark.start()])
+            line = token == "//"
+            depth = int(not line)
+    if not line and not depth:
+        pieces.append(source[start:])
+    return bool(_NAGA_EXTENSION.search(" ".join(pieces)))
 
 
 def _wgsl(name: str, source: str, scratch: str) -> Verdict:
@@ -863,9 +904,9 @@ def _wgsl(name: str, source: str, scratch: str) -> Verdict:
     folder.mkdir()
     folder.joinpath(name).write_text(naga_source(source))
     checked = run([*command("naga"), name], str(folder))
-    if not checked.accepted or not command("tint") or _NAGA_EXTENSION.search(source):
+    if not checked.accepted or not command("tint") or _uses_naga_extension(source):
         return checked
-    return run([*command("tint"), name], scratch)
+    return replace(run([*command("tint"), name], scratch), via_tint=True)
 
 
 def _spirv(name: str, source: str, stage: str, scratch: str) -> Verdict:
@@ -887,16 +928,21 @@ def compile_rust(
     stage: str, profile: str, arguments: list[str], scratch: str
 ) -> Verdict:
     """Use the selected profile for both validation and lowering. Never retry a rejected module."""
-    compiler = rustgpu.command(rustgpu.target(stage))
+    target = rustgpu.target(stage, profile)
+    compiler = rustgpu.command(target)
     if not profile:
         return run([*compiler, *arguments], scratch)
     if (
         (stage == "fragment" and profile in rustgpu.FRAGMENT_FLAGS)
         or (stage == "vertex" and profile in rustgpu.VERTEX_FLAGS)
         or (stage == "geometry" and profile == rustgpu.GEOMETRY_CORE)
+        or (stage == "mesh" and profile in rustgpu.MESH_PROFILES.values())
+        or (stage == "tessellation-control" and profile == rustgpu.CONTROL_CORE)
         or (stage == "tessellation-evaluation" and profile == rustgpu.EVALUATION_CORE)
+        or (stage == "task" and profile == rustgpu.TASK_CORE)
+        or rustgpu.ray_profile(stage, profile)
     ):
-        # Avoid declaring unused extensions, including ray tracing. Validate
+        # Avoid declaring unused extensions. Validate
         # the unmodified compiler output just like the optimized profiles.
         compiler = tuple(
             arg for arg in compiler if not arg.startswith("-Ctarget-feature=")
@@ -915,7 +961,10 @@ def compile_rust(
     compiled = run([*compiler, *flags, *arguments], scratch)
     if not compiled.accepted:
         return compiled
-    return run([*validator, "--target-env", "vulkan1.1", "probe.spv"], scratch)
+    environment = (
+        SPIRV_1_4_ENVIRONMENT if target == rustgpu.MESH_TARGET else SPIRV_ENVIRONMENT
+    )
+    return run([*validator, "--target-env", environment, "probe.spv"], scratch)
 
 
 def validate(

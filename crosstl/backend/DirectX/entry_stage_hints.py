@@ -24,11 +24,18 @@ even when it returns nothing: DXC accepts both only in pixel shaders, and a dept
 The rule applies only when no parameter is ``out`` or ``inout``; an entry that writes outputs takes its stage from
 them.
 
+Unity names its entry points in the source: ``#pragma vertex vert`` and ``#pragma fragment frag``.
+
+A function of any other name (Unreal's ``MainVS`` and ``MainPS``) is a vertex or pixel entry point when no other
+function calls it, every value it takes and returns has a semantic, one it returns is ``SV_Position`` or a render
+target, a depth or a coverage, and it changes no structure through an ``inout`` parameter. One that returns nothing
+and drops pixels is a pixel entry point too. A function that drops pixels and writes a position is neither.
+
 A function that fails these checks keeps the stage its attributes and
 semantics give it, which for an ordinary helper is none.
 """
 
-from .DirectxAst import FunctionCallNode
+from .DirectxAst import FunctionCallNode, PragmaNode
 
 ENTRY_NAME_STAGE_PREFIXES = {
     "vs": "vertex",
@@ -53,6 +60,16 @@ REQUIRED_ENTRY_ATTRIBUTES = {
 }
 
 INTERFACE_STAGES = frozenset({"vertex", "fragment"})
+
+# Unity's ``#pragma STAGE NAME``.
+PRAGMA_STAGES = {
+    "vertex": "vertex",
+    "fragment": "fragment",
+    "geometry": "geometry",
+    "hull": "tessellation_control",
+    "domain": "tessellation_evaluation",
+    "kernel": "compute",
+}
 
 
 def entry_name_prefix_stage(name):
@@ -201,6 +218,117 @@ def _has_stage_interface(parser, function, structs_by_name):
     return_type = str(getattr(function, "return_type", "") or "").strip()
     struct = structs_by_name.get(return_type.split("<", 1)[0].strip())
     return struct is not None and bool(parser.struct_member_stage_semantics(struct))
+
+
+def pragma_entry_stages(declarations):
+    """The stage each function named by a ``#pragma vertex``, ``#pragma fragment``, ... line has."""
+    stages = {}
+    for declaration in declarations:
+        if not isinstance(declaration, PragmaNode):
+            continue
+        stage = PRAGMA_STAGES.get(str(declaration.directive).lower())
+        words = str(declaration.value or "").split()
+        if stage is not None and words:
+            stages.setdefault(words[0], stage)
+    return stages
+
+
+def mark_unnamed_entries(parser, functions, structs):
+    """Give the vertex and pixel entry points of any name, and those a pragma names, their stage."""
+    waiting = [
+        function
+        for function in functions
+        if not getattr(function, "qualifier", None)
+        and not getattr(function, "template_parameters", None)
+    ]
+    if not waiting:
+        return
+    pragmas = pragma_entry_stages(structs)
+    structs_by_name = {
+        struct.name: struct
+        for struct in structs
+        if getattr(struct, "name", None) and getattr(struct, "members", None)
+    }
+    calls = called_function_names(functions)
+    for function in waiting:
+        stage = pragmas.get(function.name)
+        if stage is not None:
+            required = REQUIRED_ENTRY_ATTRIBUTES.get(stage)
+            names = {
+                str(attribute.name).lower() for attribute in function.attributes or []
+            }
+            if required is not None and not (required & names):
+                stage = None
+        elif not any(
+            function.name in names
+            for caller, names in calls.items()
+            if caller != id(function)
+        ):
+            stage = _whole_interface_stage(parser, function, structs_by_name)
+        if stage is not None:
+            _replace_stage_qualifier(function, stage)
+
+
+def _whole_interface_stage(parser, function, structs_by_name):
+    """The vertex or pixel stage of a function whose every input and output has a semantic, or None."""
+    parameters = list(getattr(function, "params", []) or [])
+    if not parameters:
+        return None
+    outputs = _semantics(
+        parser,
+        function.return_type,
+        getattr(function, "semantic", None),
+        structs_by_name,
+        (),
+    )
+    if outputs is None and str(function.return_type).strip() != "void":
+        return None
+    written = set(outputs or ())
+    for parameter in parameters:
+        qualifiers = {
+            str(qualifier).lower() for qualifier in parameter.qualifiers or []
+        }
+        if "inout" in qualifiers and not getattr(parameter, "semantic", None):
+            return None  # a helper that changes a structure of the interface
+        names = _semantics(
+            parser,
+            getattr(parameter, "vtype", None),
+            getattr(parameter, "semantic", None),
+            structs_by_name,
+            (),
+        )
+        if not names:
+            return None
+        if parser.parameter_has_output_qualifier(parameter):
+            written |= names
+    if any(parser.is_fragment_output_semantic(name) for name in written):
+        return "fragment"
+    if discards_pixels(function.body):
+        return None if written else "fragment"
+    return "vertex" if "SV_POSITION" in written else None
+
+
+def _semantics(parser, type_name, semantic, structs_by_name, outer):
+    """The semantics a value of ``type_name`` carries, or None when a part of it has none."""
+    if semantic:
+        return set(parser.semantic_names_for_stage_inference(semantic))
+    name = parser.struct_type_base_name(type_name)
+    struct = structs_by_name.get(name)
+    if struct is None or name in outer:
+        return None
+    found = set()
+    for member in struct.members:
+        names = _semantics(
+            parser,
+            getattr(member, "vtype", None),
+            getattr(member, "semantic", None),
+            structs_by_name,
+            (*outer, name),
+        )
+        if names is None:
+            return None
+        found |= names
+    return found
 
 
 def _replace_stage_qualifier(function, stage):

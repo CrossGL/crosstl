@@ -13,6 +13,7 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+from crosstl.project.directx_toolchain import samples_integers
 from crosstl.project.host_reflection import hlsl_graphics_source
 from crosstl.translator.codegen.host_workgroup_size_ids import (
     HOST_WORKGROUP_SIZE_MACROS,
@@ -73,9 +74,6 @@ ENTRY_PATTERNS = {
     ),
     "glsl": re.compile(r"\bvoid\s+main\s*\("),
     "essl": re.compile(r"\bvoid\s+main\s*\("),
-    "hlsl": re.compile(
-        r"\[\s*numthreads\s*\(|\[\s*shader\s*\(|\b(?:main|[VPGHDCMA]SMain)\s*\("
-    ),
     "spirv": re.compile(r"^\s*OpEntryPoint\b", re.M),
 }
 SPIRV_ENVIRONMENT = {"1.4": "vulkan1.2", "1.5": "vulkan1.2", "1.6": "vulkan1.3"}
@@ -86,10 +84,11 @@ def count_entries(text, target, *, stages=(), entry=None):
     if target == "metal" and len(stages) == 1 and stages[0] in HIT_STAGES:
         return int(has_hit_entry(text, stages[0], entry))
     if target == "hlsl":
-        text, graphics = hlsl_graphics_source(text)
-        if graphics:
-            return len(_hlsl_entries(text, (), graphics))
-    elif target != "spirv":
+        # A compute function can have a shader attribute, a numthreads
+        # attribute and a conventional name. DXC sees just one entry.
+        # Keep counting a bare main when the caller supplied no stage.
+        return len(hlsl_entries(text, stages or (None,)))
+    if target != "spirv":
         text = COMMENTS.sub(" ", text)
     return len(ENTRY_PATTERNS[target].findall(text))
 
@@ -163,6 +162,7 @@ def _hlsl_entries(text, stages, graphics):
 HLSL_SPIRV_ARGUMENTS = ("-spirv", "-fspv-target-env=vulkan1.1")
 HIT_OBJECT = re.compile(r"\bdx\s*::\s*(?:HitObject|MaybeReorderThread)\b")
 TRIANGLE_CORNERS = re.compile(r"\b(?:Candidate|Committed)?TriangleObjectPositions\b")
+GROUP_MEMORY_LIMIT = re.compile(r"\[\s*GroupSharedLimit\s*\(")
 PRINTF_CALL = re.compile(r"\bprintf\s*\(")
 PRINTF_DECLARATION = re.compile(r"\b(?!return\b|else\b|case\b)\w+[\s*&]+printf\s*\(")
 
@@ -174,11 +174,16 @@ def calls_printf_intrinsic(text):
 
 
 def hlsl_shader_model(text):
-    """The Shader Model that checks HLSL source: 6.6, 6.9 for hit objects, or 6.10 for the corners of a hit triangle."""
+    """The source profile is 6.6, 6.7 for integer sampling and 6.9 for hit objects.
+
+    Only 6.10 has the corners of a hit triangle and a shader's own limit for group memory.
+    """
     text = COMMENTS.sub(" ", text)
-    if TRIANGLE_CORNERS.search(text):
+    if TRIANGLE_CORNERS.search(text) or GROUP_MEMORY_LIMIT.search(text):
         return "6_10"
-    return "6_9" if HIT_OBJECT.search(text) else "6_6"
+    if HIT_OBJECT.search(text):
+        return "6_9"
+    return "6_7" if samples_integers(text) else "6_6"
 
 
 def check_hlsl(path, scratch, stages):

@@ -305,7 +305,7 @@ def test_parse_main_returning_stage_struct_infers_stage_from_member_semantics():
     assert helper_ast.functions[0].qualifier is None
 
 
-def test_parse_main_scalar_input_output_struct_keeps_helper_signature():
+def test_parse_main_that_writes_a_position_through_a_struct_is_a_vertex_entry():
     ast = parse_code(textwrap.dedent("""
             struct VertexOut {
                 float4 position : SV_POSITION;
@@ -322,8 +322,8 @@ def test_parse_main_scalar_input_output_struct_keeps_helper_signature():
 
     main = ast.functions[0]
 
-    assert main.qualifier is None
-    assert main.qualifiers == []
+    assert main.qualifier == "vertex"
+    assert [parameter.name for parameter in main.params] == ["position", "outputVertex"]
 
 
 def test_parse_brace_initializer_declarations():
@@ -1788,7 +1788,7 @@ def test_parse_one_row_column_matrix_aliases_from_dxc_matrix_syntax():
     assert [declaration.vtype for declaration in declarations] == [
         "float1x2",
         "bool2x1",
-        "unsigned int4x2",
+        "uint4x2",
     ]
     assert [declaration.name for declaration in declarations] == [
         "f12",
@@ -3399,7 +3399,7 @@ def test_parse_unsigned_vector_cast_from_directx_graphics_samples():
     index = assignment.left.index
 
     assert isinstance(index, CastNode)
-    assert index.target_type == "unsigned int2"
+    assert index.target_type == "uint2"
     assert isinstance(index.expression, FunctionCallNode)
     assert index.expression.name == "DispatchRaysIndex"
 
@@ -3626,8 +3626,8 @@ def test_parse_unsigned_int_namespace_constants_from_directx_graphics_samples():
         if getattr(variable, "name", "") == "Width"
     )
 
-    assert radius.vtype == "unsigned int"
-    assert width.vtype == "unsigned int"
+    assert radius.vtype == "uint"
+    assert width.vtype == "uint"
     assert [variable.name for variable in ast.global_variables[-1:]] == ["g_inDepth"]
 
 
@@ -3887,12 +3887,12 @@ def test_parse_fixed_width_vector_alias_constructors_from_hlsl_docs():
     assert half_color.vtype == "float16_t4"
     assert isinstance(half_color.value, VectorConstructorNode)
     assert half_color.value.type_name == "float16_t4"
-    assert signed_lanes.vtype == "int32_t4"
+    assert signed_lanes.vtype == "int4"
     assert isinstance(signed_lanes.value, VectorConstructorNode)
-    assert signed_lanes.value.type_name == "int32_t4"
-    assert unsigned_pair.vtype == "uint32_t2"
+    assert signed_lanes.value.type_name == "int4"
+    assert unsigned_pair.vtype == "uint2"
     assert isinstance(unsigned_pair.value, VectorConstructorNode)
-    assert unsigned_pair.value.type_name == "uint32_t2"
+    assert unsigned_pair.value.type_name == "uint2"
     assert isinstance(return_stmt.value.right, VectorConstructorNode)
     assert return_stmt.value.right.type_name == "float16_t4"
 

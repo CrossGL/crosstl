@@ -253,7 +253,7 @@ def test_interpolation_qualifiers_do_not_replace_slang_semantics():
     shader SlangInterpolation {
         struct FSInput {
             nointerpolation vec4 color : COLOR0;
-            linear_noperspective_centroid vec2 uv : TEXCOORD0;
+            linear_noperspective vec2 uv : TEXCOORD0;
         };
 
         fragment {
@@ -269,12 +269,17 @@ def test_interpolation_qualifiers_do_not_replace_slang_semantics():
     generated_code = generate_code(ast)
 
     assert "nointerpolation float4 color : COLOR0;" in generated_code
-    assert "linear noperspective centroid float2 uv : TEXCOORD0;" in generated_code
+    # slangc takes one interpolation modifier (E31202), and linear is the default.
+    assert "\n    noperspective float2 uv : TEXCOORD0;" in generated_code
     assert "float4 main(nointerpolation FSInput input : TEXCOORD0) : SV_Target" in (
         generated_code
     )
     assert "float4 color : nointerpolation;" not in generated_code
-    assert "float2 uv : linear_noperspective_centroid;" not in generated_code
+    assert "float2 uv : linear_noperspective;" not in generated_code
+
+    both = code.replace("linear_noperspective", "linear_noperspective_centroid")
+    with pytest.raises(ValueError, match="both noperspective and centroid"):
+        generate_code(parse_code(tokenize_code(both)))
 
 
 def test_basic_shader():

@@ -20,6 +20,7 @@ is worse than recorded, a cell cannot be checked, or a latency budget is exceede
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -33,6 +34,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 from ..toolchains import CACHE, profile
@@ -77,6 +79,8 @@ TARGET_STAGES = {
 }
 CODES = {
     "usable": "U",
+    # A file too large to translate whole in the time limit: the kernels of its sample are usable (kernel_samples.py).
+    "sampled": "S",
     "refused": "R",
     "degraded": "D",
     "invalid": "I",
@@ -89,7 +93,10 @@ CODES = {
 }
 OUTCOMES = {code: outcome for outcome, code in CODES.items()}
 # Lower is better. A typed refusal beats any output that is wrong or unusable; unchecked cells rank last.
-RANK = {"U": 0, "R": 1, "D": 2, "I": 3, "E": 4, "T": 4, "C": 4, "V": 5, "N": 5, "H": 5}
+RANK = {
+    **{"U": 0, "S": 1, "R": 2, "D": 3, "I": 4, "E": 5, "T": 5, "C": 5},
+    **{"V": 6, "N": 6, "H": 6},
+}
 UNCHECKED = {"V", "N", "H"}
 
 
@@ -197,6 +204,37 @@ def load_translations(journal):
     return done
 
 
+def _sample_receipt(entry, request):
+    """A changed or incomplete selection must never resume as the whole file."""
+    selection = (
+        request.get("sampleSource"),
+        request["kernelSample"],
+        entry["status"],
+        entry.get("kernels"),
+        entry.get("entryArtifacts"),
+    )
+    return hashlib.sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
+
+
+def _same_selection(entry, request):
+    count = request.get("kernelSample")
+    if entry.get("kernelSample") != count:
+        return False
+    if count:
+        return entry.get("sampleReceipt") == _sample_receipt(entry, request)
+    # Older samples recorded only the total kernel count. Older failures
+    # did not record whether the worker was sampling.
+    return (
+        entry.get("kernels") is None
+        and "sampleReceipt" not in entry
+        and (
+            entry.get("status") == "translated"
+            or "kernelSample" in entry
+            or "kernelSample" not in request
+        )
+    )
+
+
 def translate_all(jobs, workers, timeout, progress=None, journal=None):
     """Run every job on ``workers`` persistent processes; the longest-expected jobs start first.
 
@@ -205,13 +243,16 @@ def translate_all(jobs, workers, timeout, progress=None, journal=None):
     """
     results, lock = load_translations(journal), threading.Lock()
     artifacts = {job["id"]: Path(job["artifact"]) for job in jobs}
-    limits = {job["id"]: job.get("entryWorkers", 1) for job in jobs}
+    requests = {job["id"]: job for job in jobs}
     # A recorded translation counts only while its artifacts are still on disk.
     results = {
         identity: entry
         for identity, entry in results.items()
         if identity in artifacts
-        and entry.get("entryWorkers", 1) == limits[identity]
+        and entry.get("entryWorkers", 1) == requests[identity].get("entryWorkers", 1)
+        and entry.get("sourceOptions", {})
+        == requests[identity].get("sourceOptions", {})
+        and _same_selection(entry, requests[identity])
         and (
             entry.get("status") != "translated"
             or all(
@@ -245,6 +286,12 @@ def translate_all(jobs, workers, timeout, progress=None, journal=None):
                 result = worker.translate(job)
                 if "entryWorkers" in job:
                     result["entryWorkers"] = job["entryWorkers"]
+                if job.get("sourceOptions"):
+                    result["sourceOptions"] = job["sourceOptions"]
+                if "kernelSample" in job:
+                    result["kernelSample"] = job["kernelSample"]
+                    if job["kernelSample"]:
+                        result["sampleReceipt"] = _sample_receipt(result, job)
                 with lock:
                     results[job["id"]] = result
                     if handle is not None:
@@ -306,12 +353,26 @@ def classify(translation, verdict, artifact, target, *, stages=(), entry=None):
             > 0
             for path in paths
         )
-        return "usable" if translation.get("markers", 0) == 0 and usable else "degraded"
+        if translation.get("markers", 0) != 0 or not usable:
+            return "degraded"
+        return "sampled" if translation.get("kernels") else "usable"
     return {
         "rejected": "invalid",
         "timeout": "validator-timeout",
         "unavailable": "unvalidated",
     }.get(verdict["verdict"], "harness-error")
+
+
+def _keep_full_checks(unit, recorded):
+    """A host that has checked the whole file must keep checking it, including when timing it again."""
+    if not unit.kernel_samples:
+        return unit
+    samples = {
+        target: count
+        for target, count in unit.kernel_samples.items()
+        if recorded.get(cell_id(unit, target)) != CODES["usable"]
+    }
+    return replace(unit, kernel_samples=samples)
 
 
 def translation_job(unit, target, output, *, entry_workers=1):
@@ -332,6 +393,8 @@ def translation_job(unit, target, output, *, entry_workers=1):
             if target == "glsl" and entry_workers > 1
             else {}
         ),
+        "kernelSample": unit.kernel_samples.get(target),
+        **({"sampleSource": unit.sha256} if target in unit.kernel_samples else {}),
     }
 
 
@@ -379,6 +442,20 @@ def measure(
             if translation["status"] == "translated"
             else {"verdict": None, "commands": [], "log": ""}
         )
+        # Record the request even if the worker failed before it could name
+        # its selected entries. A selection that spans the whole file still
+        # gives a full verdict, as in classify().
+        sample = None
+        if translation.get("kernelSample") and (
+            translation["status"] != "translated" or translation.get("kernels")
+        ):
+            sample = {
+                "count": translation["kernelSample"],
+                "sha256": unit.sha256,
+                "entries": [
+                    entry["entry"] for entry in translation.get("entryArtifacts", ())
+                ],
+            }
         record = {
             "cell": identity,
             "slice": unit.slice,
@@ -400,6 +477,9 @@ def measure(
             "cpuSeconds": translation.get("cpuSeconds"),
             "entryWorkers": translation.get("entryWorkers", 1),
             "markers": translation.get("markers"),
+            # Of a file that is measured by a sample: the kernels it holds.
+            "kernels": translation.get("kernels"),
+            "sample": sample,
             "diagnosticCode": translation.get("diagnosticCode"),
             "exception": translation.get("exception"),
             # A diagnostic starts with its reason; a checker's log ends with its errors.
@@ -424,6 +504,13 @@ def percentile(values, fraction):
     return ordered[max(0, math.ceil(fraction * len(ordered)) - 1)]
 
 
+def _wall_seconds(record, timeout):
+    """Charge the full timeout for a missing measurement, crash or timeout."""
+    if record["outcome"] in ("timeout", "worker-crash") or record["seconds"] is None:
+        return timeout
+    return record["seconds"]
+
+
 def summarize(records, timeout):
     pairs = defaultdict(Counter)
     seconds = defaultdict(list)
@@ -433,14 +520,9 @@ def summarize(records, timeout):
         pairs[pair][record["feasibility"]] += 1
         if record["feasibility"] == "feasible":
             pairs[pair][record["outcome"]] += 1
-        # A timed-out or crashed translation took at least the time limit; it is never dropped from latency.
-        value = (
-            record["seconds"]
-            if record["outcome"] not in ("timeout", "worker-crash")
-            else timeout
-        )
-        seconds[record["language"]].append(value if value is not None else timeout)
-        seconds[pair].append(value if value is not None else timeout)
+        value = _wall_seconds(record, timeout)
+        seconds[record["language"]].append(value)
+        seconds[pair].append(value)
         # CPU time exists only for a translation that returned; a timeout is charged the limit here too.
         cpu = record.get("cpuSeconds")
         cpu_seconds[record["language"]].append(
@@ -556,60 +638,113 @@ def check_budgets(summary, budgets):
     return failures
 
 
-def time_again(records, units, output, budgets, timeout, worker=Worker):
-    """Time the translations over an exceeded budget once more, alone on the machine; returns how many.
-
-    The workers of a run share the caches and the clock speed of the machine, and a hosted runner shares both with
-    other machines, which adds to the wall and the CPU time of a translation and never takes from it. The lower of
-    two times is closer to what the translation costs.
-    """
+def _repeat_plan(records, budgets, timeout):
+    """Return the order of the rechecks and the passes each median still needs."""
     latency = summarize(records, timeout)["latency"]
-    slow = {}
+    tail = {}
+    median = {}
+    median_shortfall = {}
     for language, measured in latency.items():
         for key, _kind, _statistic in LATENCY_BUDGETS:
             limit = budgets.get(key, {}).get(language)
             if limit is None or measured[key] <= limit:
                 continue
             field = "cpuSeconds" if key == "p95CpuSeconds" else "seconds"
+            candidates = median if key == "p50Seconds" else tail
+            if key == "p50Seconds":
+                # The nearest-rank median needs half the cells at or below the
+                # limit. Keep timeouts and crashes in that denominator.
+                median_shortfall[language] = math.ceil(measured["cells"] / 2) - sum(
+                    _wall_seconds(record, timeout) <= limit
+                    for record in records
+                    if record["language"] == language
+                )
             for record in records:
                 if (
                     record["language"] == language
                     and record["outcome"] not in ("timeout", "worker-crash")
                     and (record.get(field) or 0) > limit
                 ):
-                    slow[record["cell"]] = record
-    if not slow:
+                    candidates[record["cell"]] = record
+
+    # Recheck every p95 and maximum candidate first. For the median alone
+    # start just above the limit. Each cell gets at most one repeat.
+    order = sorted(
+        median.keys() - tail.keys(), key=lambda cell: (median[cell]["seconds"], cell)
+    )
+    plan = [(tail[cell], True) for cell in sorted(tail)]
+    plan.extend((median[cell], False) for cell in order)
+    return plan, median_shortfall
+
+
+def time_again(
+    records, units, output, budgets, timeout, worker=Worker, *, deadline=None
+):
+    """Retime slow translations in isolation and return the number attempted.
+
+    The workers of a run share the caches and the clock speed of the machine, and a hosted runner shares both with
+    other machines, which adds to the wall and the CPU time of a translation and never takes from it. The lower of
+    two times is closer to what the translation costs.
+    """
+    plan, median_shortfall = _repeat_plan(records, budgets, timeout)
+    if not plan:
         return 0
     found = {unit.id: unit for unit in units}
-    jobs = {}
-    for cell, record in sorted(slow.items()):
-        unit = found[cell.rsplit("|", 1)[0]]
-        jobs[cell] = translation_job(
-            unit,
+
+    def job(record):
+        return translation_job(
+            found[record["cell"].rsplit("|", 1)[0]],
             record["target"],
             output / "again",
             entry_workers=record.get("entryWorkers", 1),
         )
+
+    def out_of_time():
+        if deadline is not None and time.perf_counter() >= deadline:
+            print(
+                "No time for more repeats. Keeping first-pass measurements for the remaining cells.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return True
+        return False
+
+    if out_of_time():
+        return 0
+    repeated = 0
     process = worker(timeout)
     try:
         # A new process imports the readers and generators during its first translation.
-        process.translate(next(iter(jobs.values())))
-        for cell, job in jobs.items():
-            result = process.translate(job)
+        process.translate(job(plan[0][0]))
+        for record, required_for_tail in plan:
+            language = record["language"]
+            if not required_for_tail and median_shortfall[language] <= 0:
+                continue
+            if out_of_time():
+                break
+            before = _wall_seconds(record, timeout)
+            result = process.translate(job(record))
+            repeated += 1
+            if repeated % 25 == 0:
+                print(f"repeated {repeated} translations", file=sys.stderr, flush=True)
             # An earlier refusal or a worker crash cannot improve a successful
             # translation's time. Keep the original measurements in that case.
-            expected = "refused" if slow[cell]["outcome"] == "refused" else "translated"
+            expected = "refused" if record["outcome"] == "refused" else "translated"
             if result.get("status") != expected or (
                 expected == "refused"
-                and result.get("diagnosticCode") != slow[cell].get("diagnosticCode")
+                and result.get("diagnosticCode") != record.get("diagnosticCode")
             ):
                 continue
             for field in ("seconds", "cpuSeconds"):
-                if result.get(field) is not None and slow[cell].get(field) is not None:
-                    slow[cell][field] = min(slow[cell][field], result[field])
+                if result.get(field) is not None and record.get(field) is not None:
+                    record[field] = min(record[field], result[field])
+            if language in median_shortfall:
+                limit = budgets["p50Seconds"][language]
+                if _wall_seconds(record, timeout) <= limit < before:
+                    median_shortfall[language] -= 1
     finally:
         process.stop()
-    return len(jobs)
+    return repeated
 
 
 def pair_shares(cells, manifest):
@@ -675,6 +810,11 @@ def parse_arguments(argv):
     )
     parser.add_argument("--timeout", type=float)
     parser.add_argument(
+        "--repeat-until-seconds",
+        type=int,
+        help="Stop starting optional second measurements this many seconds after startup",
+    )
+    parser.add_argument(
         "--scoreboard", type=Path, default=SCOREBOARDS / f"{profile()}.json"
     )
     parser.add_argument("--update-scoreboard", action="store_true")
@@ -690,6 +830,8 @@ def parse_arguments(argv):
         help="Measure only; do not compare or check budgets",
     )
     args = parser.parse_args(argv)
+    if args.repeat_until_seconds is not None and args.repeat_until_seconds <= 0:
+        parser.error("--repeat-until-seconds must be positive")
     if args.entry_workers < 1:
         parser.error("--entry-workers must be a positive integer")
     if args.entry_workers > 1 and os.name != "posix":
@@ -699,6 +841,11 @@ def parse_arguments(argv):
 
 def main(argv=None):
     args = parse_arguments(argv)
+    deadline = (
+        time.perf_counter() + args.repeat_until_seconds
+        if args.repeat_until_seconds is not None
+        else None
+    )
     targets = [t for t in args.targets.split(",") if t]
     unknown = set(targets) - set(TARGETS)
     if unknown:
@@ -723,6 +870,16 @@ def main(argv=None):
         units = [
             u for u in units if kept.update([u.slice]) or kept[u.slice] <= args.limit
         ]
+    previous = (
+        json.loads(args.scoreboard.read_text()) if args.scoreboard.is_file() else None
+    )
+    if previous and previous.get("manifestSHA256") != manifest_digest():
+        previous_cells = None
+    else:
+        previous_cells = previous
+    if previous_cells:
+        recorded = decode(previous_cells["cells"], manifest)
+        units = [_keep_full_checks(unit, recorded) for unit in units]
     args.output.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
 
@@ -742,7 +899,14 @@ def main(argv=None):
     )
     repeated = 0
     if not args.no_gate:
-        repeated = time_again(records, units, args.output, budgets, timeout)
+        print(
+            f"checked {len(records)} cells in {time.perf_counter() - started:.1f} s",
+            file=sys.stderr,
+            flush=True,
+        )
+        repeated = time_again(
+            records, units, args.output, budgets, timeout, deadline=deadline
+        )
         if repeated:
             print(f"timed {repeated} slow translations again", file=sys.stderr)
     summary = summarize(records, timeout)
@@ -771,13 +935,6 @@ def main(argv=None):
         print(
             f"{pair:16s} feasible {data['feasible']:4d} usable {data['usableShare']} p95 {data['p95Seconds']} s"
         )
-    previous = (
-        json.loads(args.scoreboard.read_text()) if args.scoreboard.is_file() else None
-    )
-    if previous and previous.get("manifestSHA256") != manifest_digest():
-        previous_cells = None
-    else:
-        previous_cells = previous
     # The candidate is the committed scoreboard with this run's cells replaced; commit it to record a change.
     board = (
         json.dumps(

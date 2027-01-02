@@ -4,6 +4,7 @@ import re
 
 from ..ast import IdentifierNode
 from ..refusals import WGSLRefusal
+from ..semantics.argument_conditions import never_together
 from ..semantics.wgsl_resource_arrays import ARRAY_BASE
 from .dual_source_outputs import blend_source
 from .entry_resources import resources_meet, resources_of_different_entries
@@ -286,9 +287,13 @@ class WGSLBindingMixin:
             for owner in self.binding_owners_met(owners, node):
                 # Each MSL function has argument tables of its own, so the second function's resource takes a free
                 # binding, as a resource of another table does.
+                # So does the second of two arguments that are there with constants of their own.
                 if not (
                     register_class in METAL_BINDING_CLASSES.values()
-                    and resources_of_different_entries(owner, node)
+                    and (
+                        resources_of_different_entries(owner, node)
+                        or never_together(owner, node)
+                    )
                 ):
                     self.refuse_binding_collision(node, owner, group, numeric_binding)
             owners.append(node)

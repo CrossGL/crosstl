@@ -1,1 +1,0 @@
-- A Metal function with a parameter named `mesh`, `vertex` or `object` is no longer listed as an entry point.

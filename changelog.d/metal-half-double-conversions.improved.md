@@ -1,1 +1,0 @@
-Direct CUDA and HIP buffer assignments between half and double precision now translate to Metal. CUDA bfloat16 buffers work in both directions too. The conversion rounds once, including at subnormal boundaries.

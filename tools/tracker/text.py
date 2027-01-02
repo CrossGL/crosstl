@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import re
 from collections.abc import Iterable
@@ -167,6 +168,15 @@ def pattern(line: str) -> str:
     line = _CALLED.sub("<name>", line)
     line = _BARE.sub(lambda m: f"{m.group(1)} <name>", line)
     return _NUMBER.sub("N", line)
+
+
+def exception_name(detail: str) -> str:
+    """Recognise the single line runner.translate records for a built-in exception."""
+    if len(detail.splitlines()) != 1:
+        return ""
+    name = detail.partition(": ")[0]
+    kind = getattr(builtins, name, None)
+    return name if isinstance(kind, type) and issubclass(kind, Exception) else ""
 
 
 def refusal_code(text: str) -> str:

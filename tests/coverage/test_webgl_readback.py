@@ -1,7 +1,6 @@
 """Browser readbacks require two WebGL draws and an independently checked native result."""
 
 import json
-import math
 import os
 import re
 from dataclasses import replace
@@ -288,7 +287,7 @@ def test_discard_requires_both_backgrounds_and_the_stored_half():
         assert not result.runtime and "incomplete readback" in result.unrun
 
 
-def test_webgl_draws_and_transform_feedback_in_both_directions():
+def test_webgl_draws_and_transform_feedback_in_both_directions(isolated_webgl):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
     assert set(_MUTATIONS) == webgl.VERTEX | webgl.FRAGMENT
@@ -373,7 +372,176 @@ def test_observable_operator_results_are_scoped_to_the_webgl_rows():
         assert runner._row_probe(feature, dialect) == probes.build(feature, dialect)
 
 
-def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
+def _product_faults(rows):
+    # Each edit leaves all sixteen scalar results unchanged. At the selected
+    # samples, flipping the low bit of the second lane rounds away in the sum.
+    edits = {
+        "matrix-product": ("v", "iin[i] == 3", 14),
+        "vector-matrix-product": ("v", "iin[i] == 4", 18),
+        "vector-scalar-product": ("w", "fin[i] == -3.75", 2),
+    }
+    for row in rows:
+        if row.feature.name not in edits:
+            continue
+        vector, condition, slot = edits[row.feature.name]
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        swap = "w = w.yx; " if vector == "w" else "v += vec2(2.0, -1.0); "
+        changed = shader.replace(place, swap + place)
+        yield replace(row, sources=(native, changed)), 1
+        yield replace(row, sources=(native.replace(place, swap + place), changed)), None
+        y = vector + ".y"
+        flip = f"if ({condition}) {y} = uintBitsToFloat(floatBitsToUint({y}) ^ 1u); "
+        yield replace(row, sources=(native, shader.replace(place, flip + place))), slot
+
+
+def _negation_faults(rows):
+    # Check the three omitted components separately, plus a shared error
+    # that cancels in the sum. Neither side may vouch for the other.
+    for row in rows:
+        if row.feature.name != "matrix-negation":
+            continue
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        if row.direction == "input":
+            for slot, field in ((1, "n[1][0]"), (2, "p[0][1]")):
+                changed = shader.replace(place, field + " += 1.0; " + place)
+                yield replace(row, sources=(native, changed)), slot
+        else:
+            changed = shader.replace(place, "p[1][0] += 1.0; " + place)
+            yield replace(row, sources=(native, changed)), 3
+            cancel = "p[0][0] += 1.0; p[1][1] -= 16.0; " + place
+            bad = tuple(source.replace(place, cancel) for source in row.sources)
+            yield replace(row, sources=bad), None
+
+
+def _matrix_arithmetic_faults(rows):
+    for row in rows:
+        if row.feature.name != "matrix-arithmetic":
+            continue
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        # Change two entries before computing the sum, keeping red unchanged.
+        cancel = "r[1][0] += 10.0; r[1][1] -= 1.0; " + place
+        changed = shader.replace(place, cancel)
+        yield replace(row, sources=(native, changed)), 1
+        yield replace(row, sources=(native.replace(place, cancel), changed)), None
+
+        # With red already computed, each matrix entry must be observed
+        # independently on the last pixel, including the constant 18.
+        color = "color = vec4(outp[0],"
+        assert color in native and color in shader
+        for field, slot in (
+            ("r[0][0]", 61),
+            ("r[0][1]", 62),
+            ("r[1][0]", 63),
+            ("r[1][1]", 61),
+        ):
+            flip = f"if (iin[i] == 15) {field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u); "
+            changed = shader.replace(color, flip + color)
+            yield replace(row, sources=(native, changed)), slot
+            bad = native.replace(color, flip + color)
+            yield replace(row, sources=(bad, shader)), None
+
+
+def _matrix_update_faults(rows):
+    # All edits preserve the scalar, even when both programs share the error.
+    for row in rows:
+        if row.feature.name != "matrix-compound-assignment":
+            continue
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        if row.direction == "input":
+            cancel = "m[0][0] += 16.0; m[0][1] -= 1.0; " + place
+            changed = shader.replace(place, cancel)
+            yield replace(row, sources=(native, changed)), 1
+            bad = tuple(source.replace(place, cancel) for source in row.sources)
+            yield replace(row, sources=bad), None
+        else:
+            cancel = "v.x += 16.0; v.y -= 1.0; " + place
+            yield replace(row, sources=(native, shader.replace(place, cancel))), 2
+            flip = "if (iin[i] == 8) v.x = uintBitsToFloat(floatBitsToUint(v.x) ^ 1u); "
+            yield (
+                replace(row, sources=(native, shader.replace(place, flip + place))),
+                34,
+            )
+
+
+def _vector_and_index_faults(rows):
+    # Damage each guard separately. Its sentinel must appear before the
+    # component that compensates for the error in the scalar.
+    edits = {
+        "vector-compound-assignment": (
+            ("added = false; v.z -= 128.0;", "v.w -= 1.0; v.z += 16.0;"),
+            ("v.y", "v.z"),
+        ),
+        "indexed-compound-assignment": (
+            ("a[0] += 256.0; a[2] -= 1.0;", "a[3] += 16.0; k -= 1;"),
+            ("a[2]", "a[3]"),
+        ),
+    }
+    for row in rows:
+        if row.feature.name not in edits:
+            continue
+        guards, fields = edits[row.feature.name]
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        if row.direction == "input":
+            for damage in guards:
+                changed = shader.replace(place, damage + " " + place)
+                yield replace(row, sources=(native, changed)), 1
+            bad = tuple(
+                source.replace(place, guards[1] + " " + place) for source in row.sources
+            )
+            yield replace(row, sources=bad), None
+        else:
+            for field, sample, slot in ((fields[0], 9, 38), (fields[1], 8, 35)):
+                flip = f"if (iin[i] == {sample}) {field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u); "
+                yield (
+                    replace(row, sources=(native, shader.replace(place, flip + place))),
+                    slot,
+                )
+
+
+def _chain_faults(rows):
+    for row in rows:
+        if row.feature.name != "chained-assignment":
+            continue
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        if row.direction == "input":
+            # Leave stored unchanged for the last four edits. The color must
+            # reveal each bad copy even when the original flag is true.
+            for damage, slot in (
+                ("stored = false; c += 2048.0;", 1),
+                ("j += 1;", 1),
+                ("k += 1; c -= 64.0;", 1),
+                ("v.x += 1.0;", 2),
+                ("w.y += 1.0;", 3),
+            ):
+                altered = shader.replace(place, damage + " " + place)
+                yield replace(row, sources=(native, altered)), slot
+            both = tuple(
+                src.replace(place, "if (iin[i] == 15) v.y += 1.0; " + place)
+                for src in row.sources
+            )
+            yield replace(row, sources=both), None
+        else:
+            for field, slot in (("a", 33), ("b", 34), ("c", 35)):
+                flip = f"if (iin[i] == 8) {field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u); "
+                altered = shader.replace(place, flip + place)
+                yield replace(row, sources=(native, altered)), slot
+
+
+def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout(
+    isolated_webgl,
+):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
 
@@ -382,6 +550,23 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
         for name in webgl.scalar_results("operator")
         for direction in ("input", "output")
     ]
+    faults = list(_product_faults(cases))
+    assert len(faults) == 3 * 2 * 3
+    negation = list(_negation_faults(cases))
+    assert len(negation) == 4
+    faults.extend(negation)
+    arithmetic = list(_matrix_arithmetic_faults(cases))
+    assert len(arithmetic) == 20
+    faults.extend(arithmetic)
+    updates = list(_matrix_update_faults(cases))
+    assert len(updates) == 4
+    faults.extend(updates)
+    other_updates = list(_vector_and_index_faults(cases))
+    assert len(other_updates) == 10
+    faults.extend(other_updates)
+    chains = list(_chain_faults(cases))
+    assert len(chains) == 9
+    faults.extend(chains)
     row = _scalar("negation", "input")
     native, translated = row.sources
     # Only the last pixel changes. Both shader programs still read their uniforms.
@@ -406,8 +591,15 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
         native, translated = row.sources
         assert old in translated
         cases.append(replace(row, sources=(native, translated.replace(old, new))))
-    results, used = execution.run(cases, webgl.RUNTIME)
+    results, used = execution.run(cases + [row for row, _ in faults], webgl.RUNTIME)
     assert used == [webgl.RUNTIME], results[0].unrun
+    for result, (_, slot) in zip(results[len(cases) :], faults, strict=True):
+        if slot is None:
+            assert not result.runtime and "native probe diverged" in result.unrun
+        else:
+            assert result.runtime == webgl.RUNTIME and result.outcome == "wrong"
+            assert f"Component {slot} " in result.detail
+    results = results[: len(cases)]
     for result in results[:-6]:
         assert result.runtime == webgl.RUNTIME and result.outcome == "supported", result
     value, offset, length, reference, unsigned, floating = results[-6:]
@@ -470,6 +662,11 @@ def test_structure_branches_are_only_the_webgl_output_reference():
     crossgl = runner._row_probe(feature, "crossgl-es")
     reference = runner._output_reference(feature, "webgl")
     assert native.source.count("?") == crossgl.source.count("?") == 2
+    assert "? (r = p).a : (r = q).a" in native.source
+    assert "? (s = q).b : (s = p).b" in native.source
+    original = probes.build(feature, "webgl")
+    for probe in (original, crossgl):
+        assert "? p : q" in probe.source and "? q : p" in probe.source
     assert "Pair r = q;" in reference.source and "Pair s = p;" in reference.source
     assert reference.source.count("if (") == 2 and "?" not in reference.source
     for probe in (native, crossgl, reference):
@@ -508,18 +705,7 @@ def _check_uniform_mutations(category, mutations, *, output_mutations=()):
     results, used = execution.run(cases, webgl.RUNTIME)
     assert used == [webgl.RUNTIME], results[0].unrun
     for row in results[: -len(mutations)]:
-        if (
-            row.direction == "input"
-            and row.feature.name == "struct-conditional"
-            and not row.runtime
-        ):
-            # ANGLE can reject the native ESSL probe even when glslang accepts it.
-            assert row.unrun.startswith(
-                f"on {webgl.RUNTIME}, its native probe did not run (invalid)\n"
-            )
-            assert "ternary operator is not allowed for structures" in row.unrun
-        else:
-            assert row.runtime == webgl.RUNTIME and row.outcome == "supported", row
+        assert row.runtime == webgl.RUNTIME and row.outcome == "supported", row
     for result, (_, _, _, slot) in zip(results[-len(mutations) :], mutations):
         assert (
             result.outcome == "wrong"
@@ -528,7 +714,7 @@ def _check_uniform_mutations(category, mutations, *, output_mutations=()):
         assert f"Component {slot} " in result.detail
 
 
-def test_webgl_checks_control_flow_and_writebacks():
+def test_webgl_checks_control_flow_and_writebacks(isolated_webgl):
     # Mutate one branch, the unwritten sentinel, and two writebacks without
     # changing either shader's scalar projection for the writeback cases.
     mutations = [
@@ -550,28 +736,74 @@ def test_webgl_checks_control_flow_and_writebacks():
             2,
         ),
     ]
+    selections = [
+        ("struct-conditional", "iin[i] > 7", "iin[i] > 8", 32),
+        ("struct-conditional", "iin[i] & 1", "iin[i] & 0", 4),
+        ("struct-conditional", "s.b + 4.0", "s.b + 3.0", 0),
+        ("struct-conditional", "r.a, s.b, q.b", "r.a, s.b, q.b + 1.0", 3),
+    ]
     _check_uniform_mutations(
-        "control-flow",
-        mutations,
-        output_mutations=[
-            ("struct-conditional", "iin[i] > 7", "iin[i] > 8", 32),
-            ("struct-conditional", "iin[i] & 1", "iin[i] & 0", 4),
-            ("struct-conditional", "s.b + 4.0", "s.b + 3.0", 0),
-            ("struct-conditional", "r.a, s.b, q.b", "r.a, s.b, q.b + 1.0", 3),
-        ],
+        "control-flow", [*mutations, *selections], output_mutations=selections
     )
 
 
-def test_webgl_checks_value_copies_and_indexed_lanes():
-    # Include a change to a copied element, and three changes to channels
-    # the scalar alone cannot observe.
+def test_webgl_checks_value_copies_and_indexed_lanes(isolated_webgl):
+    # Each bit flip is lost from the scalar sum on the chosen input. The
+    # color channel must reveal it even if all other components are correct.
+    def flip(field, sample, channel):
+        store = "outp[i] ="
+        change = f"{field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u);"
+        return (
+            "vector-array",
+            store,
+            f"if (iin[i] == {sample}) {change} {store}",
+            sample * 4 + channel,
+        )
+
     mutations = [
         ("array-copy", "b[0] = 9.0;", "b[0] = 8.0;", 0),
         ("swizzle", "v.x, v.x, v.x);", "v.x, v.x, v.w);", 3),
         ("matrix-indexing", "c.x, c.y, m[0][0]", "c.x, c.y, m[1][0]", 3),
+        # At input 1 the selected column is (2, 3). Each change leaves the
+        # old sum unchanged. Catch it in the scalar before the extra channels.
+        *[
+            (
+                "matrix-indexing",
+                "bool first =",
+                f"if (iin[i] == 1) {{ {change} }} bool first =",
+                4,
+            )
+            for change in (
+                "c.x = uintBitsToFloat(floatBitsToUint(c.x) ^ 1u);",
+                "c.y = uintBitsToFloat(floatBitsToUint(c.y) ^ 1u);",
+                "c += vec2(1.0, -2.0);",
+            )
+        ],
+        # Leave one element unscaled. The two stores matter on
+        # different inputs and neither is part of an extra color channel.
+        ("matrix-array", "bool first =", "ms[0][1][0] = 1.0; bool first =", 0),
+        ("matrix-array", "bool first =", "ms[1][0][1] = 5.0; bool first =", 4),
+        # A constant selector passes on even inputs. Reversing it fails at once.
+        ("matrix-array", "iin[i] & 1", "iin[i] & 0", 4),
+        ("matrix-array", "iin[i] & 1", "(iin[i] ^ 1) & 1", 0),
         ("struct-array-copy", "a[j].b, b[j].b,", "a[j].b, a[j].b,", 2),
     ]
-    _check_uniform_mutations("type", mutations)
+    _check_uniform_mutations(
+        "type",
+        [
+            *mutations,
+            # Check the original sum even when all extra channels agree.
+            ("vector-array", "outp[i] =", "outp[i] = 2.0 +", 0),
+            flip("pts[0].x", 0, 1),
+            flip("pts[1].y", 5, 2),
+            flip("pts[2].x", 4, 3),
+        ],
+        output_mutations=[
+            flip("pts[1].x", 2, 1),
+            flip("pts[0].y", 3, 2),
+            flip("pts[2].y", 8, 3),
+        ],
+    )
 
 
 def _vector_features():
@@ -622,7 +854,7 @@ def test_webgl_functions_only_project_observable_rows():
     assert all(set(examples["equal"][1][i::4]) == {0, 1} for i in range(3))
 
 
-def test_webgl_vector_lanes_matrix_columns_and_out_arguments():
+def test_webgl_vector_lanes_matrix_columns_and_out_arguments(isolated_webgl):
     mutations = [
         ("floor", "outp[i] = r;", "outp[i] = r.zxy;", 0),
         ("dFdx", "dFdx(", "dFdy(", 0),
@@ -745,7 +977,7 @@ def test_webgl_parameter_blocks_require_a_complete_row_and_the_expected_stage():
         assert len(values) == 64 and len(set(values[::4])) > 1
 
 
-def test_webgl_parameter_values_and_reflected_layouts():
+def test_webgl_parameter_values_and_reflected_layouts(isolated_webgl):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
     rows = {
@@ -864,7 +1096,7 @@ def test_webgl_texture_rows_require_the_expected_stage_and_exact_overload():
                 assert 0 <= x < x + 1 < 8 >> level and 0 <= y - 1 < y < 4 >> level
 
 
-def test_webgl_texture_bindings_projections_mips_and_texels():
+def test_webgl_texture_bindings_projections_mips_and_texels(isolated_webgl):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
     rows = {
@@ -919,7 +1151,7 @@ def test_webgl_texture_bindings_projections_mips_and_texels():
 
 @pytest.mark.parametrize(
     ("name", "tolerance"),
-    [("cos", 2**-12), ("asin", 2**-11), ("atan", 2**-11), ("exp", 2**-19)],
+    [("cos", 2**-12), ("asin", 2**-19), ("atan", 2**-19), ("exp", 2**-19)],
 )
 def test_webgl_math_requires_an_accurate_native_draw_and_exact_translation(
     name, tolerance
@@ -960,26 +1192,6 @@ def test_webgl_math_requires_an_accurate_native_draw_and_exact_translation(
         assert f"Component {slot} " in result.unrun
 
 
-def test_webgl_math_accepts_the_arcsine_of_mesa():
-    from tools.coverage import webgl_math, webgl_vectors
-
-    def approximation(x):
-        # `asin_expr` in Mesa's src/compiler/glsl/builtin_functions.cpp.
-        a, half = abs(x), math.pi / 2
-        factor = half + a * (math.pi / 4 - 1 + a * (0.086566724 - a * 0.03102955))
-        return math.copysign(half - math.sqrt(1 - a) * factor, x)
-
-    _, expected = webgl_vectors.cases()["asin"]
-    native = [
-        value if slot % 4 == 3 else approximation(math.sin(value))
-        for slot, value in enumerate(expected)
-    ]
-    assert native != expected
-    assert webgl_math.native_difference("asin", native, expected) is None
-    native[4] *= 1.001
-    assert webgl_math.native_difference("asin", native, expected) == 4
-
-
 def test_webgl_invariant_requires_the_same_live_position_member():
     from tools.coverage import webgl_invariant
 
@@ -1013,7 +1225,7 @@ def test_webgl_invariant_requires_the_same_live_position_member():
         assert webgl_invariant.position(unreadable) is None
 
 
-def test_webgl_invariance_is_checked_even_when_positions_match():
+def test_webgl_invariance_is_checked_even_when_positions_match(isolated_webgl):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
     from tools.coverage import issues, report

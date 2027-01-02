@@ -287,3 +287,57 @@ def test_opencl_output_reads_a_constant_buffer_through_a_later_assignment(
     if validators.available("opencl"):
         result = validators.validate("opencl", code, "compute")
         assert result.accepted, result.log
+
+
+# Keep a pointer to a reference across the return of a call, then write
+# through it or read it after the caller changes the object it names.
+REBOUND = """
+struct Slot { int item; };
+void redirect(thread int* thread& p, thread int& dest) { p = &dest; }
+void remember(const thread int* thread* p, const thread int& dest) { *p = &dest; }
+void forwardTo(const thread int* thread* p, const thread int& dest) { remember(p, dest); }
+
+kernel void run(device int* o [[buffer(0)]]) {
+    int first = 5;
+    int next = 10;
+    thread int* p = &first;
+    redirect(p, next);
+    *p += 2;
+
+    Slot s;
+    s.item = 8;
+    thread int* m = &first;
+    redirect(m, s.item);
+    *m += 6;
+
+    int a[2] = {4, 8};
+    int i = 1;
+    const thread int* q = &first;
+    forwardTo(&q, a[i]);
+    --i;
+    a[1] += 7;
+
+    o[0] = first;
+    o[1] = next;
+    o[2] = s.item;
+    o[3] = *q;
+    o[4] = a[i];
+}
+"""
+REBOUND_CUDA = (
+    REBOUND.replace("* thread", "*")
+    .replace("thread ", "")
+    .replace("\nvoid ", "\n__device__ void ")
+    .replace(
+        "kernel void run(device int* o [[buffer(0)]])",
+        'extern "C" __global__ void run(int* o)',
+    )
+)
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize("suffix", [".metal", ".cu", ".hip"])
+def test_pointer_output_can_retain_the_address_of_a_reference(tmp_path, target, suffix):
+    source = REBOUND if suffix == ".metal" else REBOUND_CUDA
+    found = kernel_values(tmp_path, source, target, [("i", [0] * 5)], 1, suffix=suffix)
+    assert list(found[0]) == [5, 12, 14, 15, 4]

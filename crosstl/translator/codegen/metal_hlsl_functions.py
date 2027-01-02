@@ -27,6 +27,7 @@ from ..ast import (
     IdentifierNode,
     MemberAccessNode,
     ParameterNode,
+    PointerAccessNode,
     PointerType,
     ReturnNode,
     TernaryOpNode,
@@ -64,21 +65,108 @@ class MetalHlslFunctionMixin:
         if not isinstance(func_name, str):
             return None
         overloads = self.function_overloads_by_name.get(func_name, [])
-        argument_count = len(getattr(call, "args", []) or [])
+        if not overloads:
+            return None
+        arguments = getattr(call, "args", []) or []
+        arity = len(arguments)
         qualifiers = set()
         for overload in overloads:
-            params = list(
+            params = (
                 getattr(overload, "parameters", getattr(overload, "params", [])) or []
             )
-            if len(params) != argument_count:
-                continue
-            names = self.parameter_qualifier_names(params[index])
-            qualifiers.add(
-                "inout" if "inout" in names else "out" if "out" in names else None
-            )
-        if len(qualifiers) != 1:
+            if len(params) != arity:
+                if not self.metal_user_function_accepts_argument_count(overload, arity):
+                    continue
+            qualifiers.add(self._metal_reference_qualifier(params[index]))
+        if len(qualifiers) < 2:
+            return qualifiers.pop() if qualifiers else None
+
+        # A temporary would turn a literal or read-only input into a
+        # writable lvalue and could select a different overload.
+        argument = arguments[index]
+        if None in qualifiers and not self._metal_writeback_storage(argument):
             return None
-        return qualifiers.pop()
+
+        # Without a temporary a device element cannot bind a thread
+        # reference, so Metal may call the value overload and lose a store.
+        candidates = self._metal_reference_candidates(func_name, arguments)
+        if len(candidates) == 1:
+            function = candidates[0]
+            params = getattr(function, "parameters", getattr(function, "params", []))
+            return self._metal_reference_qualifier(params[index])
+        if None in qualifiers and self._metal_reference_needs_conversion(
+            argument, candidates, index
+        ):
+            return None
+        raise MetalRefusal(
+            f"Metal cannot determine whether argument {index + 1} of "
+            f"'{func_name}' requires a reference copy across overloads"
+        )
+
+    def _metal_reference_candidates(self, name, arguments):
+        candidates = self.metal_call_overload_candidates(name, arguments)
+        if len(candidates) < 2:
+            return candidates
+        # The shorter forwarding overload supplies omitted defaults.
+        # Do not count it and its original declaration as two matches.
+        exact = [
+            fn
+            for fn in candidates
+            if len(getattr(fn, "parameters", getattr(fn, "params", [])) or [])
+            == len(arguments)
+        ]
+        if exact and len(exact) != len(candidates):
+            types = [
+                self.map_type(t) if t is not None else None
+                for t in map(self.expression_result_type, arguments)
+            ]
+            matching = [
+                fn
+                for fn in exact
+                if self.metal_overload_matches_argument_types(fn, types)
+            ]
+            if len(matching) == 1:
+                return matching
+        return candidates
+
+    def _metal_reference_qualifier(self, parameter):
+        names = self.parameter_qualifier_names(parameter)
+        return "inout" if "inout" in names else "out" if "out" in names else None
+
+    def _metal_writeback_storage(self, argument):
+        root = self.metal_argument_storage_root(argument)
+        if isinstance(root, UnaryOpNode):
+            if root.op != "*":
+                return False
+        elif not isinstance(
+            root, (IdentifierNode, VariableNode, ParameterNode, PointerAccessNode, str)
+        ):
+            return False
+        if self.argument_address_space(argument) == "constant":
+            return False
+        member = self._metal_member_pointer_writable(argument)
+        if member is not None:
+            return member
+        name = self.assignment_target_root_name(argument)
+        return (
+            not self._metal_readonly_raw_buffer_store(argument, name)
+            and self._metal_readonly_parameter_store_reason(argument, name) is None
+        )
+
+    def _metal_reference_needs_conversion(self, argument, candidates, index):
+        """A mutable reference cannot bind a numeric conversion."""
+        actual = self.expression_result_type(argument)
+        if actual is None:
+            return False
+        actual = self.map_type(actual)
+        for function in candidates:
+            params = getattr(function, "parameters", getattr(function, "params", []))
+            param = params[index]
+            if self._metal_reference_qualifier(param) is not None:
+                expected = self.parameter_raw_type(param)
+                if expected is None or self.map_type(expected) == actual:
+                    return False
+        return True
 
     def metal_argument_binds_parameter_reference(self, expr, parameter):
         """Whether an lvalue can bind to the reference ``parameter`` lowers to.
@@ -136,19 +224,15 @@ class MetalHlslFunctionMixin:
 
         Locals and parameters live in the thread address space, as do their
         struct fields and array elements. Vector components, buffer elements,
-        threadgroup or constant data and resource texels need a temporary, and
-        so does an 8- or 16-bit integer struct field: the struct keeps the
-        declared width (``uchar value;``) while the parameter has the widened
-        computation type (``thread uint&``).
+        threadgroup or constant data and resource texels need a temporary.
         """
         if not self.metal_argument_is_whole_storage_lvalue(expr):
-            return False
-        if self.metal_argument_has_narrow_member_storage(expr):
             return False
         name = self.expression_name(self.metal_argument_storage_root(expr))
         if not isinstance(name, str) or name not in self.local_variable_types:
             return False
-        if self.current_address_space_variables.get(name, "thread") != "thread":
+        # A local structure may hold a pointer into a device buffer.
+        if self.argument_address_space(expr) != "thread":
             return False
         local_type = self.type_name_string(self.local_variable_types.get(name))
         return not (
@@ -159,36 +243,6 @@ class MetalHlslFunctionMixin:
                 or local_type.startswith(("device ", "constant ", "threadgroup "))
             )
         )
-
-    def metal_argument_has_narrow_member_storage(self, expr):
-        """Whether ``expr`` is (an element of) a struct field stored narrower than it computes.
-
-        Aggregates keep the declared width of 8- and 16-bit integers (``metal_struct_storage_type``), while locals and
-        reference parameters use the widened type ``map_type`` gives, so such an lvalue cannot bind ``thread uint&``.
-        """
-        return self.metal_argument_narrow_member_storage_type(expr) is not None
-
-    def metal_narrow_member_vector_storage_type(self, expr):
-        """The storage type (``uchar4``) through which a copy of the narrow vector field ``expr`` converts, else None.
-
-        A copy-in/copy-out temporary has the widened type (``uint4``). Metal converts integer scalars implicitly, so a
-        scalar field copies as it is, but it converts vectors only explicitly.
-        """
-        storage = self.metal_argument_narrow_member_storage_type(expr)
-        return storage if storage is not None and storage[-1] in "234" else None
-
-    def metal_argument_narrow_member_storage_type(self, expr):
-        """The declared storage type (``uchar``, ``uchar4``) of the narrow struct field ``expr`` names, else None."""
-        node = expr
-        while isinstance(node, ArrayAccessNode):
-            node = node.array
-        if not isinstance(node, MemberAccessNode):
-            return None
-        result_type = self.expression_result_type(expr)
-        storage = self.metal_native_narrow_bitcast_storage_type(result_type)
-        if storage is None or storage == self.map_type(result_type):
-            return None
-        return storage
 
     def metal_expression_is_side_effect_free(self, expr):
         if id(expr) in self.metal_sequenced_call_ids:
@@ -360,7 +414,7 @@ class MetalHlslFunctionMixin:
         if len(overloads) > 1:
             # The temporary must match the selected reference, including
             # half and bfloat overloads with identical arity and qualifiers.
-            overloads = self.metal_call_overload_candidates(name, call.args)
+            overloads = self._metal_reference_candidates(name, call.args)
         overload = overloads[0]
         parameter = list(
             getattr(overload, "parameters", getattr(overload, "params", [])) or []
@@ -394,14 +448,8 @@ class MetalHlslFunctionMixin:
             )
             declared_type = self.map_type(self.type_name_string(raw_type))
             source = self.generate_expression(argument)
-            narrow_storage = self.metal_narrow_member_vector_storage_type(argument)
             if qualifier == "inout":
-                initial = (
-                    f"{declared_type}({source})"
-                    if narrow_storage is not None
-                    else source
-                )
-                prologue += f"{indent_str}{declared_type} {name} = {initial};\n"
+                prologue += f"{indent_str}{declared_type} {name} = {source};\n"
             else:
                 prologue += f"{indent_str}{declared_type} {name};\n"
             substitutions[id(argument)] = name
@@ -419,8 +467,6 @@ class MetalHlslFunctionMixin:
                 target, write_conversion = layout_store
                 if write_conversion:
                     value = f"{write_conversion}({name})"
-            if value == name and narrow_storage is not None:
-                value = f"{narrow_storage}({name})"
             epilogue += f"{indent_str}{target} = {value};\n"
         previous = self.metal_argument_substitutions
         self.metal_argument_substitutions = {**previous, **substitutions}
@@ -563,7 +609,7 @@ class MetalHlslFunctionMixin:
             reaching_helpers = {
                 func.name
                 for func in helpers
-                if self.node_uses_identifier(getattr(func, "body", []), name)
+                if self.metal_function_uses_global(func, name)
             }
             changed = True
             while changed:
@@ -589,7 +635,7 @@ class MetalHlslFunctionMixin:
             blocked = False
             for _stage_name, func, stage_locals in entries:
                 if not (
-                    self.node_uses_identifier(getattr(func, "body", []), name)
+                    self.metal_function_uses_global(func, name)
                     or self.called_user_function_names(func) & reaching_helpers
                 ):
                     continue
@@ -616,6 +662,13 @@ class MetalHlslFunctionMixin:
                 lowered_by_function.setdefault(id(func), []).append(lowered)
             lowered_ids.add(id(node))
         return lowered_by_function, lowered_ids
+
+    def metal_function_uses_global(self, func, name):
+        """A parameter hides a global for the entire function body."""
+        if not self.node_uses_identifier(getattr(func, "body", []), name):
+            return False
+        parameters = getattr(func, "parameters", getattr(func, "params", []))
+        return not any(self.metal_variable_name(p) == name for p in parameters or ())
 
     def metal_function_declared_names(self, func):
         names = {
@@ -870,15 +923,6 @@ class MetalHlslFunctionMixin:
             # The parameter is a `constant T&` or `device T&` reference, which binds
             # the argument itself; a conversion would leave no object to bind.
             return self.generate_expression(arg)
-        if (
-            self.is_metal_bfloat_storage_read(arg)
-            or self.is_metal_bfloat_user_call(arg)
-        ) and (self.map_type(self.type_name_string(param_type)) == "bfloat"):
-            # A stored bfloat value or the result of a user function declared
-            # to return bfloat already has the parameter type; only computed
-            # values (native math yields float or half) need the explicit
-            # construction that expected-type boundaries apply.
-            return self.generate_expression(arg)
         return self.generate_expression_with_expected(arg, param_type)
 
     def is_metal_bfloat_user_call(self, expr):
@@ -900,12 +944,7 @@ class MetalHlslFunctionMixin:
         )
         if index >= len(params):
             return None
-        names = self.parameter_qualifier_names(params[index])
-        if "inout" in names:
-            return "inout"
-        if "out" in names:
-            return "out"
-        return None
+        return self._metal_reference_qualifier(params[index])
 
     def metal_program_is_compute_only(self, ast, target_stage):
         stage_names = set()

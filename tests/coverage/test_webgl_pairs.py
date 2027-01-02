@@ -204,6 +204,33 @@ def test_pair_generation_keeps_both_originals_and_checks_the_projected_body(
 
 
 @pytest.mark.parametrize("target", ("glsl", "gles"))
+def test_structure_selections_use_the_browser_probe_before_and_after_projection(
+    monkeypatch, target
+):
+    feature = _feature("struct-conditional")
+    partner = replace(feature, language=target)
+    files = {}
+    monkeypatch.setattr(
+        runner, "_keep", lambda f, d, l, n, text: files.update({n: text})
+    )
+    monkeypatch.setattr(validators, "available", lambda *args: True)
+    monkeypatch.setattr(runner, "_validated", lambda *args: validators.Verdict(True))
+
+    row = pairs.run_pair(feature, "webgl", target, partner)
+    assert execution.executable(row), row.unrun
+    native, translated = row.sources
+    assert native == runner._row_probe(feature, "webgl").source
+    assert "? (r = p).a : (r = q).a" in native
+    assert "? (s = q).b : (s = p).b" in native
+    assert pairs._same_body(files["probe.frag"], native, feature.name)
+    assert pairs._same_body(files["translated.frag"], translated, feature.name)
+    for change in ("iin[i] > 7", "iin[i] & 1", "s.b + 4.0"):
+        assert not pairs._same_body(
+            files["probe.frag"], native.replace(change, "0"), feature.name
+        )
+
+
+@pytest.mark.parametrize("target", ("glsl", "gles"))
 def test_the_selector_needs_both_contexts_and_always_reexecutes_the_translation(
     monkeypatch, target
 ):
@@ -367,7 +394,8 @@ def test_sampler_resources_cover_their_declared_mips_faces_channels_and_units():
 
 @pytest.mark.parametrize("target", ["glsl", "gles"])
 @pytest.mark.parametrize(
-    "name,tolerance", [("cos", 2**-12), ("atan", 2**-11), ("pow", 2**-19)]
+    "name,tolerance",
+    [("cos", 2**-12), ("asin", 2**-19), ("atan", 2**-19), ("pow", 2**-19)],
 )
 def test_highp_math_requires_two_independently_accurate_originals(
     target, name, tolerance

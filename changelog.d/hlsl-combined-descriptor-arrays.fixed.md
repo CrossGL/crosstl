@@ -1,0 +1,1 @@
+Translate paired Vulkan image and sampler arrays beside structured buffers in HLSL input. SPIR-V and GLSL keep the buffer bindings, and Direct3D output identifies each moved buffer by its original Vulkan slot (#7353).

@@ -131,10 +131,7 @@ def test_metal_moves_each_member_at_its_own_width(tmp_path):
     assert store("outb", "16", "ulong") in metal
     for offset in (32, 34, 36, 38):
         assert store("outb", offset, "half") in metal
-    # The component-store temporary keeps the generator's widened carrier for 16-bit integers.
-    assert re.search(
-        r"uint2 __crossgl_component_store_\d+ = uint2\(ushort2\(", metal
-    ), metal
+    assert re.search(r"ushort2 __crossgl_component_store_\d+ = ushort2\(", metal), metal
     assert "float16_t(" not in metal
 
 

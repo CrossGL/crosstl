@@ -24,7 +24,7 @@ from ..pending_receiver_structs import pending_receiver_struct_names
 from ..qualified_member_types import resolve_qualified_struct_member_types
 from ..receiver_names import rename_receiver_homonyms
 from ..static_member_constants import resolve_retained_static_member_owners
-from ..subscript_operators import drop_lowered_operators, name_subscript_operators
+from ..subscript_operators import drop_lowered_operators, name_element_operators
 from .conversion_operator_templates import expand_conversion_operator_templates
 from .support import (
     MetalStatelessGlobalElisionError,
@@ -163,7 +163,7 @@ class MetalStructMemberLoweringMixin:
             named_code = return_nothing_when_discarded(self, code, structs)
         if named_code != code:
             return self._lower_struct_member_functions_impl(named_code)
-        named_code = name_subscript_operators(self, code, structs, alias_bindings)
+        named_code = name_element_operators(self, code, structs, alias_bindings)
         if named_code != code:
             return self._lower_struct_member_functions_impl(named_code)
         converted = expand_conversion_operator_templates(self, code, structs)
@@ -331,18 +331,19 @@ class MetalStructMemberLoweringMixin:
         instantiated_template_functions: Dict[str, str] = {}
         replacements: List[Tuple[int, int, str]] = []
         free_functions: List[str] = []
-        for struct in structs_with_methods:
-            data_only, lowered = self._render_lowered_struct(
-                code,
-                struct,
-                instantiated_template_functions=instantiated_template_functions,
-                template_methods_by_struct=template_methods_by_struct,
-                methods_by_struct=methods_by_struct,
-                operator_call_structs=operator_call_structs,
-                structs_by_name=field_structs_by_name,
-            )
-            replacements.append((struct.span[0], struct.span[1], data_only))
-            free_functions.extend(lowered)
+        with self._call_result_scope.around(code):
+            for struct in structs_with_methods:
+                data_only, lowered = self._render_lowered_struct(
+                    code,
+                    struct,
+                    instantiated_template_functions=instantiated_template_functions,
+                    template_methods_by_struct=template_methods_by_struct,
+                    methods_by_struct=methods_by_struct,
+                    operator_call_structs=operator_call_structs,
+                    structs_by_name=field_structs_by_name,
+                )
+                replacements.append((struct.span[0], struct.span[1], data_only))
+                free_functions.extend(lowered)
 
         # Pointer-member-promoted structs: render the residual scalar struct,
         # emit each method as a free function taking `self` + the promoted pointer
@@ -800,6 +801,26 @@ class MetalStructMemberLoweringMixin:
         method = specialization.method
         return f"{owner}<{arguments}>::{method.name}({method.parameters})"
 
+    def _can_name_an_object(
+        self, code: str, name: str, structs_by_name: Dict[str, _MetalStructDefinition]
+    ) -> bool:
+        """Whether ``name(...)`` can be an object to call: ``name`` is a variable or a function that ``code`` defines.
+
+        The lowering of call sites, which knows their types, decides. No object can be called without a structure that
+        has ``operator()``.
+        """
+        if not any(struct.has_operator_call for struct in structs_by_name.values()):
+            return False
+        if re.search(rf"[\w>&]\s+{re.escape(name)}\s*[;,=){{\[]", code):
+            return True
+        for match in re.finditer(rf"\b{re.escape(name)}\s*(?=\()", code):
+            closing = self._find_matching_delimiter(code, match.end(), "(", ")")
+            if closing is not None and re.match(
+                r"\s*(?:const\b\s*)?\{", code[closing + 1 :]
+            ):
+                return True
+        return False
+
     def _reject_unresolved_temporary_functor_calls(
         self,
         code: str,
@@ -837,6 +858,7 @@ class MetalStructMemberLoweringMixin:
                         or "operator()" in struct.member_prototype_names
                     )
                 )
+                and not self._can_name_an_object(code, ident, structs_by_name)
             ):
                 self._raise_temporary_functor_error(
                     code,

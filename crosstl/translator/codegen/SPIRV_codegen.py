@@ -11,7 +11,9 @@ from ..ast import (
     BlockNode,
     ConstructorNode,
     CooperativeMatrixOpNode,
+    ForNode,
     FunctionCallNode,
+    FunctionNode,
     IdentifierNode,
     IfNode,
     LiteralNode,
@@ -147,6 +149,8 @@ class VulkanSPIRVCodeGen(
     POINTER_OFFSET_RESET_MARKER_PREFIX = "; __crosstl_pointer_offset_reset_"
     COOPERATIVE_MATRIX_KHR_PROFILE = "vulkan-khr-cooperative-matrix"
     COOPERATIVE_MATRIX_PROFILE = "vulkan-cooperative-matrix"
+    # spirv-as --target-env selects the module version regardless of the text header.
+    ENVIRONMENT_VERSIONS = {"vulkan1.2": "1.5", "vulkan1.3": "1.6"}
     # Execution models whose extensions (SPV_EXT_mesh_shader, SPV_KHR_ray_tracing) need a SPIR-V 1.4 module.
     SPIRV_1_4_EXECUTION_MODELS = frozenset(
         {
@@ -241,8 +245,11 @@ class VulkanSPIRVCodeGen(
         target_profile: Optional[str] = None,
     ):
         """Initialize an empty SPIR-V module-generation state."""
-        self.include_resource_interface_variables = include_resource_interface_variables
         self.target_profile = self.normalize_target_profile(target_profile)
+        self.include_resource_interface_variables = (
+            include_resource_interface_variables
+            or self.target_profile in self.ENVIRONMENT_VERSIONS
+        )
         self.cooperative_matrix_khr_enabled = self.target_profile in (
             self.COOPERATIVE_MATRIX_KHR_PROFILE,
             self.COOPERATIVE_MATRIX_PROFILE,
@@ -798,6 +805,24 @@ class VulkanSPIRVCodeGen(
                     visited,
                 )
 
+    def inline_body_check(self, check, function_node, *args):
+        """Reuse facts about an unchanging concrete helper while emitting this module."""
+        answers = getattr(self, "_inline_body_checks", None)
+        if (
+            answers is None
+            or type(self) is not VulkanSPIRVCodeGen
+            or type(function_node) is not FunctionNode
+            or function_node.generic_params
+            or getattr(function_node, "_generic_substitutions", None)
+            or self.current_generic_type_substitutions
+            or self.current_generic_function_substitutions
+        ):
+            return check(function_node, *args)
+        key = (function_node, check, args)
+        if key not in answers:
+            answers[key] = check(function_node, *args)
+        return answers[key]
+
     def nested_inline_return_node(self, function_node):
         visited = set()
 
@@ -871,16 +896,49 @@ class VulkanSPIRVCodeGen(
         function_node,
         parameter_name: str,
     ) -> bool:
-        visited = set()
+        """Decide whether to bind a parameter while actual arguments still use the caller's scope."""
+        # Caller locals (and its generic arguments) cannot decide which branch
+        # the helper takes. Start with the same names as inline expansion.
+        constants = self.literal_int_constants.copy()
+        for param in self.function_parameters(function_node):
+            constants.pop(getattr(param, "name", None), None)
+        constants.update(
+            self.generic_literal_int_constants(
+                getattr(function_node, "_generic_substitutions", None)
+            )
+        )
 
-        def references(value) -> bool:
+        def sequence(statements, scope):
+            outer, _ = scope
+            visible = outer
+            for statement in statements:
+                if references(statement, scope):
+                    return True
+                if not isinstance(statement, VariableNode):
+                    continue
+                if statement.name not in visible and not statement.qualifiers:
+                    continue
+                if visible is outer:
+                    visible = outer.copy()
+                visible.pop(statement.name, None)
+                literal = self.function_local_int_constant(
+                    statement, statement.var_type, visible
+                )
+                if literal is not None:
+                    visible[statement.name] = literal
+                # The same condition node may also appear under another binding.
+                scope = (visible, set())
+            return False
+
+        def references(value, scope) -> bool:
             if value is None or isinstance(value, (str, int, float, bool)):
                 return False
             if isinstance(value, dict):
-                return any(references(child) for child in value.values())
+                return any(references(child, scope) for child in value.values())
             if isinstance(value, (list, tuple, set)):
-                return any(references(child) for child in value)
+                return sequence(value, scope)
 
+            visible, visited = scope
             value_id = id(value)
             if value_id in visited:
                 return False
@@ -890,21 +948,31 @@ class VulkanSPIRVCodeGen(
             ):
                 return True
             if isinstance(value, IfNode):
-                if references(value.if_condition):
+                if references(value.if_condition, scope):
                     return True
                 literal_condition = evaluate_literal_int_expression(
-                    value.if_condition,
-                    self.active_literal_int_constants(),
+                    value.if_condition, visible
                 )
                 if literal_condition is None:
-                    return references(value.if_body) or references(value.else_body)
+                    return references(value.if_body, scope) or references(
+                        value.else_body, scope
+                    )
                 selected = value.if_body if literal_condition != 0 else value.else_body
-                return references(selected)
+                return references(selected, scope)
+            if isinstance(value, ForNode):
+                init = value.init if isinstance(value.init, list) else [value.init]
+                return sequence(
+                    (*init, value.condition, value.update, value.body), scope
+                )
             if not hasattr(value, "__dict__"):
                 return False
-            return any(references(child) for child in vars(value).values())
+            return any(
+                references(child, scope)
+                for field, child in vars(value).items()
+                if field not in {"annotations", "parent"}
+            )
 
-        return references(getattr(function_node, "body", []))
+        return references(getattr(function_node, "body", []), (constants, set()))
 
     def process_expression(self, expr) -> Optional[SpirvId]:
         """Process a CrossGL expression."""
@@ -1085,13 +1153,19 @@ class VulkanSPIRVCodeGen(
             ast, global_specialization_constant_declarations
         )
 
-        top_level_entries = self.emit_spirv_helper_functions(ast)
-
-        entry_points = self.emit_spirv_entry_functions(ast, top_level_entries)
+        # Module constants and the rewritten helper bodies are fixed at this point.
+        self._inline_body_checks = {}
+        try:
+            top_level_entries = self.emit_spirv_helper_functions(ast)
+            entry_points = self.emit_spirv_entry_functions(ast, top_level_entries)
+        finally:
+            self._inline_body_checks = None
 
         if entry_points:
             self.main_fn_id = entry_points[0][1].id
             for execution_model, function_id, entry_name, stage in entry_points:
                 self.emit_entry_point(execution_model, function_id, entry_name, stage)
+        else:
+            self.refuse_initializers_that_never_run()
 
         return "\n".join(self.ordered_module_lines())

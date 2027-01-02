@@ -1,0 +1,1 @@
+OpenCL C output now passes fixed-size workgroup arrays to read-only helpers in the correct address space. This lets Clang and PoCL compile the HLSL and GLSL OpenCL SDK reduction examples. Helpers that write a by-value array still change only a private copy.

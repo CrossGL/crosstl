@@ -12,13 +12,14 @@ initializer (``'uniform' : cannot initialize this type of qualifier``).
 whose name some function assigns, increments, decrements, takes the address of, or passes as an ``out`` or
 ``inout`` argument (of a CrossGL function, or of the GLSL built-ins with output parameters). The generator writes
 them without a storage qualifier, the GLSL form of a global private to each invocation (section 4.3: a global
-without a storage qualifier is read-write memory of its own invocation). A write inside a function that declares a
-parameter or a local of the same name stores to that declaration, so it does not count.
+without a storage qualifier is read-write memory of its own invocation). A write counts only where the global is
+visible. A local hides it in that scope after the initializer.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from ..semantics.declaration_scopes import ScopedRenamer
 from .ast_walk import walk_ast_values
 
 __all__ = ["written_unqualified_global_ids"]
@@ -86,26 +87,62 @@ def _output_positions(functions):
     return positions
 
 
-def _written_and_declared_names(function, output_positions):
+_WRITE_FORMS = (A.AssignmentNode, A.UnaryOpNode, A.FunctionCallNode)
+
+
+def _write_targets(node, output_positions):
+    if isinstance(node, A.AssignmentNode):
+        return (_root_name(node.target),)
+    if isinstance(node, A.UnaryOpNode):
+        if str(node.operator) in _WRITING_UNARY_OPERATORS:
+            return (_root_name(node.operand),)
+    elif positions := output_positions.get(_callee_name(node)):
+        arguments = node.arguments or []
+        return tuple(_root_name(arguments[i]) for i in positions if i < len(arguments))
+    return ()
+
+
+class _VisibleWrites(ScopedRenamer):
+    """Check each store against the outer names still visible at that statement."""
+
+    def __init__(self, output_positions):
+        super().__init__(set(), lambda _: False)
+        self.output_positions = output_positions
+        self.written = set()
+
+    def visit(self, node, visible):
+        if not visible or isinstance(node, A.IdentifierNode):
+            return
+        if isinstance(node, (list, tuple)):
+            self.statements(node, visible)
+            return
+        if isinstance(node, _WRITE_FORMS):
+            for name in _write_targets(node, self.output_positions):
+                if name in visible:
+                    self.written.add(name)
+        super().visit(node, visible)
+
+
+def _written_names(function, output_positions, candidates):
     written = set()
-    declared = {
-        parameter.name for parameter in getattr(function, "parameters", None) or []
-    }
-    for node in walk_ast_values(getattr(function, "body", None)):
+    declared = set()
+    for node in walk_ast_values(function.body):
         if isinstance(node, A.VariableNode):
             declared.add(node.name)
-        elif isinstance(node, A.AssignmentNode):
-            written.add(_root_name(node.target))
-        elif isinstance(node, A.UnaryOpNode):
-            if str(node.operator) in _WRITING_UNARY_OPERATORS:
-                written.add(_root_name(node.operand))
-        elif isinstance(node, A.FunctionCallNode):
-            arguments = list(getattr(node, "arguments", None) or [])
-            for index in output_positions.get(_callee_name(node), ()):
-                if index < len(arguments):
-                    written.add(_root_name(arguments[index]))
-    written.discard(None)
-    return written, declared
+        elif isinstance(node, A.ForInNode):
+            declared.add(node.pattern)
+        elif isinstance(node, _WRITE_FORMS):
+            written.update(_write_targets(node, output_positions))
+    written.intersection_update(candidates)
+    written.difference_update(parameter.name for parameter in function.parameters or [])
+    # Only recheck scopes when a potential global store shares a local's name.
+    shadowed = written & declared
+    if shadowed:
+        visible = _VisibleWrites(output_positions)
+        visible.visit(function.body, dict.fromkeys(shadowed))
+        written.difference_update(shadowed)
+        written.update(visible.written)
+    return written
 
 
 def written_unqualified_global_ids(program) -> set:
@@ -132,8 +169,8 @@ def written_unqualified_global_ids(program) -> set:
         if isinstance(function, A.FunctionNode)
     ]
     output_positions = _output_positions(functions)
+    candidate_names = {variable.name for variable in candidates}
     written = set()
     for function in functions:
-        names, declared = _written_and_declared_names(function, output_positions)
-        written |= names - declared
+        written.update(_written_names(function, output_positions, candidate_names))
     return {id(variable) for variable in candidates if variable.name in written}

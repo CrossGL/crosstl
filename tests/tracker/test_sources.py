@@ -223,6 +223,103 @@ def test_ir_limitations_reuse_the_output_issue_without_relabelling_input_failure
     )
 
 
+def test_matrix_groups_an_unexpected_translation_error_before_compilation(
+    matrix_report, monkeypatch
+):
+    import crosstl
+
+    def broken(*args, **kwargs):
+        raise TypeError("_refuse() takes 1 positional argument but 2 were given")
+
+    monkeypatch.setattr(crosstl, "translate", broken)
+    with pytest.raises(runner.Broken) as error:
+        runner.translate("void main() {}", ".vert", "slang", "opengl")
+    detail = str(error.value)
+    names = ("clip-distance", "cull-distance")
+    matrix_report["pairs"] = [
+        matrix_cell(
+            source,
+            "slang",
+            *(gap(name, detail, "wrong", category="graphics") for name in names),
+        )
+        for source in ("glsl", "gles")
+    ]
+    [finding] = [
+        f for f in coverage.matrix(matrix_report, "o/r").findings if not f.structural
+    ]
+    assert finding.key == "matrix/slang/0f08e8e3bcef"
+    assert items_of(finding.body) == {
+        f"{source}/slang/{name}" for source in ("glsl", "gles") for name in names
+    }
+    assert finding.weight == 4 and "priority:medium" in finding.labels
+    assert "the check recorded `TypeError`" in finding.body and detail in finding.body
+    assert "CrossTL writes Slang" not in finding.body
+    assert "typed diagnostic" in finding.body
+    assert "--backend glsl --direction input --feature clip-distance" in finding.body
+
+
+@pytest.mark.parametrize(
+    "detail,outcome,exception",
+    [
+        ("AssertionError", "wrong", True),
+        ("IndexError: missing input", "wrong", True),
+        ("project.translate.bad: ValueError: missing input", "refused", False),
+        ("TypeError: missing input", "refused", False),
+        ("probe.slang:3: error: TypeError: missing input", "wrong", False),
+        ("ShaderError: missing input", "wrong", False),
+        ("TypeError: missing input\nprobe.slang:3: error", "wrong", False),
+    ],
+)
+def test_matrix_exception_does_not_replace_other_verdicts(
+    matrix_report, detail, outcome, exception
+):
+    feature = gap("clip-distance", detail, outcome, category="graphics")
+    matrix_report["pairs"] = [matrix_cell("glsl", "slang", feature)]
+    [finding] = [
+        f for f in coverage.matrix(matrix_report, "o/r").findings if not f.structural
+    ]
+    assert ("the check recorded" in finding.body) == exception
+    if outcome == "refused":
+        assert "CrossTL refuses to write Slang" in finding.body
+    elif not exception:
+        assert "CrossTL writes Slang" in finding.body
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        {"runtime": "vulkan-lavapipe"},
+        {"linked": "opengles-llvmpipe"},
+        {"unrun": ["on d3d12-warp, no readback"]},
+        {"runtime_failures": {"d3d12-warp": "shader rejected"}},
+        {"rejected": {"source": "original shader"}},
+        {"validation_timeout": "translation"},
+    ],
+)
+def test_matrix_exception_requires_an_unambiguous_diagnostic(evidence):
+    feature = gap("clip-distance", "TypeError: bad shader", "wrong")
+    assert not coverage._reported_exception(feature | evidence)
+
+
+def test_matrix_exception_does_not_hide_compiler_evidence_in_the_same_group(
+    matrix_report,
+):
+    failures = [
+        gap("clip-distance", "TypeError: failure", "wrong", category="graphics"),
+        gap(
+            "cull-distance",
+            "TypeError: failure\nprobe.slang:3: error",
+            "wrong",
+            category="graphics",
+        ),
+    ]
+    matrix_report["pairs"] = [matrix_cell("glsl", "slang", *failures)]
+    [finding] = [
+        f for f in coverage.matrix(matrix_report, "o/r").findings if not f.structural
+    ]
+    assert finding.weight == 2 and "the check recorded" not in finding.body
+
+
 def test_output_the_reference_tool_accepts_but_that_computes_something_else_is_urgent():
     detail = (
         "on vulkan-lavapipe as SPIR-V from glslangValidator and rust-gpu, the translation computes different"
@@ -534,6 +631,21 @@ def test_slow_programs_are_listed_in_bands_and_noise_does_not_move_them():
     assert listed.index("b.cu") < listed.index("a.cu")
 
 
+def test_a_file_checked_by_a_sample_of_its_kernels_is_slow_and_not_counted_as_translated():
+    records = [
+        cell("a.cu", "hlsl", "sampled", seconds=40),
+        cell("b.cu", "hlsl", "usable"),
+        cell("b.cu", "glsl", "usable"),
+    ]
+    (scan,) = corpus.scan(records, MANIFEST, "o/r")
+    found = by_key(scan)
+    assert set(found) == {"corpus/cuda", "latency/cuda"}
+    body = found["corpus/cuda"].body
+    assert "| To | Programs | Translate | A sample of kernels translates |" in body
+    assert "| HLSL | 2 | 1 | 1 |" in body and "| GLSL | 1 | 1 | 0 |" in body
+    assert "too large to translate whole" in found["latency/cuda"].body
+
+
 def test_a_corpus_that_was_not_run_owns_no_issue():
     (scan,) = corpus.scan([], MANIFEST, "o/r")
     assert (scan.findings, scan.owned) == ([], ())
@@ -721,6 +833,103 @@ def test_scheduled_mlx_failure_points_to_the_worker_without_guessing_a_shader(
     assert (close.kind, close.number) == ("close", 1)
     assert module not in failed(3, path=workflow).findings[0].body
     assert module not in failed(3, check="Install tools").findings[0].body
+
+
+def test_skipped_mlx_evidence_links_the_job_log_and_preserves_recovery(workflow):
+    path = workflow.with_name("demo-project-testing.yml")
+    path.write_text(workflow.read_text())
+    name = "MLX upstream op tests (opengl, fft)"
+    step = "Execute unchanged upstream op tests"
+    upload = "Retain upstream op execution evidence"
+
+    def failed(n, status="skipped", *, attempt=2, extra=(), change=None, metadata=None):
+        latest = dict(
+            run(n, "failure"),
+            path=f".github/workflows/{path.name}",
+            event="schedule",
+            head_sha=f"{n:040x}",
+            head_branch="main",
+            run_attempt=attempt,
+            status="completed",
+        )
+        row = failure_example(name, n * 10, n, step)
+        row.update(
+            head_sha=latest["head_sha"],
+            head_branch="main",
+            run_attempt=attempt,
+            status="completed",
+        )
+        row.update(metadata or {})
+        row["steps"][0]["status"] = "completed"
+        if status:
+            row["steps"].append(
+                {
+                    **dict(
+                        name=upload, number=17, status="completed", conclusion=status
+                    ),
+                    **(change or {}),
+                }
+            )
+        row["steps"].extend(extra)
+        return scan_runs(
+            path,
+            [latest, run(n - 1, "failure")],
+            {n: [row], n - 1: [job(name, step=step)]},
+        )
+
+    ordinary = failed(3, "success")
+    (prior,), _ = engine.plan([ordinary], [])
+    (create,), _ = engine.plan([failed(3)], [])
+    assert (create.key, create.title, items_of(create.body)) == (
+        prior.key,
+        prior.title,
+        items_of(prior.body),
+    )
+    assert "/runs/3/job/30#step:16:1" in create.body
+    assert f"`{upload}` was skipped" in create.body and "job log" in create.body
+    for absent in (
+        "#artifacts",
+        "evidence/evidence.json",
+        "native.stderr",
+        "--seed",
+        "untrusted.invalid",
+        "shutdown",
+    ):
+        assert absent not in create.body
+    previous = engine.applied([], [(prior, 93, 1)])
+    (update,), _ = engine.plan([failed(3)], previous)
+    assert (update.kind, update.number, update.body) == ("edit", 93, create.body)
+    issues = engine.applied([], [(create, 93, 1)])
+    assert engine.plan([failed(4, attempt=1)], issues) == ([], 0)
+    (change,), _ = engine.plan([ordinary], issues)
+    assert (change.kind, change.number) == ("edit", 93) and "--seed" in change.body
+    skipped = job(name, "success", step)
+    skipped["steps"][0]["conclusion"] = "skipped"
+    assert engine.plan(
+        [scan_runs(path, [run(5, "success")], {5: [skipped]})], issues
+    ) == ([], 0)
+    complete = scan_runs(path, [run(6, "success")], {6: [job(name, "success", step)]})
+    (close,), _ = engine.plan([complete], issues)
+    assert (close.kind, close.number) == ("close", 93)
+    for other in (
+        failed(3, None),
+        failed(3, "failure"),
+        failed(3, "cancelled"),
+        failed(3, metadata={"head_branch": "copy"}),
+        failed(3, metadata={"run_attempt": 1}),
+        failed(3, attempt=1, metadata={"run_attempt": True}),
+        failed(3, extra=[dict(name=step, number=10, conclusion="success")]),
+        failed(3, change={"number": 15}),
+        failed(3, change={"status": "in_progress"}),
+        failed(3, change={"name": "Upload other logs"}),
+        failed(
+            3,
+            extra=[
+                dict(name=upload, number=18, conclusion="success", status="completed")
+            ],
+        ),
+    ):
+        assert other.findings[0].body == prior.body
 
 
 @pytest.mark.parametrize(
@@ -1026,6 +1235,84 @@ def test_a_different_failed_step_cannot_erase_a_missing_check(workflow):
         workflow, [run(4, "success")], {4: [job("Parity", "success", "Install")]}
     )
     assert engine.plan([skipped], issues) == ([], 0)
+
+
+def test_scheduled_report_names_a_retained_step_without_counting_a_pass():
+    workflow = ROOT / ".github/workflows/demo-project-testing.yml"
+    name = "MLX Metal project porting (windows-latest)"
+    gemm = "Prove current MLX GEMM native execution"
+    fft = "Prove current MLX FFT Direct3D native-loader execution"
+    copy = "Prove pinned MLX complex copy DirectX lowering"
+    original = repeat(workflow, [job(name, step=gemm)])
+    (create,), _ = engine.plan([original], [])
+    issues = engine.applied([], [(create, 1, 1)])
+
+    newer = job(name, step=fft)
+    newer["steps"].append({"name": gemm, "conclusion": "skipped"})
+    older = job(name, step=copy)
+    older["steps"].append({"name": gemm, "conclusion": "success"})
+    scan = repeat(workflow, [newer], [older])
+    (edit,), _ = engine.plan([scan], issues)
+    assert edit.kind == "edit" and edit.key == create.key
+    assert f"- `{gemm}`" in edit.body
+    assert f"- `{text.digest(name, gemm)}`" not in edit.body
+    assert items_of(edit.body) == {
+        text.digest(name, step) for step in (gemm, fft, copy)
+    }
+    updated = engine.applied(issues, [(edit, 1, 1)])
+    assert engine.plan([scan], updated) == ([], 0)
+
+    passed = job(name, "success", fft)
+    passed["steps"].append({"name": copy, "conclusion": "success"})
+    passed["steps"].append({"name": gemm, "conclusion": "skipped"})
+    assert engine.plan([repeat(workflow, [passed])], updated) == ([], 0)
+    passed["steps"][-1]["conclusion"] = "success"
+    (close,), _ = engine.plan([repeat(workflow, [passed])], updated)
+    assert close.kind == "close" and close.key == create.key
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "different job",
+        "duplicate job",
+        "duplicate step",
+        "renamed",
+        "reformatted",
+        "abbreviated",
+        "quoted",
+    ],
+)
+def test_pending_names_need_one_matching_step_in_each_attempt(workflow, case):
+    name = "Parity"
+    step = {
+        "reformatted": "Validate  binary32",
+        "abbreviated": "Validate " * 30,
+        "quoted": "Validate `binary32`",
+    }.get(case, "Validate binary32")
+    (create,), _ = engine.plan([repeat(workflow, [job(name, step=step)])], [])
+    issues = engine.applied([], [(create, 1, 1)])
+    current = job(name, step="Build")
+    check = {"name": step, "conclusion": "skipped"}
+    current["steps"].append(check)
+    other = job(name, step="Build")
+    previous = [other]
+    if case == "different job":
+        previous.append(job("Unrelated", "success", step))
+    elif case == "duplicate job":
+        other["steps"].append(check)
+        previous.append(job(name, "success", step))
+    elif case == "duplicate step":
+        other["steps"].extend([check, check])
+    elif case == "renamed":
+        other["steps"].append({**check, "name": step + " v2"})
+    elif case in ("reformatted", "abbreviated", "quoted"):
+        other["steps"].append(check)
+    (edit,), _ = engine.plan([repeat(workflow, [current], previous)], issues)
+    assert f"- `{text.digest(name, step)}`" in edit.body
+    assert step not in edit.body
+    assert items_of(edit.body) == {text.digest(name, step), text.digest(name, "Build")}
 
 
 def test_a_group_cannot_recover_with_a_missing_step_inventory(matrix):

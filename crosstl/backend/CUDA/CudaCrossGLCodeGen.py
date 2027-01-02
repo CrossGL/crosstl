@@ -63,10 +63,12 @@ from .function_templates import (
 )
 from .generated_matrix_functions import drop_generated_matrix_functions
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
+from .host_diagnostics import note_call
 from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
 from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
+from .local_aliases import name_local_aliases
 from .local_memory_spaces import drop_block_scope_externs
 from .local_records import refuse_local_records
 from .member_enumerations import settle_enumerations
@@ -104,7 +106,9 @@ from .texture_elements import (
     TEXTURE_SAMPLE_COORDINATES as CUDA_TEXTURE_SAMPLE_COORDINATES,
 )
 from .texture_elements import TextureElementMixin, typed_texture_sampler
+from .type_traits import TRAITS
 from .union_layout_import import UnionLayoutContracts
+from .unknown_types import refuse_unknown_types
 from .unreferenced_functions import (
     drop_unreferenced_functions,
     drop_unused_static_variants,
@@ -375,6 +379,7 @@ class CudaToCrossGLConverter(
         drop_generated_matrix_functions(self, ast_node.functions)
         settle_enumerations(ast_node)
         name_standard_functions(ast_node)
+        name_local_aliases(ast_node)
         separate_local_types(ast_node)
         if "decltype" in source_identifier_names(ast_node):
             # A lambda expression takes the types of what it captures along.
@@ -386,7 +391,7 @@ class CudaToCrossGLConverter(
         words = source_identifier_names(ast_node)
         if not words.isdisjoint(ARRAY_WORDS):
             lower_std_arrays(ast_node, TypeReader(ast_node))
-        if not words.isdisjoint(("auto", "decltype")):
+        if not words.isdisjoint(("auto", "decltype", *TRAITS)):
             DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         if not words.isdisjoint(SINGLE_PRECISION_NAMES):
             narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
@@ -431,6 +436,10 @@ class CudaToCrossGLConverter(
         )
         lower_struct_methods(ast_node, self.refuse_import)
         drop_unused_static_variants(ast_node)
+        if "decltype" in words and refuse_unknown_types(
+            ast_node, TypeReader(ast_node), self.refuse_import
+        ):
+            self.host_functions = host_functions(ast_node)
         reach_anonymous_members(ast_node, TypeReader(ast_node), self.refuse_import)
         lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import)
         hoist_static_locals(
@@ -843,30 +852,10 @@ class CudaToCrossGLConverter(
             return False
         if self.is_user_defined_function(stmt.name):
             return False
-        if self.in_device_code:
-            if self.format_cuda_runtime_expression(stmt) is not None:
-                return True
+        runtime = self.format_cuda_runtime_expression(stmt)
+        if runtime is None:
             return False
-
-        runtime_wrapper = self.format_cuda_runtime_wrapper_expression(stmt)
-        if runtime_wrapper is not None:
-            comments, _ = runtime_wrapper
-            for comment in comments:
-                self.emit(comment)
-            return True
-
-        runtime_value = self.format_cuda_runtime_value_expression(stmt)
-        if runtime_value is not None:
-            comments, _ = runtime_value
-            for comment in comments:
-                self.emit(comment)
-            return True
-
-        comments = self.format_cuda_runtime_call(stmt)
-        if comments is None:
-            return False
-
-        for comment in comments:
+        for comment in runtime[0]:
             self.emit(comment)
         return True
 
@@ -880,6 +869,12 @@ class CudaToCrossGLConverter(
                 runtime = self.format_cuda_runtime_status_expression(value)
         if runtime is not None and self.in_device_code:
             return [], self.refuse_device_runtime_call(value)
+        if runtime is not None:
+            if isinstance(value, KernelLaunchNode):
+                note_call(self, f"{value.kernel_name}<<<...>>>")
+            elif value.name not in self.CUDA_RUNTIME_ERROR_WRAPPER_NAMES:
+                # The wrapped expression has already named the operation.
+                note_call(self, f"{value.name}()")
         return runtime
 
     def refuse_device_runtime_call(self, value):
@@ -924,6 +919,8 @@ class CudaToCrossGLConverter(
 
     def visit_FunctionNode(self, node):
         """Render a CUDA function node as a CrossGL function, tracking whether its body is device code."""
+        owner = getattr(self, "current_function", None)
+        self.current_function = node
         previous = self.in_device_code
         self.in_device_code = previous or "__device__" in (
             getattr(node, "qualifiers", None) or []
@@ -931,6 +928,7 @@ class CudaToCrossGLConverter(
         try:
             return self.render_function_node(node)
         finally:
+            self.current_function = owner
             self.in_device_code = previous
 
     def render_function_node(self, node):
@@ -1142,6 +1140,7 @@ class CudaToCrossGLConverter(
         if self.in_device_code:
             self.refuse_device_runtime_call(node)
             return
+        note_call(self, f"{node.kernel_name}<<<...>>>")
         for comment in self.format_kernel_launch_comments(node):
             self.emit(comment)
 

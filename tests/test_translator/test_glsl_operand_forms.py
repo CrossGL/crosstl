@@ -1,8 +1,9 @@
 """GLSL output writes CrossGL operands in the types GLSL declares, and refuses built-in calls with no GLSL overload.
 
 See ``crosstl/translator/codegen/opengl_operand_forms.py``: case labels take the type of a 32-bit switch selector,
-the offset and bit count of ``bitfieldExtract`` and ``bitfieldInsert`` become ``int``, ``cross`` of operands that are
-not 3-vectors and the float-only functions of GLSL 4.60 sections 8.1 and 8.2 with ``double`` operands are refused.
+the offset and bit count of ``bitfieldExtract`` and ``bitfieldInsert`` become ``int``. The generator rejects raw
+four-component ``cross`` calls and the float-only functions of GLSL 4.60 sections 8.1 and 8.2 with ``double``
+operands. The translator lowers the supported forms first.
 """
 
 from __future__ import annotations
@@ -169,9 +170,31 @@ def test_bitfield_offsets_and_counts_become_int(tmp_path):
     assert_glslang_accepts(tmp_path, code)
 
 
-def test_cross_of_four_component_vectors_is_refused(tmp_path):
+@pytest.mark.parametrize("vector,zero", [("vec4", "0.0"), ("dvec4", "0.0lf")])
+def test_cross_of_four_component_vectors_lowers_to_the_three_component_overload(
+    tmp_path, vector, zero
+):
+    code = translate(tmp_path, CROSS_FOUR.replace("vec4", vector))
+    assert f"points[2]={vector}(cross(points[0].xyz,points[1].xyz),{zero});" in "".join(
+        code.split()
+    )
+    assert_glslang_accepts(tmp_path, code)
+
+
+@pytest.mark.parametrize("vector", ["ivec4", "uvec4"])
+def test_cross_of_four_component_integers_is_refused(tmp_path, vector):
     with pytest.raises(OpenGLBuiltinOperandError) as caught:
-        translate(tmp_path, CROSS_FOUR)
+        translate(tmp_path, CROSS_FOUR.replace("vec4", vector))
+    error = caught.value
+    assert isinstance(error, OpenGLRefusal)
+    assert error.operation == "cross"
+    assert error.operand_types == (vector, vector)
+    assert "vec3 and dvec3" in str(error)
+
+
+def test_generator_refuses_a_raw_cross_of_four_component_vectors():
+    with pytest.raises(OpenGLBuiltinOperandError) as caught:
+        GLSLCodeGen().generate(crosstl.translator.parse(CROSS_FOUR))
     error = caught.value
     assert isinstance(error, OpenGLRefusal)
     assert error.operation == "cross"

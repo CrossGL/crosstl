@@ -95,6 +95,7 @@ from demos.integrations.mlx.portable_host import (
     sort_dispatch,
     sort_evidence,
     sort_layout,
+    upstream_progress,
     upstream_subtest_details,
     upstream_subtest_shards,
     upstream_test_seeds,
@@ -1760,7 +1761,47 @@ def run_worker(args, output, mode):
     return record
 
 
-def report_failed_workers(output, workers, lines=25):
+def _paired_failures(output, tests, seed):
+    """Compare worker counters only when both inventories and the test seeds agree."""
+    if not tests or seed is None:
+        return
+    results = {}
+    for mode in ("cpu", "native"):
+        try:
+            saved = json.loads((output / mode / "upstream.json").read_text())
+        except (OSError, ValueError, RecursionError):
+            # A worker can fail before finishing its record. Keep its original stderr.
+            return
+        rows = saved.get("tests") if isinstance(saved, dict) else None
+        if (
+            not isinstance(rows, list)
+            or not all(isinstance(row, dict) for row in rows)
+            or [row.get("test") for row in rows] != list(tests)
+        ):
+            return
+        results[mode] = rows
+
+    counts = ("testsRun", "skips", "failures", "errors", "dispatchCount", "seed")
+    for cpu, native in zip(results["cpu"], results["native"]):
+        name = cpu["test"]
+        expected = upstream_test_seeds.test_seed(seed, name)
+        if any(
+            any(type(row.get(key)) is not int or row[key] < 0 for key in counts)
+            or row["testsRun"] != 1
+            or row["skips"]
+            or row["seed"] != expected
+            for row in (cpu, native)
+        ):
+            continue
+        if any(row["failures"] or row["errors"] for row in (cpu, native)):
+            yield (
+                f"{name} (test seed {expected}) "
+                f"cpu failures={cpu['failures']} errors={cpu['errors']} dispatches={cpu['dispatchCount']} "
+                f"native failures={native['failures']} errors={native['errors']} dispatches={native['dispatchCount']}"
+            )
+
+
+def report_failed_workers(output, workers, lines=25, *, tests=(), seed=None):
     """Print the stderr tail of each failed worker, so the job log names the failure."""
     for mode, record in workers.items():
         if not record["returncode"]:
@@ -1772,6 +1813,9 @@ def report_failed_workers(output, workers, lines=25):
             file=sys.stderr,
         )
         for line in stderr[-lines:]:
+            print(f"  {line}", file=sys.stderr)
+    if any(workers.get(mode, {}).get("returncode") for mode in ("cpu", "native")):
+        for line in _paired_failures(output, tests, seed):
             print(f"  {line}", file=sys.stderr)
 
 
@@ -1804,10 +1848,22 @@ def verify(args):
     }
     try:
         for mode in ("cpu", "native", *checks):
-            evidence["workers"][mode] = run_worker(args, output, mode)
+            print(
+                f"MLX {target} {args.group or 'all'} starting {mode} worker, replay with --seed {args.seed}",
+                file=sys.stderr,
+                flush=True,
+            )
+            progress = contextlib.nullcontext()
+            if mode in ("cpu", "native"):
+                trace = output / COMPACT_TRACE if mode == "native" else None
+                progress = upstream_progress.follow(output / mode, tests, trace)
+            with progress:
+                evidence["workers"][mode] = run_worker(args, output, mode)
             write_json(output / "evidence.json", evidence)
         if any(value["returncode"] for value in evidence["workers"].values()):
-            report_failed_workers(output, evidence["workers"])
+            report_failed_workers(
+                output, evidence["workers"], tests=tests, seed=args.seed
+            )
             raise RuntimeError(
                 "An upstream op worker failed. Check the retained logs and replay "
                 f"verify_upstream_ops with the same group, packages and --seed {args.seed} (run seed)."

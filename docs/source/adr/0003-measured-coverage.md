@@ -143,12 +143,237 @@ subtraction, keeping both conversions and their sum exact in binary32.
 The host checks each word against 1.5k + 2³² for negative inputs and
 1.5k − 4 for the original ramp.
 
+The signed-to-unsigned probe subtracts 8 before converting to unsigned,
+then casts that value back to signed. On compute hosts the 64 lanes include
+all inputs from 0 through 15 and the first operands outside each end of the
+signed 8-, 16- and 24-bit ranges. Only duplicate inputs change. The host
+expects the original input plus the high nibble of the unsigned value.
+Both terms and their sum are exact in binary32. The 16 distinct WebGL
+inputs stay unchanged.
+
+Chained assignment keeps the original weighted sum. Its high bit now
+requires both integer destinations to agree and both vector destinations
+to contain the expected two components. Equal but incorrect vectors fail
+this check. For input s, the scalar terms contribute 2s, 2s + 1, 4s + 2
+and s + 1 with weights 1, 32, 1024 and 65536. Including the 2²¹ check,
+the host independently expects 69698s + 2164768, exact in binary32 for
+all sixteen inputs.
+
+Integer literal limits retain the four shifted fields and the signed cast
+of 0xfffffff0. The shifts alone lose low bits. Comparing the four original
+integers with values built from smaller parts adds 2²² on any mismatch.
+The host expects 131072s − 1972097, exact for every input from 0 to 15.
+
+Unsigned vector arithmetic retains the high byte of the second component
+of the quotient and remainder sum. A mismatch in any bit of the wrapped
+product plus two or that component adds 2²². Their expected values are
+4294967295 and 613566756. The host independently checks the original sum.
+
+The Boolean vector conversion probe includes ordinary negative values
+and the minimum signed integer. Converting either to a Boolean must
+produce true. These replace duplicate compute inputs and preserve
+every original mask. The host checks both input vectors and the
+conversion of true and false back to numbers.
+
+The HLSL, Slang, WGSL and Rust matrix-product probes check all four
+entries of the intermediate matrix. A wrong matrix can still act
+correctly on the single vector (1, f). Both that product and the
+row-vector times matrix probe check the two final components before
+accepting the original sum x + 2y. The row-vector probe excludes
+Rust because glam multiplies by a column vector. All terms are
+exact for inputs 0 through 15. A failed check writes 2048, outside
+the range of valid sums. The host checks the native sum independently.
+
+The same four languages retain the original six-term sum for compound
+matrix assignment. They check every entry after multiplication, scaling
+and subtraction, plus both components of the final row-vector product.
+This catches a mistake even if the next operation cancels it. The host
+expects 10,704,071 + 131,074f for integer inputs f from 0 through 15.
+All intermediate values and sums are exact in binary32. A failed check
+writes 16,777,216, well above the largest valid sum of 12,670,181.
+The existing comparison tolerance remains unchanged.
+
+For matrix negation the same four languages retain the weighted sum of
+five entries. Independent scalar checks read all eight entries of both
+negated matrices, including three entries absent from the sum. An error
+writes 4,194,304. The host expects −196,609f − 37,648 for integer inputs
+f from 0 through 15. The sum is exact in binary32 throughout this range.
+
+For the array of three vectors, the same four languages retain the
+weighted sum and check all six components after the indexed write.
+The sum omits the middle x value and only reads the outer y values
+when selected. The check derives the slot by integer division and
+checks both untouched and updated entries. A mismatch writes
+16,777,216. The lavapipe host independently reconstructs the original
+sum with binary32 rounding at each addition. WARP retains its original
+comparison against the live native result.
+
+The same four languages check the two floating negations, two integer
+negations and two complements against the scalar inputs after the unary
+operator sum. A failed identity writes 16,777,216. Lavapipe combines the
+constant second components before subtracting the integer terms. The host
+checks that binary32 result independently. WARP keeps its original
+native comparison. Both devices still compare the translated sum with the
+live native output.
+
+The HLSL, Slang, Rust and WGSL vector-scalar arithmetic probes check
+all ten components after the original weighted sum. Opposing integer
+errors can cancel and rounding can hide a change to one floating-point
+component. The host preserves binary32 addition order while evaluating
+the integer contribution separately. A component mismatch writes
+16,777,216, above every sum for the bounded inputs.
+
+The vector-scalar product multiplies (f, 1) on the right by 4, then
+on the left by 0.5. A component swap in either product can leave the
+original sum unchanged. HLSL, Slang, Rust and WGSL keep the sum and
+check both products against scalar additions and constants. The host
+expects 2f + 2 in [−6, 10] and a failed component check writes 32.
+
+The HLSL, Slang, Rust and WGSL matrix-resize probes keep the
+weighted sum and check all 35 components of the four results. The sum
+misses 22 components and can hide a small change to the input. A
+mismatch writes 262144, far outside the valid range of 139946–139954.
+The host independently checks the native sum. Strict DXIL adds the
+terms in order. Lavapipe adds the combined constant to the input.
+The translation keeps its original comparison on each device.
+
+The vector conditional in HLSL, Slang, Rust and WGSL still writes
+16 times the first component plus the second. A changed low bit can
+round away in this sum, and changes to both components can cancel.
+The probe checks each selected component against the corresponding
+input and writes 128 on a mismatch. The bounded input keeps valid
+sums between −63 and 65. The host derives the sum independently from
+the float input and integer condition.
+
+HLSL, Slang, Rust and WGSL swizzles keep their original sum of 4.
+Three more 64-word regions retain the input through the reverse and
+two-component swizzles and check the remaining component order.
+They hold the input, twice the input and its negative. An incorrect
+permutation writes 256 in the final region. The host checks these
+words independently before comparing the translation. Target-language
+references for a source with one output region keep that single region.
+
+Vector truncation checks all nine components before writing the original
+weighted result. The three-component prefix previously contributed only
+its final component. A mismatch in any prefix writes 4194304, above all
+valid sums. The host computes the expected sum from both input buffers.
+
+The numeric vector conversion probe stores its original weighted sum.
+The sum sees only the high nibble of the second unsigned component.
+A change to either converted unsigned word or either shift instead
+produces 8388608, outside the range of all valid sums. The host checks
+the native sum independently, including truncation toward zero.
+
+Floating vector comparisons keep the original four mask bits, including
+the reduction of both equality components. The first component compares
+a finite value with itself. A false result adds 16 so that a false
+second component cannot hide it. The host checks all six expected masks
+independently before judging the translation.
+
+Boolean vector logic checks that equality and inequality disagree for
+both components. Otherwise a false first component of equality can
+hide the second in all(), and a true second component of inequality
+can hide the first in any(). Both checks leave the original mask
+unchanged on correct outputs. The reference identifies both the float
+and integer inputs, including changes which produce the same mask.
+
+Integer vector comparisons now include 3 and 5, the ties for inequality
+and strict greater-than. Only repeated input values are replaced. Four
+extra bits check the second components of greater-or-equal, greater-than,
+less-or-equal and inequality. All four must be false, preserving every
+original result while revealing errors hidden by a reduction.
+
+The vector shift sum omits the low 29 bits of one right shift and
+the high 24 bits of one left shift. The probe checks the full words
+against 2²⁹ and 8(s + 64). It also checks the second components of both
+signed vectors to detect compensating errors. A mismatch writes 2²⁴.
+The host computes the original sum using multiplication and division.
+
+The bitwise vector sum omits bits 8 to 11 of the final unsigned component
+and allows the two components of either signed vector to cancel each
+other. Checking the three second components preserves the sum on success
+and writes 2²⁴ on a mismatch, above every correct result. The host derives
+the original sum independently for all sixteen input values.
+
+The rectangular matrix products are (s + 6, 9, 12) and (s + 5, 17).
+The second component of the first product used to be ignored. Checking
+it against 9 adds 2¹⁹ only when it differs, preserving the weighted sum of
+257s + 398790 on all sixteen inputs.
+
+The array copy records its first element before overwriting it. The other
+three elements must still equal the input plus their index after the write.
+A copy error adds 256, outside the original range of 12 to 177. The host
+expects 11 times the input plus 12, including the unchanged source element.
+
+Constructing a matrix from the columns (s, 1) and (2, 3) still yields
+120 + s on the sixteen inputs. Checking the last element against 3 before
+adding an error of 256 detects even a one-bit change in the stored value.
+
+When indexing a matrix, check the selected column before combining its
+components. For even s it must be (s, 1) and for odd s it must be (2, 3).
+Increasing the first component by one and decreasing the second by two
+would otherwise preserve the sum. A mismatch writes 256. The host expects
+210.5 + s for even inputs and 213.5 for odd inputs.
+
+For the array of two symmetric matrices, double one matrix and write the
+opposite diagonal element. The original sum reads six elements. The remaining
+two must be 2 and 5 on even inputs or 1 and 10 on odd inputs. A mismatch
+writes 2²², above the maximum correct result of 4018735.
+
+In the vector compound assignment, the subtraction after doubling cancels
+the first addition. The probe checks all four sums immediately and adds 2¹⁹
+on a mismatch. The original result remains 204872 + s/2 for every input.
+
+The diagonal matrix sum checks both rows of the result. The first row must
+contain s + 2 and zero. A mismatch adds 2²¹, above every correct result
+of 69633s + 131072. The original weighted terms still check both rows of
+the first matrix and the second row of the sum.
+
+The matrix-vector product keeps the second component, 1 + 3f. Its native
+check allows exactly the contracted or separately rounded result at each
+input. The first component must equal 3f because multiplying f by one or
+two is exact on these inputs. An error writes 32, outside the interval
+from −11 to 13 of every valid second component. The comparison between the
+two programs retains its existing tolerance.
+
+The dynamic vector index probe writes one component and checks that
+the other three kept their initial values. If any changed, the shader
+writes 1024 instead of its original weighted sum in [−389, 481]. The
+native check calculates that sum from the inputs. It checks the
+contracted and separate multiply-add results and the sum when the
+first component is added to the rounded product before the neighbor.
+Inputs that yield three different results in a lane are unmeasured.
+The comparison between the two programs retains its original rules.
+
+The nested array probe overwrites the last element of one of two rows.
+It keeps the weighted sum of the same three elements and checks the other
+three after the write. A changed element yields 1024, outside the valid
+range of −377 to 543. The host calculates the native sum independently,
+allowing either fused or separate multiply-add rounding in each lane.
+If another evaluation order could produce a third result, the host leaves
+the input unmeasured. A failed native check withholds the comparison.
+
 Unsigned wraparound reads the full sum, product and difference through four
 exact 24-bit integers. The first component preserves the old answer on all
 sixteen inputs. The remaining components expose the low 24 bits of each of
 the product and difference, and the remaining high bits. The compute rows
 use four disjoint blocks of 64 words. WebGL returns one RGBA32F pixel per
 input. The host computes each result modulo 2³² before checking every word.
+
+Unsigned negation keeps the original summary, including the equality of
+the first negation and the complement plus one. The summary misses the
+middle 24 bits of the second negation and matching errors in the equality
+operands. Three more words expose the low 24 bits of each negation and both
+upper bytes. The host checks the full results of −k and 4 − k modulo 2³²
+in four compute blocks or four WebGL channels, using the original inputs.
+
+Unsigned float conversion keeps its original summary of the high bits,
+fractional truncation and the comparison against 2³¹. The first conversion
+uses multiples of 2²⁸ and the unsigned addition wraps at 2³². Two more
+words check that every bit omitted from the two integers is zero. A fourth
+word checks the entire conversion back to binary32. All sixteen values
+are exactly representable. The host checks the same four results in
+compute buffers and WebGL pixels.
 
 The bitwise logic probe also returns four values. The first is the original
 sum of the OR and the complement. That sum alone hides changes to the upper
@@ -185,6 +410,41 @@ atomic destination. Each invocation writes the returned word into a separate slo
 integer results and negating the finite float makes this store distinguishable from untouched
 memory. The host checks both successful and unsuccessful comparisons, every prior value and
 the remaining padding against the initial buffer. These launches do not test contention.
+
+On lavapipe, HLSL `GetDimensions` keeps the 28-byte receiver and repeats
+the same compiled shaders with a 52-byte receiver. Byte-address buffers
+report the byte size. Structured buffers report 7 and 13 elements, each
+with a four-byte stride. This includes the structured-buffer methods
+translated into WGSL. The host checks both uploads, the output guard
+and the native words before comparing the translated results. A direct
+row and a pair share a native mismatch only when the original source,
+compiled module, uploaded buffers, expected words and failure agree.
+
+On lavapipe, direct HLSL `ByteAddressBuffer` and `RWByteAddressBuffer` loads
+keep the read at byte 4 and repeat the same shader at byte 24 with different
+buffer contents. These aligned offsets differ in both their low and high address
+bits. Both buffers have room for even a four-word read using the byte address
+as a word index. The host verifies the shader module, both inputs, the device
+and every native result word for each dispatch. Both launches contribute to
+one comparison. WARP keeps its original single dispatch.
+
+The HLSL `Buffer.Load` and `RWBuffer.Load` rows on lavapipe retain their original
+index array and run the same shader modules again with a permutation of all 64 texels.
+The same check applies to both methods targeting Rust and to `RWBuffer.Load` targeting
+desktop GLSL and GLSL ES. The host requires the expected float4 texel view, signed
+index array and result layout. It checks the original shader against all four uploaded
+components and every untouched word before comparing the translation bit for bit.
+Both dispatches belong to the same comparison and must complete on the same device.
+A native mismatch identifies the shader, lowered module, indices, texels and expected
+words. The tracker can then distinguish a shared HLSL failure from an independent
+failure under a different buffer layout.
+
+The HLSL to WGSL `Buffer.Load` pair compares two views of the same 64 RGBA32F texels
+on lavapipe. DXC binds a uniform texel buffer for `t4`. WGSL uses a read-only storage
+array of four-component vectors at binding 4. Both shaders read the same permutation of
+signed indices and write all 256 component words. The host checks the native result
+against the original texels before comparing the WGSL words bit for bit. An unverified
+layout or an incomplete readback leaves the pair unmeasured.
 
 For 64-bit and floating-point atomics on HLSL's `RWByteAddressBuffer`, the Windows WARP
 worker reads the receiver as well as the ordinary result. A method without a return
@@ -349,6 +609,22 @@ one in workgroup memory and one in the output buffer. Each lane returns both in
 separate halves of its result. The checker verifies that both writes precede the
 wait and both reads follow it. A workgroup barrier between storage fences also
 satisfies this check. None of these exchanges tests image ordering.
+
+The HLSL Shader Model 6.8 [`Barrier` memory-type overload](https://microsoft.github.io/DirectX-Specs/d3d/WorkGraphs.html#barrier)
+uses the same two-word exchange. `Barrier(3u, 3u)` orders UAV and groupshared
+memory with group visibility and synchronizes the group. The input round trip
+can use the stronger `AllMemoryBarrierWithGroupSync()`. Direct output keeps
+the flag pair. The DXIL check requires both flags on the native call.
+This measures one workgroup and says nothing about device-wide visibility,
+resource-specific barriers or node records.
+
+The original one-lane `Barrier(1u, 1u)` requests synchronization without group
+memory visibility. It cannot safely publish another lane's value. A separate
+regression checks signed DXIL for that shader and both translations. DXC's
+Vulkan lowering uses invocation memory scope with acquire-release ordering,
+which fails validation (VUID-StandaloneSpirv-None-04641). That case earns no
+Vulkan execution credit.
+
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
 The direct desktop GLSL `barrier()` rows check the same published word on OpenGL llvmpipe.
@@ -462,6 +738,130 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+The HLSL and Slang `HitKind()` rows and their two translation pairs retain their storage
+probes. In a second closest-hit shader the three normal components and the unsigned
+query result return through the ray payload. Pack the seven procedural kind bits into
+the low bits of `0x3f800000` before reinterpreting the word as a float. This preserves
+every bit without a subnormal value or integer-to-float rounding. Check that the
+validated SPIR-V reads `HitKindKHR` and writes the packed value into the payload.
+
+The intersection shader reports kind 29 on one launch and 98 on the other. These
+are seven-bit complements, so each bit is set once and clear once.
+Each launch also sends a masked ray that must miss. Compare both replies, the hit and
+miss records and every guard word against the host prediction. The ordinary custom
+attribute check continues to report kind 29 on both launches.
+
+For HLSL and Slang `RayFlags()`, use the same packing and require a read of
+`IncomingRayFlagsKHR`. One caller sets opaque and back-face culling (`0x11`).
+The other sets termination on the first hit and front-face culling (`0x24`).
+Triangle culling leaves the procedural box visible. The intersection shader
+reports kind 29 on both launches and records the incoming flags independently.
+Compare its record and the closest-hit payload with the caller's expected mask.
+
+For HLSL and Slang `InstanceID()`, `InstanceIndex()`, `GeometryIndex()` and
+`PrimitiveIndex()`, require a read of `InstanceCustomIndexKHR`, `InstanceId`,
+`RayGeometryIndexKHR` and `PrimitiveId`, respectively. Only one box lies on
+the ray. Place the earlier instances and primitives off the ray and give each
+geometry its own record for the same hit group. Two scenes select
+`(37, 1, 3, 5)` and `(82, 2, 4, 6)` in query order. The custom ID is application
+data, independent of the instance position. Require all four values in the
+intersection record and the selected value in the packed payload. Keep the
+ordinary single-box scene for all other queries.
+
+For GLSL, HLSL, Slang and SPIR-V any-hit and closest-hit stages, trace both
+faces of a single non-opaque triangle with vertices `(0, 0, 1)`, `(1, 0, 1)`
+and `(0, 1, 1)`. The hit attribute must contain exactly two 32-bit floats,
+either as a vector or as the only field of a struct. The incoming payload
+still requires one four-component float vector in a struct.
+Rays parallel to the z axis hit at barycentric coordinates `(1/8, 3/8)` and
+`(5/8, 1/16)`. The selected shader returns those coordinates in its original
+payload. The other hit stage records the two coordinates, hit kind, incoming
+minimum and hit distance independently. It has no access to the payload.
+Check the selected hit, a masked miss and all guard words on both launches.
+
+For HLSL and Slang `DispatchRaysIndex()` and `DispatchRaysDimensions()`, launch
+grids of `(7, 9, 11)` and `(12, 10, 8)`. Trace a hit from `(2, 5, 1)` and
+`(6, 3, 4)` respectively, and a masked miss from `(1, 0, 0)` in both grids.
+The other invocations return without touching either buffer. The twelve hit
+coordinates and dimensions are distinct. Put the bits of each unsigned lane
+in the low bits of a normal float. Check all three lanes against the host prediction and compare
+the launch records for the hit and miss independently.
+
+The same closest-hit payload checks `RayTMin()` and `RayTCurrent()` for HLSL and
+Slang. Each caller starts the ray before the box, which spans 0.5 to 1.5. The
+first starts at 0.375 and reports a hit at 0.625. The second starts at 0.125
+and reports a hit at 1.375. Both callers set the far bound to 8. This makes the
+two minima, the two accepted distances and the initial far bound distinct.
+
+The intersection shader records the incoming minimum and the distance it reports.
+Check these records independently of the closest-hit result. Require the
+payload to carry a float32 read of `RayTminKHR` for the minimum or `RayTmaxKHR`
+for the accepted hit. In a closest-hit shader this upper bound is the accepted
+distance. The masked miss and all the buffer guards still apply.
+
+Two oblique rays check `WorldRayOrigin()`, `WorldRayDirection()`,
+`ObjectRayOrigin()` and `ObjectRayDirection()` in HLSL and Slang.
+The world origins and directions have twelve distinct components. Neither
+direction has unit length, so normalizing it would change the reply. Each
+ray passes through the box at the reported parameter `t = 1`.
+
+The world-space probes keep the identity instance. The object-space probes
+reflect the instance through the center of the box. This preserves the box
+bounds while mapping the origin to `(-x, -y, 2 - z)` and the direction to
+`(-x, -y, -z)`. Every component changes. Only the origin receives the translation.
+
+Require the validated SPIR-V to carry all three lanes of the matching
+ray built-in into the payload. The closest-hit shader returns this vector
+and the first hit attribute. The intersection shader records the vector
+independently. Check both against the host prediction on each launch, so an
+identity instance cannot pass the object-space check even if both shaders agree.
+
+The Vulkan `discard` probe checks the 4×4 RGBA32F image and the D32 depth attachment.
+Fragments in the left half must leave both clears intact. The right half must store
+the expected color and the raster depth of 0.375. Writing the background color
+instead of discarding a fragment changes depth even when every color word matches.
+
+The two-stream geometry probe runs in GLSL and SPIR-V. Only stream zero reaches the
+framebuffer. A second Vulkan draw captures both streams in disjoint ranges, each with four
+expected positions and four untouched guards. The copy adds only transform feedback
+declarations to the validated shader. Both original images and both captures must agree
+with a verified native reference. Point feedback cannot reveal an omitted primitive boundary
+or an exchange of whole streams in time, so the checked modules must also write, emit and
+end stream zero before doing the same on stream one. DXC can lower the two streams to
+ordinary point emissions on Vulkan. HLSL and Slang keep their compiler results alone.
+
+Each geometry strip uses two source pairs. The original vertices are homogeneous multiples
+of one point and must leave the clear frame unchanged. Translate a second program with
+distinct corners through the same path. Supply one input point in each quadrant of a
+4 × 4 viewport, require a fresh position per emitted vertex and verify the output mode
+and maximum vertex count. The second readback checks coverage, depth, winding, reciprocal
+W and untouched pixels. The original vertices can have different scales but still
+project to the same point. In a third draw, a copy of the validated binary adds only
+transform feedback declarations to record every original clip position in order.
+Both sides must pass all three checks, including the untouched tail of the capture
+buffer. Without Vulkan transform feedback the result stays unmeasured. The extra
+draws do not add features or increase the denominator.
+
+The HLSL and Slang `clip(float2)` rows and their two translation pairs keep their
+storage-buffer compiler probes. Drawing those would give every fragment the same inputs
+and output slot. Instead, draw the same overload with the interpolated coordinates of
+a 4 × 4 image shifted by (0.375, 0.625). Either negative component must discard the
+fragment. Zero survives. Check all 64 color words and 16 depth words against the host
+before comparing the translation. The six surviving pixels write their coordinates
+and the raster depth. Returning the clear color at a discarded pixel would still write
+depth and fail this check.
+
+The direct Slang `IsHelperLane()` rows keep their storage probes and draw an
+explicit function call on the same two strips as the helper-invocation graphics
+probe. Each strip covers three pixels. A visible invocation selects −1 and a
+helper selects 2. At each midpoint the absolute derivative across the strip
+must be 3 and the derivative along it must be 0. Separate color channels check
+the two axes. All invocations evaluate both derivatives before weighting the
+endpoints by zero. Only the two midpoints have covered neighbors on both sides
+along the strip. Both modules must retain the Boolean query and the two
+unconditional derivative instructions. The HLSL function probe runs in compute,
+so neither it nor the translation pairs use this fragment draw.
+
 Derivative rows and pairs keep their ordinary compiler and IR probes. Uniform input would give
 zero gradients and drawing them would race on a single output buffer element. The Vulkan check
 uses a separate fragment shader for the same overload. Four adjacent 2×2 quads have different
@@ -473,6 +873,60 @@ variants. For a matrix pair, translate the varying shader directly from the sour
 the target. Check the target spelling and compiler profile but keep the source overload's width
 for both pixel comparisons. A language without that derivative mode supplies no reference.
 
+The direct Rust `Image::sample` and `SampledImage::sample` probes run the original
+storage-buffer program and its translation on lavapipe. Both pass the ordinary Rust checks
+before a second build for Vulkan 1.1. Inspect the exact SPIR-V bindings, buffer accesses
+and implicit-LOD sample before drawing. A one-pixel scissor on a 4 by 4 attachment gives
+the fixed output slot one writer. The original coordinates select level zero. A separately
+translated companion adds one base texel in X and subtracts one in Y at the covered pixel.
+Its two-texel change per pixel selects level one. Check two coordinates and repeat the
+second with different texture data. Each draw must return the expected RGBA32F texel,
+preserve the input and both guards, and leave the other 15 pixels clear. An incomplete
+comparison or a failed native reference leaves the row without execution credit.
+
+The Rust `Image::sample_bias` and `Image::sample_with(bias)` probes retain their original
+method calls. The submitted sample must consume `fin[2]` as its SPIR-V `Bias` operand.
+Both varying gradients preserve the same covered coordinate. At one texel per pixel,
+changing only the bias from zero to one must select level one. At two texels per pixel,
+changing only the bias from zero to minus one must select level zero. Check both directions
+at each coordinate and texture upload, in addition to the original uniform-coordinate draw.
+
+The two Rust projected texture probes keep `sample_with_project_coordinate` and
+`sample_with_project_coordinate_with` on the native side. Check for exactly one
+`OpImageSampleProjImplicitLod` using the divisor from `fin[2]` and, for the biased
+form, `Bias` from `fin[3]`. Hold the numerator fixed while changing the divisor from
+one to two. Divide before applying repeat addressing. In the varying companion the same
+change halves the gradient from two texels per pixel to one. Check the corresponding
+mip transition, then use opposite biases at the two divisors to reverse it.
+
+The Rust shadow probes run `sample_depth_reference` and `sample_depth_reference_with`
+with a separate D32_SFLOAT image and comparison sampler. Require one
+`OpImageSampleDrefImplicitLod` using the reference from `fin[2]` and the optional bias
+from `fin[3]`. Vulkan compares the reference to the nearest texel using less than or
+equal. Draw with the reference equal to that depth and with the adjacent binary32
+values on either side. Repeat a wrapped coordinate with two sets of depth data. Hold
+all references fixed across the varying bias trials. Only the first scalar in the
+output buffer may change.
+
+For projected shadow comparisons the original buffer packs x, y, the depth reference
+and the divisor in that order. A fifth word holds the bias when present. Check a single
+`OpImageSampleProjDrefImplicitLod` whose coordinate ends with `fin[3]`, whose reference
+is `fin[2]` and whose optional bias is `fin[4]`. Apply [Vulkan projection](https://docs.vulkan.org/spec/latest/chapters/textures.html#textures-projection)
+to both coordinates and the reference. At the same input position the selected
+depths are 14/64 and 7/64 for divisors one and two. The reference 14/64 must pass
+at both, and the next binary32 value must fail. Repeat with a varying to test mip
+selection after projection and bias.
+
+For Rust `Image::query_lod`, require a single `OpImageQueryLod`, both original
+coordinate axes and ordered stores of its two result components. An axis swap can
+leave both values unchanged on a square image. With a two-level view, slopes of
+0.5, 1, 2 and 4 texels per pixel must return the [selected level and raw LOD](https://docs.vulkan.org/spec/latest/chapters/textures.html#textures-lod-query)
+pairs (0, −1), (0, 0), (1, 1) and (1, 2). For uniform coordinates the device may
+limit the raw LOD. Obtain that finite lower bound from an independent GLSL query on
+the same device. Require all three uniform draws to agree below −1 and check every
+varying pair, storage guard and color before using the reference. A missing or
+inconsistent reference leaves the Rust rows unmeasured.
+
 GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
 samples separately. Check two explicit sample indices or two signed offsets per fragment,
 including the conversion from Slang's sixteenths of a pixel. Reject dynamic or out-of-range
@@ -480,6 +934,15 @@ positions before dispatch. For centroid calls only one sample is covered on each
 An alternative legal centroid leaves the comparison unmeasured. The pinned DXC Vulkan
 profile passes a temporary where an interpolation instruction requires an input variable,
 so HLSL retains its compiler checks without this draw.
+
+The invariant-position probes for GLSL, WGSL, Rust and SPIR-V use the Vulkan vertex
+reader. Multiplying all four components by a common factor can leave every projected
+pixel unchanged. A geometry stage therefore reads the four positions before division
+by W. Both modules must match all sixteen clip coordinates and leave the guard pixels
+untouched. The worker disassembles the validated binaries and requires `Invariant`
+on the written `BuiltIn Position` output or the corresponding member of the output
+block. A matching image alone cannot establish the qualifier. Naga preserves the
+source coordinate space during this capture.
 
 The two WGSL fragment sample-mask probes retain their WGSL compiler checks. Naga 30 emits a
 scalar SPIR-V `SampleMask` where Vulkan requires an array (`VUID-SampleMask-SampleMask-04359`).
@@ -538,9 +1001,11 @@ constant for both observable shaders.
 For structure selection the CrossGL input to the output row keeps both ternary
 expressions. Its WebGL reference selects the same whole structures with branches.
 The host checks the selected fields, the updated copy and the unchanged original.
-An input row still draws the original WebGL source. If the browser rejects its
-structure ternaries, that comparison stays unmeasured. The pair matrix keeps its original
-probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
+For the direct input row, WebGL 2 disallows a structure as the result of a
+conditional expression. Each arm assigns the whole structure and yields a
+scalar member. Both conditions, the copy and its writeback remain observable.
+The pair matrix and IR comparisons keep the original probe shapes.
+Templates without an observable output receive no execution credit.
 
 For WebGL 2 operators, types, control flow, uniform blocks and exact function
 overloads translated to desktop GLSL or GLSL ES,
@@ -563,6 +1028,15 @@ a loose float array on WebGL and a reflected uniform block on the translated
 program. The report records the browser, both drivers and how many native
 components differed.
 
+For example, the unchanged `asin` and two-argument `atan` draws pass
+the direct WebGL check in Chromium on SwiftShader. With llvmpipe on Mesa
+25.0.7 and 26.1.6, the same source on desktop GL and OpenGL ES exceeds
+the relative limit of 2⁻¹⁹. At the first failing `asin` sample the host
+expects about −1.215375 and GL returns about −1.215765. This leaves the
+pair unmeasured even if the translation produces the same pixels as the
+GL original. The tracker includes a separate WebGL input command so
+the browser result can be checked independently of the GL driver.
+
 For `dFdx`, `dFdy` and `fwidth`, the first draw retains the uniform argument.
 A second draw varies just that argument with both fragment coordinates.
 The host checks zero in each original lane and the exact nonzero slopes or
@@ -577,8 +1051,8 @@ the native readback and independent host arithmetic. The target's surrounding
 pixels must remain clear. Missing readbacks leave the comparison unmeasured.
 
 The fragment stage and the probes for fragment coordinates, face orientation,
-flat interpolation, point coordinates, depth, multiple render targets and
-discard already write colors. Both APIs execute the original programs
+flat and centroid interpolation, point coordinates, depth, multiple render targets,
+view indices and discard already write colors. Both APIs execute the original programs
 without projections. The 4×4 viewport starts at the lower left, with two
 extra rows and columns of guard pixels in the translated framebuffer.
 Both face orientations, the last vertex's flat value and the two backgrounds
@@ -591,12 +1065,89 @@ For fragment depth, require the active depth output and run four depth-equality
 draws. Each draw must leave exactly one column colored. Check guard pixels on
 every attachment and pass.
 
-For vertex, vertex-index, instance-index and point-size pairs, both APIs
+In the reverse direction, llvmpipe executes the GLSL ES 3.20 source and
+SwiftShader executes its unmodified WebGL 2 translation. The vertex helpers
+supply the same UV coordinates at location zero on ES and through
+`cgl_location_0` on WebGL. Compare the fragment stage, fragment coordinates,
+face orientation, flat interpolation, point coordinates, depth, multiple
+render targets and discard against the same independent pixel expectations.
+An incorrect native image leaves the translation unmeasured. Replay this
+direction with `--runtimes opengles-llvmpipe-to-webgl2-swiftshader`.
+
+For the fragment stage and multiple render targets from GLSL, HLSL, Slang
+and WGSL into WebGL 2, compile the unchanged source to SPIR-V and check
+its interface on lavapipe. The browser links the unmodified translation to
+a vertex shader supplying the same location-zero UVs. Read every RGBA32F
+word from each 4×4 attachment, including signed zero. Both APIs must match
+the independently calculated colors. A missing readback or a mismatch on
+the original leaves the comparison unmeasured. A wrong WebGL result after
+a verified original is a matrix failure. Replay this direction with
+`--runtimes vulkan-lavapipe-to-webgl2-swiftshader`.
+
+For discard, face orientation, flat interpolation and fragment coordinates
+on this route, also draw the translated fragment with Vulkan's four
+triangles. Rotate the vertices within each triangle so both APIs use the
+same flat input. Use a clip depth of −0.25 in WebGL to match Vulkan's
+0.375 window depth. Compare all 64 color words for this draw and keep
+the independent browser controls, including both clear colors and winding
+orders. The original discard shader must also preserve the depth clear
+on the left half of the Vulkan image.
+
+For the seven GLSL ES fragment function overloads, both original programs
+write a constant color. Compile and run both untouched shaders. Require
+the original colors and a separately translated pair that replaces only
+that final assignment with the local function result. Check the declarations,
+argument indices, sampler and call in both versions. The two derivatives
+and `fwidth` also need the varying plane above. The two offset lookups need
+both `(0, 0)` and `(1, -1)`. Check all 64 components on every draw against
+the host calculation. An unused sampler can disappear on the constant
+draw only. All draws must retain the expected block. Texture result
+draws must also use the active sampler at unit eight. Each function earns at most one paired execution.
+
+For the reverse centroid and view-index checks, require a separate control
+draw on each driver. Verify the location-zero centroid input on ES and the
+active `cgl_location_0` input on WebGL. Check the browser's four-sample
+buffer for centroid interpolation and the two layers starting at index zero
+for multiview. Mesa uses layers 1 and 2 with guard layers on either side.
+An inconclusive control leaves the pair unmeasured.
+
+The same direction checks the vertex stage, vertex and instance indices,
+point size and invariant position. Both drivers must bind a four-component
+position at location zero and capture the expected transform feedback for
+three vertices in each of two instances, including the untouched tail.
+For invariant position, also verify the assignment to the high-precision
+position member in glslang's ES 3.20 tree and the corresponding decoration
+on the output member in ANGLE's compiled module. An unverifiable assignment
+or module leaves the comparison unmeasured. A missing decoration on an
+identified output is a translation failure.
+
+For centroid interpolation, both APIs resolve a four-sample floating-point image.
+Only the sample at (3/8, 1/8) is covered on each of the four diagonal edge
+pixels. Check Mesa's sample positions and draw a control to establish this
+coverage before comparing the 64 components. Also require glslang's trees
+for the original and translated fragments to retain the centroid qualifier on
+the active UV input. An unverified declaration or an inconclusive control leaves
+the comparison unmeasured, even if both images happen to agree.
+
+For view indices, Chromium and Mesa each draw both views in a single call.
+Mesa must expose `GL_OVR_multiview2` and at least two views. The host verifies
+that logical views 0 and 1 map to layers 1 and 2, then checks a control draw
+before running the Mesa fragment. Compare all 128 components from
+each program against the expected UV coordinates, view index and alpha.
+Layers 0 and 3 and every guard pixel must remain untouched. A missing
+extension or inconclusive control leaves the pair unmeasured.
+
+For vertex, vertex-index, instance-index, point-size and invariant-position pairs, both APIs
 capture the original programs' interleaved transform feedback. The GL target
 must accept the vec4 position at location zero and expose the expected position
 and optional point-size fields. Compare all three vertices of both instances
 and the untouched tail against the corresponding WebGL records and independent
-host arithmetic. Position invariance needs separate evidence.
+host arithmetic. Equal values alone do not prove invariance. For invariant-position
+pairs the ANGLE module must mark the live position member as invariant. Check the
+assignment to `gl_Position` in glslang's vertex tree for the exact translated source
+submitted to Mesa, using its GLSL 3.30 core or GLSL ES 3.00 profile. A missing
+qualifier on that assignment is a translation failure. An unavailable compiler
+tree or an unverified browser reference leaves the pair unmeasured.
 
 Both APIs check the complete layout of the optional `Params` block before
 assigning it binding 1. On Mesa, `Uniforms` keeps binding 0. The target
@@ -660,6 +1211,17 @@ For translations between GLSL and GLSL ES, each side runs on its own API in a se
 worker. Both must pass the same counter and guard checks. Only a valid reference can
 establish a translation error. The detail records both contexts and any desktop replay
 at a lower shader version. Original compiler validation still uses the published sources.
+
+For `memoryBarrierAtomicCounter` between desktop GLSL and GLSL ES, each API checks both
+the original zero stores and a separate two-invocation exchange in one workgroup.
+The native shader uses the counter fence. The translated shader widens it to
+`memoryBarrier`. Both invocations increment one counter, then synchronize and read
+the total. The host verifies both returned words, the final counter and all guards
+at three starting values, including unsigned wraparound. It inspects the glslang
+trees before dispatch, since a correct sum alone cannot establish ordering.
+A confirmed missing fence or workgroup barrier in the translated exchange
+is reported only after a verified native run. It earns no execution credit.
+An incomplete schedule or a native mismatch leaves the comparison unmeasured.
 
 Pairs for `texture`, `textureOffset`, `textureProj` and `textureProjOffset` keep the original
 buffer-based fragment programs. One triangle over a single-sample, one-pixel viewport gives
@@ -735,11 +1297,36 @@ expose both indices, all four position components, point size and signed clip or
 Four guard words catch extra writes. Each extension still requires its independent driver
 validation. Position values alone cannot verify an invariant declaration.
 
+For invariant position across ES and Vulkan, both stages receive the same four
+vertices. Transform feedback on ES and the geometry reader on Vulkan capture all
+sixteen clip coordinates and check the guards. Verify the qualifier on the actual
+position output in the ES compiler tree and the Vulkan module. A bad native
+reference, an unreadable tree or a module rejected before a draw receives no
+execution credit.
+
 Geometry stages receive two primitives with distinct positions, including adjacency vertices
 where required. The worker checks the linked input and output topology, maximum vertices and
 invocation count before drawing. It compares every emitted position in order and the four
 untouched guard words with an independent host calculation. This also checks both invocations
 and all vertices of each line or triangle strip.
+
+For mixed OpenGL ES and Vulkan geometry pairs, both devices receive the same four
+primitives. With two invocations per point, the ES transform feedback buffer holds
+eight clip positions in order followed by four guards. Vulkan observes the ordered
+contributions of both overlapping points using a floating-point blend. The native
+program must match the expected values for its own API before a mismatch in the
+translation can be counted.
+
+The line and triangle strip probes initially emit scaled versions of one clip
+position. ES reads each endpoint and four guard words. Vulkan checks that all
+pixels remain clear and uses a separately validated transform feedback copy
+to read each clip position and all remaining buffer slots. An independently
+translated companion moves the endpoints
+apart. ES reads the resulting positions and Vulkan checks the line length or
+triangle winding, depth, reciprocal W and untouched pixels in four quadrants.
+Each original must agree with the expectations of its own API before a
+translation can earn a measurement. A missing companion or unsupported
+Vulkan transform feedback leaves the pair unmeasured.
 
 Tessellation evaluation uses a companion control stage with one writer per patch constant.
 An independent draw measures the tessellator's input coordinates and primitive order. The
@@ -967,8 +1554,40 @@ Weak exchanges, loads without a visible result and operations on flags remain
 compile-only. The host checks all output words, eight guard words and every input word after the launch.
 Integer results must match bit for bit, including words that look like floating-point NaNs.
 A failed native launch or an incomplete reference leaves the probe unmeasured at runtime. After a successful
-reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
-cells do not use PoCL.
+reference, a rejected translation, a changed input or guard, or different results count as wrong. The
+translation matrix uses the separate comparisons described above.
+
+The direct OpenCL C rows use the same 64 signed inputs and independent
+calculations as the three ES helper pairs above. Both directions retain the
+native kernel Clang checked. The host verifies the buffer accesses before
+launch, including the explicit global pointer to the current work-item's
+output element. Each native float result must match the expected bits before
+PoCL runs the translation. A missing second update changes every output.
+
+OpenCL C probes query the local X coordinate, local linear index,
+group X coordinate, number of X groups or local width both directly and
+through a helper. The direct queries keep the original input buffer,
+including the tail beyond the 64 active words. One invocation per
+group can hide a swap between two of these queries. Each direct row keeps
+the original pair and also translates a 32 by 2 grid of 4 by 2 workgroups
+in the same direction. The second row of the grid distinguishes local X
+from the linear index. Both layouts need complete references and matching
+translations. They contribute one device comparison per feature.
+
+Six OpenCL C shared-memory profiles in both directions keep their original
+one-lane computation. In a second dispatch, each of two work-items writes
+its own element, waits at a local barrier and reads its peer's value. The
+loop adds a second barrier before reusing the tile. Both native grids must
+match independent host calculations. The original and the companion
+translation then run unchanged with fresh inputs and guards. A missing
+barrier or an unrecognized access schedule leaves the comparison unmeasured.
+
+Direct OpenCL C storage checks compare every word of each record against
+the native kernel after checking the native result against the host. Read-only
+scalars, four-lane vectors, paired scalars, copies, nested records and arrays
+inside records have no unspecified padding. A shifted store fits in the trailing
+guard and fails the comparison. Layouts with three-lane vector padding stay
+outside this check.
 
 Seven direct OpenCL C image queries take one read-only image after the output
 buffer. The host checks the dimensions and channel format of two distinct images
@@ -1031,6 +1650,13 @@ ties and adjacent binary32 values. The host checks both native readbacks before
 running the translation. Exact words distinguish ties away from zero for `round`
 from ties to an even integer for `rint` and preserve the sign of zero. Both
 dispatches count as one feature on the same device.
+
+The scalar OpenCL C `logb`, `minmag` and `maxmag` probes also run twice. Alongside
+the usual positive inputs, PoCL receives both signs of zero and infinity, subnormal
+values, neighboring exponents and ties between opposite signs. The host derives
+exponents and selects by magnitude independently. Both native readbacks must match
+every expected bit before the translated kernel runs with the same two uploads.
+The round trip executes the complete generated helper, including its tie breaker.
 
 The OpenCL C probes for `convert_float(int)` and its four rounding modes include both signed limits
 and positive and negative halfway values at every spacing above the exact integer range of binary32.
@@ -1268,6 +1894,14 @@ the same word as `uint`. Before dispatch the host checks both SPIR-V modules for
 Rust output. Neither method should modify the array. The host checks all eight native words
 against the expected permutation before comparing the translation.
 
+The HLSL `unsized-array-of-textures` probe uses a
+[fixed Direct3D descriptor range for an unbounded declaration](https://learn.microsoft.com/en-us/windows/win32/direct3d12/resource-binding-in-hlsl).
+WARP binds two consecutive textures only after the signed DXIL shows that
+the sample index comes from input word zero and is masked to one bit. Two
+dispatches select the two views independently. The host checks every native
+red channel at the wrapped point coordinates before comparing the translation.
+Other unbounded accesses require their own bounds check.
+
 The HLSL `Append` and `IncrementCounter` probes dispatch one invocation to fix the queue
 index. Their ordinary output at u1 alone cannot expose a lost append. The Vulkan run
 also checks the queue at u8 and its counter at binding 2 for DXC, Rust, WGSL and direct
@@ -1291,6 +1925,42 @@ or 16 and 20. The host places the same two pairs of coefficients in each
 shader's prescribed locations, with different values in the other locations.
 Both native runs must agree with the expected words for all 64 lanes before the
 translated results are compared. Vulkan checks its own push constants separately.
+
+On WARP, the read-only HLSL `Texture2DMS` and `Texture2DMSArray` queries use a
+7 by 3 texture with four samples and, for arrays, two layers. The distinct
+dimensions make a swapped output observable. The host checks all 64 results
+against that shape or the standard four-sample positions at the uploaded
+indices. Both signed DXIL modules must query the expected view.
+
+The two read-only `Load` probes use a separate 4 by 4 RGBA16F image with four
+samples and either one or four layers. A buffer copy cannot initialize a
+multisampled texture. The worker draws a triangle covering each slice, using
+`SV_SampleIndex` to write a distinct color to each sample. Its four channels
+encode x, y, layer and sample in disjoint ranges of small exact integers.
+Only these requests use a Direct3D graphics queue. The worker transitions
+the image from render target to compute shader input before the dispatch.
+
+Each lane takes three or four consecutive indices from a cyclic sequence.
+The 64 lanes cover every x, y and sample combination on the plain texture.
+On the array they visit every texel and every combination of y, layer and
+sample. The host checks the signed DXIL for a single in-bounds load and
+requires all 256 native output words and the remaining padding to match the
+drawn values and initial padding before comparing the translation.
+
+The same three read operations on `RWTexture2DMS` and `RWTexture2DMSArray`
+use an unordered access view at u8 in the original program. CrossGL emits a
+read-only view at t2 when the program never writes the image. Check both
+views in the signed DXIL and reject any texture store. Only the original
+UAV requires Shader Model 6.7. Both views receive the same dimensions,
+sample pattern and, for `Load`, rendered colors.
+
+The worker checks the actual device for
+[writable multisample support](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_7_Advanced_Texture_Ops.html)
+through `OPTIONS14.WriteableMSAATexturesSupported` before creating the UAV.
+It also checks the shader model, four-sample format and typed UAV access.
+If the device lacks a required capability, the row stays unmeasured even
+when the read-only translation executes. Driver rejections and dispatch
+errors keep their own diagnostics. These comparisons do not cover stores.
 
 ### 4. The CrossGL IR is measured as its own row
 

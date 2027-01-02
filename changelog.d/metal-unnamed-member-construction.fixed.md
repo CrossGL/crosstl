@@ -1,2 +1,0 @@
-- Metal input: a constructor may initialize the members of an unnamed structure or union (`Item(uint x) : a(x) {}`), which was refused as a base initializer.
-- GLSL output: a brace list for a structure whose name GLSL reserves, such as one with two underscores, is written as its constructor instead of being refused.

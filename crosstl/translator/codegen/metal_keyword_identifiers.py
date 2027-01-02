@@ -27,6 +27,7 @@ from ..ast import (
     StructNode,
     VariableNode,
 )
+from .metal_nodes import iter_metal_nodes as _iter_nodes
 
 # Every name in this set fails to compile as a Metal parameter or variable
 # name (checked with the macOS Metal compiler); the spellings that GLSL and
@@ -145,29 +146,6 @@ METAL_MACRO_NAMES = frozenset(
 METAL_UNDECLARABLE_NAMES = METAL_KEYWORD_IDENTIFIERS | METAL_MACRO_NAMES
 
 
-def _iter_nodes(root):
-    """Yield every AST node reachable from ``root`` once, iteratively."""
-    seen = set()
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node is None or isinstance(node, (str, int, float, bool)):
-            continue
-        if isinstance(node, (list, tuple, set)):
-            stack.extend(node)
-            continue
-        if isinstance(node, dict):
-            stack.extend(node.values())
-            continue
-        if not hasattr(node, "__dict__") or id(node) in seen:
-            continue
-        seen.add(id(node))
-        yield node
-        for key, value in vars(node).items():
-            if key not in {"parent", "annotations"}:
-                stack.append(value)
-
-
 def _keyword_parameter_names(function):
     return {
         getattr(parameter, "name", None)
@@ -192,14 +170,16 @@ def _unused_name(name, used):
     return candidate
 
 
-def _member_containers(ast):
+def _member_containers(ast, functions=None):
     for node in _iter_nodes(ast):
         if isinstance(node, StructNode):
             yield node
+        if functions is not None and isinstance(node, FunctionNode):
+            functions.append(node)
     yield from getattr(ast, "cbuffers", None) or []
 
 
-def rename_metal_keyword_members(ast):
+def rename_metal_keyword_members(ast, *, functions=None):
     """Return ``ast`` with keyword-spelled struct and cbuffer members renamed.
 
     A member is reached through ``.`` or ``->`` with its name, and a cbuffer
@@ -208,11 +188,12 @@ def rename_metal_keyword_members(ast):
     reference of the program. Every struct sharing the name is renamed the
     same way, which keeps accesses through any of them valid. Accesses on an
     enum name (``Enum.value``) name enumerators, not members, and are kept.
-    The input AST is not modified.
+    The input AST is not modified. If no member needs renaming, the
+    search also fills the optional function list for the parameter check.
     """
     if not any(
         getattr(member, "name", None) in METAL_UNDECLARABLE_NAMES
-        for container in _member_containers(ast)
+        for container in _member_containers(ast, functions)
         for member in getattr(container, "members", None) or []
     ):
         return ast
@@ -257,7 +238,7 @@ def rename_metal_keyword_members(ast):
     return ast
 
 
-def rename_metal_keyword_parameters(ast):
+def rename_metal_keyword_parameters(ast, *, functions=None):
     """Return ``ast`` with keyword-spelled function parameters renamed.
 
     The replacement appends ``_`` until the name is used nowhere in the
@@ -267,11 +248,11 @@ def rename_metal_keyword_parameters(ast):
     keeps every reference bound to the same declaration. The input AST is
     not modified.
     """
-    if not any(
-        _keyword_parameter_names(node)
-        for node in _iter_nodes(ast)
-        if isinstance(node, FunctionNode)
-    ):
+    if functions is None:
+        functions = (
+            node for node in _iter_nodes(ast) if isinstance(node, FunctionNode)
+        )
+    if not any(_keyword_parameter_names(node) for node in functions):
         return ast
     ast = deepcopy(ast)
     used = _program_names(ast)

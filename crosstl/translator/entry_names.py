@@ -21,6 +21,7 @@ __all__ = [
     "SOURCE_NAME",
     "entry_name",
     "entry_source_name",
+    "has_source_entry_names",
     "output_entry_name",
     "restore_entry_names",
     "stage_entry_attribute",
@@ -62,6 +63,11 @@ def _entries(program):
         if isinstance(function, FunctionNode)
         and (function.annotations or {}).get(SOURCE_NAME)
     ]
+
+
+def has_source_entry_names(program):
+    """Whether selecting an entry can require a lookup by its source name."""
+    return bool(_entries(program))
 
 
 def _names(program, entries):
@@ -122,9 +128,17 @@ def output_entry_name(function):
 
 def entry_name(program, name):
     """The name in ``program`` of the entry point that the source calls ``name``."""
+    if isinstance(name, (list, tuple)) and len(name) == 0:
+        return []
+    return _resolve_name(_entries(program), name)
+
+
+def _resolve_name(entries, name):
+    # A selection may name every kernel. Keep their source names only for this
+    # lookup, since later passes can change the set of entries.
     if isinstance(name, (list, tuple)):
-        return [entry_name(program, item) for item in name]
-    for entry in _entries(program):
+        return [_resolve_name(entries, item) for item in name]
+    for entry in entries:
         if entry.annotations[SOURCE_NAME] == name:
             return entry.name
     return name

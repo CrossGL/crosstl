@@ -183,3 +183,55 @@ def test_a_static_member_template_reaches_the_more_specialized_overload(tmp_path
 def test_a_pointer_that_names_no_one_function_is_refused(tmp_path, source, reason):
     with pytest.raises(MetalImportRefused, match=reason):
         _translate(tmp_path, source)
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "accepted"),
+    [
+        ("apply(", ", x)", True),
+        ("apply(x, \n\t", ")", True),
+        ("apply(x, &\u2003", ")", True),
+        ("apply(x, &" + " " * 2300, ")", True),
+        ("apply(x, y+" + " " * 2300, ")", False),
+        ("", ")", False),
+        ("   ", ")", False),
+        ("apply(x, object.", ")", False),
+        ("apply(x, condition ? ", ")", False),
+        ("apply(x, ", "(y))", False),
+        ("apply(x, ", "", False),
+    ],
+)
+def test_only_a_whole_argument_names_the_function(left, right, accepted):
+    name = "Ops::combine<float>"
+    source = left + name + right
+    assert (
+        function_arguments.names_function_argument(
+            source, len(left), len(left) + len(name)
+        )
+        is accepted
+    )
+
+
+def test_qualified_function_looks_only_at_its_own_argument():
+    class Source(str):
+        def __getitem__(self, key):
+            if isinstance(key, slice):
+                start, end, _ = key.indices(len(self))
+                assert end - start <= 1024, "copied the surrounding program"
+            return super().__getitem__(key)
+
+    class Multiply:
+        name = "mul"
+        is_static = True
+        free_name = "Ops__mul"
+
+    class Ops:
+        methods = [Multiply()]
+
+    padding = "int other = 0;\n" * 300
+    code = Source(padding + "apply(x, &" + " " * 2400 + "Ops::mul \n\t );\n" + padding)
+    start = code.index("Ops")
+    end = start + len("Ops::mul")
+    assert function_arguments.static_member_function_argument(
+        MetalPreprocessor(), code, (start, end), Ops(), "mul", []
+    ) == (end, "Ops__mul")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from . import compute_words
 from .model import Param, Signature, Type
 
 MISMATCH = "native as_type result differs from the original word"
@@ -37,8 +38,6 @@ def accepts(feature, layout):
 def prepare(name: str, count: int):
     import numpy as np
 
-    from . import execution
-
     if name in ("as_char", "as_uchar"):
         # Use every individual bit and its complement, including the sign bit.
         values = np.array(
@@ -53,7 +52,7 @@ def prepare(name: str, count: int):
 
     # Supply both signs and the neighbors of one as raw words. Normal
     # floats with wide exponents exercise bits absent from small integers.
-    words = np.resize(execution.inputs("fin").view(np.uint32), count)
+    words = np.resize(compute_words.inputs("fin").view(np.uint32), count)
     boundary = np.array(
         [0, 0x00800000, 0x7F7FFFFF, 0x3F7FFFFF, 0x3F800000, 0x3F800001, 0x41234567],
         np.uint32,

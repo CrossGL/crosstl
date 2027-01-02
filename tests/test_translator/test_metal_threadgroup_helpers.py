@@ -7,14 +7,18 @@ declared in the entry and passed to every helper that reaches it, directly or th
 
 import re
 import shutil
+import struct
 import subprocess
 
 import pytest
 
 import crosstl
 from crosstl.translator import ast as A
+from crosstl.translator.codegen import metal_threadgroup_forwarding as forwarding
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.metal_threadgroup_forwarding import _storage_uses
+
+from .test_byte_address_buffers import _run_metal
 
 STAGE_BLOCK = """shader S {
     compute {
@@ -179,6 +183,31 @@ def test_unused_groupshared_variables_do_not_change_the_kernel(tmp_path):
     assert before == after
 
 
+def test_entries_and_helpers_share_the_threadgroup_name_search(tmp_path, monkeypatch):
+    extra = "groupshared int unreadScratch[8];\n"
+    original = MetalCodeGen.node_uses_identifier
+    mentioned = forwarding.mentioned_words
+    searches = []
+    indexed = []
+
+    def words(body):
+        indexed.append(body)
+        return mentioned(body)
+
+    def record(generator, body, name):
+        if name == "unreadScratch":
+            searches.append(body)
+        return original(generator, body, name)
+
+    monkeypatch.setattr(MetalCodeGen, "node_uses_identifier", record)
+    monkeypatch.setattr(forwarding, "mentioned_words", words)
+    code = _translate(tmp_path, extra + PROGRAM_SCOPE, "hlsl")
+    assert "threadgroup int tile[4]" in code
+    assert "unreadScratch" not in code
+    assert not searches
+    assert indexed and len({id(body) for body in indexed}) == len(indexed)
+
+
 def test_stage_block_shared_storage_is_a_threadgroup_reference_parameter(tmp_path):
     code = _translate(tmp_path, STAGE_BLOCK)
     assert "int poke(int k, threadgroup int (&tile)[4])" in code
@@ -209,6 +238,25 @@ def test_program_scope_groupshared_is_declared_in_the_kernel(tmp_path):
     assert "bump(2, tile);" in kernel
     assert "addTotal(5, tile, total)" in kernel
     assert not re.search(r"^threadgroup ", code, re.MULTILINE)
+
+
+@pytest.mark.parametrize(
+    "seed,expected",
+    [(3, (124, 3000, 7000, 9000)), (-7, (64, -7000, -13000, -21000))],
+)
+def test_shared_tile_values_on_metal(tmp_path, seed, expected):
+    extra = "groupshared int unreadScratch[8];\n"
+    code = _translate(tmp_path, extra + PROGRAM_SCOPE, "hlsl")
+    guard = struct.pack("<2i", 0x13579BDF, -0x2468ACE)
+    seeds = struct.pack("<i", seed) + guard
+    buffers = {
+        "seeds": seeds,
+        "outBuf": struct.pack("<4i", *([0x31415926] * 4)) + guard,
+    }
+    actual = _run_metal(code, buffers, threads=4)
+    # After bump(2), the sum is 6 * seed + 1. Only lane zero adds it and total (105).
+    assert actual["seeds"] == seeds
+    assert actual["outBuf"] == struct.pack("<4i", *expected) + guard
 
 
 def test_atomic_on_forwarded_storage_keeps_the_threadgroup_address_space(tmp_path):
@@ -267,6 +315,100 @@ def test_component_index_is_captured_only_when_the_call_writes_its_vector(tmp_pa
     # Nothing in the second call writes d, so d.x is read where it stands.
     assert "int __crossgl_ref3 = tile[d.x];" in kernel
     assert "tile[d.x] = __crossgl_ref3;" in kernel
+
+
+def _tile_argument(name):
+    return PROGRAM_SCOPE.replace(
+        "void bump(int k) { tile[k] = tile[k] + 1; }",
+        f"void bump(int {name}) {{ tile[{name}] = tile[{name}] + 1; }}",
+    )
+
+
+@pytest.mark.parametrize("slot", ["groupshared int slot[8];", "static int slot;"])
+def test_helper_argument_hides_shared_or_private_storage(tmp_path, slot):
+    shared = "groupshared" in slot
+    value = "slot[1]" if shared else "slot"
+    program = slot + "\n" + _tile_argument("slot")
+    code = _translate(
+        tmp_path,
+        program.replace("total = 100;", f"{value} = 100; total = {value};"),
+        "hlsl",
+    )
+    assert "void bump(int slot, threadgroup int (&tile)[4])" in code
+    assert "tile[slot] =" in code
+    kernel = _kernel(code)
+    assert ("threadgroup int slot[8];" if shared else "int slot = {};") in kernel
+    assert f"{value} = 100;" in kernel
+    assert f"total = {value};" in kernel
+    assert "bump(2, tile);" in kernel
+
+
+def test_unread_storage_is_not_passed_to_a_helper_with_a_matching_parameter(tmp_path):
+    code = _translate(
+        tmp_path, "groupshared int slot[8];\n" + _tile_argument("slot"), "hlsl"
+    )
+    assert "void bump(int slot, threadgroup int (&tile)[4])" in code
+    assert "slot" not in _kernel(code)
+
+
+def test_parameter_in_a_stage_helper_hides_storage_used_by_its_caller(tmp_path):
+    source = UNRELATED_LOCAL.replace(
+        "int peek(int k) { int tile = 3; return tile + k; }",
+        "int peek(int tile) { return tile + 3; }",
+    )
+    code = _translate(tmp_path, source)
+    assert "int peek(int tile) {" in code
+    assert "int poke(int k, threadgroup int (&tile)[4])" in code
+    assert "return peek(k);" in code
+
+
+def test_qualified_storage_still_reaches_the_helper(tmp_path):
+    source = "groupshared int slot[8];\n" + _tile_argument("slot")
+    source = source.replace(
+        "tile[slot] = tile[slot] + 1;",
+        "::slot[slot] = 1; tile[slot] = tile[slot] + ::slot[slot];",
+    )
+    code = _translate(tmp_path, source, "hlsl")
+    assert (
+        "void bump(int slot_local, threadgroup int (&slot)[8], threadgroup int (&tile)[4])"
+        in code
+    )
+    assert "slot[slot_local] = 1;" in code
+    assert "bump(2, slot, tile);" in _kernel(code)
+
+
+@pytest.mark.parametrize(
+    "overload, declaration",
+    [
+        (
+            "int bump(uint tile) { int tile_ = int(tile); return tile_; }",
+            "int tile_ = int(tile__);",
+        ),
+        ("int bump(uint k) { int tile = int(k); return tile; }", "int tile_ = int(k);"),
+    ],
+)
+def test_storage_needed_by_a_sibling_overload_keeps_its_name(
+    tmp_path, overload, declaration
+):
+    source = PROGRAM_SCOPE.replace("void bump(", overload + "\nvoid bump(")
+    code = _translate(tmp_path, source.replace("bump(2);", "bump(bump(2u));"), "hlsl")
+    assert re.search(
+        r"int bump\(uint (tile__|k), threadgroup int \(&tile\)\[4\]\)", code
+    )
+    assert "void bump(int k, threadgroup int (&tile)[4])" in code
+    assert declaration in code
+    assert "return tile_;" in code
+    assert "bump(bump(2u, tile), tile);" in _kernel(code)
+
+
+def test_a_constant_buffer_member_in_another_overload_keeps_the_argument_name(tmp_path):
+    overload = "const int index = 1;\nint bump(uint index) { return int(index); }"
+    source = PROGRAM_SCOPE.replace("void bump(", overload + "\nvoid bump(")
+    source = source.replace("tile[k] + 1;", "tile[k] + index;")
+    code = _translate(tmp_path, source.replace("bump(2);", "bump(bump(2u));"), "hlsl")
+    assert "int bump(uint index, constant HlslProgramConstants&" in code
+    assert "return int(index);" in code
+    assert "hlslProgramConstants.index" in code
 
 
 def test_helper_local_of_the_same_name_that_does_not_reach_the_storage(tmp_path):

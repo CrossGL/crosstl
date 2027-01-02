@@ -38,8 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import execution, gles_compute, opengl_sampler_pairs, validators
-from .model import Result
+from .model import DEFAULT_WORKERS, Result
 
 # The context each language's probes link in: the EGL API, its version and whether it is a core profile.
 CONTEXTS = {
@@ -125,16 +124,20 @@ def unlinkable(result: Result) -> str:
 
 def prepared(language: str, link_stage: str, source: str) -> str:
     """``source`` as the driver compiles it: GLSL 4.60 lowered to 4.50 and a compute shader sized as its host would."""
+    from . import execution, validators
+
     text = execution.runnable(language, source)
     return validators.host_sized_glsl(text) if link_stage == "compute" else text
 
 
-def run(results: list[Result], workers: int = execution.DEFAULT_WORKERS):
+def run(results: list[Result], workers: int = DEFAULT_WORKERS):
     """Link every :func:`linkable` result; return the results, the contexts used and the languages none linked in.
 
     A result whose translation the driver rejects or cannot link becomes wrong; one whose native probe does not link,
     or that cannot link here (:func:`unlinkable`), says why in ``unrun``.
     """
+    from . import opengl_sampler_pairs
+
     results = list(results)
     jobs: dict[str, list[tuple[int, Result]]] = {}
     for index, result in enumerate(results):
@@ -208,6 +211,8 @@ def readbacks(
     items: list[tuple[int, Result]], root: Path, workers: int, *, api="opengles"
 ):
     """Run eligible shaders on the OpenGL or OpenGL ES context that linked them."""
+    from . import gles_compute, opengl_sampler_pairs
+
     verdicts, context = _link_all(api, items, root, workers, readback=True)
     if not context:
         return
@@ -237,6 +242,8 @@ def _link_all(
 ):
     """Link ``items`` in ``api`` contexts, ``workers`` processes at a time; return ``({index: verdict}, context)``,
     with an empty context when none could be made."""
+    from . import execution
+
     root.mkdir(parents=True)
     jobs = []
     for index, result in items:
@@ -481,6 +488,13 @@ def _serve(request: Path, answers: Path) -> int:
                 out.flush()
                 continue
             extension = job.get("extension")
+            if "es_vulkan" in job:
+                from . import gles_vulkan_pairs
+
+                reply = gles_vulkan_pairs.capture(context, api, job)
+                out.write(json.dumps({"id": job["id"], **reply}) + "\n")
+                out.flush()
+                continue
             if "opencl_pair" in job:
                 from . import gles_from_opencl
 
@@ -508,6 +522,8 @@ def _serve(request: Path, answers: Path) -> int:
                     out.write(json.dumps({"id": job["id"]}) + "\n")
                     out.flush()
                     continue
+            from . import gles_compute, opengl_sampler_pairs
+
             kind = SHADER_TYPES[job["stage"]]
             native, translated = (context.link(kind, text) for text in job["sources"])
             verdict = {"id": job["id"], "native": native, "translated": translated}

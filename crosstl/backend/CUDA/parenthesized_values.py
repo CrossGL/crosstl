@@ -168,6 +168,15 @@ class Declarations:
             return None
         return self.lookup(path, self.scopes.get(index, self.root), index)
 
+    def is_callee(self, start, index):
+        """Whether the name from ``start`` to the parenthesis at ``index`` is a value there, or ``None``."""
+        path = self.read_path(start)
+        return (
+            self.lookup(path, self.scopes.get(index, self.root), index)
+            if path
+            else None
+        )
+
     def path(self, index):
         """``["S", "N"]`` for ``(S::N)`` or ``(S<2>::N)`` before a token that can come after a value and before the operand
         of a cast, or for ``(S::N[``, else ``None``. A leading ``::`` gives an empty first name.

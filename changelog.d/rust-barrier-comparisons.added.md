@@ -1,0 +1,1 @@
+Rust coverage checks ten barrier operations on Vulkan. It verifies each compiled barrier’s scope and memory semantics before comparing the output and guard words of the original and translated shaders.

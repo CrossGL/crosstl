@@ -2,7 +2,7 @@
 
 from typing import Dict, List, Optional
 
-from crosstl.backend.CUDA.assertions import (
+from crosstl.backend.assertions import (
     disable_assertions,
     include_assertions,
 )

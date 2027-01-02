@@ -574,7 +574,7 @@ class DirectXTypedBufferAtomicMixin:
             digest = sha1(repr(key).encode("utf-8")).hexdigest()[:12]
             name = f"__crossgl_compare_expected_{digest}"
             reserved = (
-                self.hlsl_float_atomic_reserved_names
+                self.hlsl_atomic_reserved_names
                 | set(self.function_return_types)
                 | set(self.local_variable_types)
             )
@@ -610,7 +610,7 @@ class DirectXTypedBufferAtomicMixin:
             ]
             prefix = "__crossgl_cas_"
             while any(
-                prefix + role in self.hlsl_float_atomic_reserved_names for role in roles
+                prefix + role in self.hlsl_atomic_reserved_names for role in roles
             ):
                 prefix += "_"
             names = {role: prefix + role for role in roles}
@@ -662,7 +662,7 @@ class DirectXTypedBufferAtomicMixin:
             digest = sha1(repr(key).encode("utf-8")).hexdigest()[:12]
             name = f"__crossgl_float_atomic_{digest}"
             reserved = (
-                self.hlsl_float_atomic_reserved_names
+                self.hlsl_atomic_reserved_names
                 | set(self.function_return_types)
                 | set(self.global_variable_types)
                 | set(self.structs_by_name)
@@ -692,8 +692,7 @@ class DirectXTypedBufferAtomicMixin:
             prefix = ""
             if not helper["resource_type"]:
                 while any(
-                    prefix + role in self.hlsl_float_atomic_reserved_names
-                    for role in roles
+                    prefix + role in self.hlsl_atomic_reserved_names for role in roles
                 ):
                     prefix += "__crossgl_float_"
             names = {role: prefix + role for role in roles}
@@ -1333,15 +1332,17 @@ class DirectXTypedBufferAtomicMixin:
             if array_value is not None:
                 return f"{'    ' * indent}{target} = {array_value};\n"
             if not self.hlsl_repeatable_array_assignment_target(expr):
-                self.hlsl_aggregate_conditional_error(
-                    expr,
-                    aggregate_type=expected_type,
-                    context=context,
-                    reason="array-branch-evaluation",
-                    detail=(
-                        "the selected array branch cannot be evaluated once and "
-                        "copied element by element"
-                    ),
+                # The value is computed once, and its elements copied from there.
+                name = self.next_hlsl_temp_variable("array_value")
+                statements = (
+                    VariableNode(name, expected_type),
+                    AssignmentNode(IdentifierNode(name), expr),
+                )
+                return "".join(
+                    self.generate_statement(statement, indent)
+                    for statement in statements
+                ) + self.render_hlsl_aggregate_array_copy(
+                    target, name, expected_type, expr, indent, context=context
                 )
             source = self.generate_expression(expr)
             return self.render_hlsl_aggregate_array_copy(

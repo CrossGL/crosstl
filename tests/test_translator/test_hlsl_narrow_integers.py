@@ -231,3 +231,72 @@ def test_narrow_promotion_matches_crossgl_on_the_gpu(tmp_path):
     ]
 
     assert _run_metal_kernel(metal, inputs, len(EXPECTED)) == EXPECTED
+
+
+NARROW_CONSTANTS = """
+shader NarrowConstants {
+    RWStructuredBuffer<uint> words;
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        void main() {
+            const uint high = 70003u;
+            uint x = words[10];
+            words[0] = uint(uint16_t(high));
+            words[1] = uint(uint16_t(65535u + 2u));
+            words[2] = uint(int16_t(-65537));
+            words[3] = uint(int16_t(-17u));
+            words[4] = uint(uint16_t(65535u));
+            words[5] = uint(int16_t(-32768));
+            words[6] = uint(uint16_t(x++));
+            words[7] = x;
+            words[8] = uint(uint16_t(70003u));
+            words[9] = uint(uint16_t(65536u));
+        }
+    }
+}
+"""
+
+
+def test_narrow_constants_retain_the_operands_and_the_runtime_increment():
+    code = _generate(NARROW_CONSTANTS)
+    assert "(uint16_t)(70003u)" in code
+    assert "(uint16_t)(high)" in code
+    assert "(uint16_t)((65535u + 2u))" in code
+    assert "(int16_t)(-65537)" in code
+    assert "(int16_t)(-17u)" in code
+    assert "uint16_t(65535u)" in code
+    assert "int16_t(-32768)" in code
+    assert code.count("x++") == 1
+
+
+def test_narrow_constants_compile_with_warnings_as_errors(tmp_path):
+    from tests.test_translator.test_metal_builtin_ownership import _compile
+
+    _dxc()
+    _compile(_generate(NARROW_CONSTANTS), "directx", tmp_path)
+
+
+def test_narrow_constants_and_an_increment_on_the_device(tmp_path):
+    from tests.kernel_value_helpers import run_code
+
+    (words,) = run_code(
+        tmp_path,
+        "hlsl",
+        _generate(NARROW_CONSTANTS),
+        [("I", [42] * 10 + [70003, 51])],
+        1,
+    )
+    assert words == [
+        4467,
+        1,
+        0xFFFFFFFF,
+        0xFFFFFFEF,
+        65535,
+        0xFFFF8000,
+        4467,
+        70004,
+        4467,
+        0,
+        70003,
+        51,
+    ]

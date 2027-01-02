@@ -1,1 +1,0 @@
-A Metal kernel is no longer refused because of another kernel in the same file or the same `translate_entries` call. A local structure can be passed to a function as bytes, words or long integers whatever its members are, as MLX's quantized vector products do, in HLSL, GLSL, SPIR-V, WGSL, Slang and Rust.

@@ -66,6 +66,7 @@ from .wgsl_buffer_atomics import ATOMIC_NAMES, WGSLBufferAtomicsMixin
 from .wgsl_buffer_dereferences import buffer_dereference_access
 from .wgsl_buffer_parameters import specialize_buffer_parameters
 from .wgsl_buffer_resources import WGSLBufferResourceMixin
+from .wgsl_builtin_functions import WGSL_MATH_ALIASES
 from .wgsl_builtin_options import WGSLBuiltinOptionMixin
 from .wgsl_call_lowering import WGSLCallLoweringMixin
 from .wgsl_clip_distances import (
@@ -156,6 +157,7 @@ from .wgsl_precise_arithmetic import lower_wgsl_precise_arithmetic
 from .wgsl_program_collection import WGSLProgramCollectionMixin
 from .wgsl_program_sections import WGSLProgramSectionMixin
 from .wgsl_projective_textures import divide_projective_coordinates
+from .wgsl_quad_comparisons import quad_comparison_call
 from .wgsl_rasterizer_ordered import refuse_rasterizer_ordered_resources
 from .wgsl_ray_queries import generate_ray_query_operation, ray_query_operation_type
 from .wgsl_ray_stages import (
@@ -412,11 +414,11 @@ class WGSLCodeGen(
         **WGPU_INPUT_TYPES,
     }
     FUNCTION_NAME_MAP = {
+        **WGSL_MATH_ALIASES,
         "atan2": "atan2",
         "bitfieldReverse": "reverseBits",
         "clz": "countLeadingZeros",
         "ctz": "countTrailingZeros",
-        "faceforward": "faceForward",
         "packHalf2x16": "pack2x16float",
         "packSnorm2x16": "pack2x16snorm",
         "packUnorm2x16": "pack2x16unorm",
@@ -428,14 +430,8 @@ class WGSLCodeGen(
         "unpackSnorm4x8": "unpack4x8snorm",
         "unpackUnorm4x8": "unpack4x8unorm",
         "fract": "fract",
-        "inversesqrt": "inverseSqrt",
         "inverseSqrt": "inverseSqrt",
-        "fabs": "abs",
-        "lerp": "mix",
         "mix": "mix",
-        "rsqrt": "inverseSqrt",
-        # WGSL round() rounds halfway cases to the nearest even integer.
-        "roundEven": "round",
         "saturate": "saturate",
     }
     BIT_CAST_FUNCTIONS = {
@@ -666,6 +662,12 @@ class WGSLCodeGen(
         "uimage3d": "3d",
         "uimagecube": "2d_array",
         "uimagecubearray": "2d_array",
+        "u64image1d": "1d",
+        "u64image2d": "2d",
+        "u64image2darray": "2d_array",
+        "u64image3d": "3d",
+        "u64imagecube": "2d_array",
+        "u64imagecubearray": "2d_array",
     }
     SAMPLER_TYPE_NAMES = {
         "sampler",
@@ -680,6 +682,7 @@ class WGSLCodeGen(
         "texturebias",
         "texturecompare",
         "texturecomparegrad",
+        "texturecomparegradoffset",
         "texturecompareoffset",
         "texturecomparelod",
         "texturecomparelodoffset",
@@ -996,6 +999,9 @@ class WGSLCodeGen(
         self._stage_structure_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
+        self._samples_1d_with_bias = False
+        self._quad_comparisons = {}
+        self._wide_texel_helpers = set()
         self._uniform_registers = None
         self._half_conversion_helpers = {}
         self._constant_values = {}
@@ -1790,6 +1796,12 @@ class WGSLCodeGen(
         bit_function = self.BIT_FUNCTION_NAME_MAP.get(function_name)
         if bit_function is not None and not self.is_user_function_name(function_name):
             return self.generate_bit_function_call(node, function_name, bit_function)
+        if function_name in self.GEOMETRIC_CALLS and isinstance(
+            node.function, IdentifierNode
+        ):
+            geometric = self.generate_geometric_call(function_name, node.arguments)
+            if geometric is not None:
+                return geometric
         if (
             function_name == "faceforward"
             and node.arguments
@@ -1980,6 +1992,9 @@ class WGSLCodeGen(
         depth_read = wgsl_depth_texture_read(self, node, function_name)
         if depth_read is not None:
             return depth_read
+        quad_comparison = quad_comparison_call(self, function_name, args)
+        if quad_comparison is not None:
+            return quad_comparison
         if normalized_name == "texture":
             return self.generate_texture_sample_call(function_name, args)
         if normalized_name == "texturelod":

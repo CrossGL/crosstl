@@ -295,8 +295,134 @@ def _view(kind, slot, allocation, stride, length, *trailer):
 
 
 @pytest.mark.parametrize(
+    "texture,dimension,layers", [("Texture2DMS", 8, 1), ("Texture2DMSArray", 9, 2)]
+)
+def test_query_views_need_no_texel_upload(
+    tmp_path, d3d12_request_parser, texture, dimension, layers
+):
+    path = tmp_path / "query.hlsl"
+    path.write_text(
+        _kernel(
+            f"{texture}<float4> obj : register(t4);",
+            "outp[id.x] = float4(obj.GetSamplePosition(id.x), 0, 1);",
+        )
+    )
+    query = (texture, "GetSamplePosition", "t4")
+    found = interface(path, "hlsl", 1, d3d12_sample_query=query)
+    allocations, views = directx_resources.views(found["extras"], 2)
+    assert not allocations
+    assert views == [_view(9, 4, 0, 0, 0, 28, 4, dimension, 7, 3, layers, 0, 1)]
+    request = tmp_path / "query.bin"
+    request.write_bytes(
+        _request(
+            [bytes(16), bytes(64)],
+            [_view(2, 0, 0, 4, 16), _view(2, 1, 1, 16, 64), *views],
+        )
+    )
+    checked = run([d3d12_request_parser, request, "--validate"])
+    assert checked.status == "accepted", checked.log
+
+
+@pytest.mark.parametrize(
+    "texture,dimension,layers", [("Texture2DMS", 10, 1), ("Texture2DMSArray", 11, 4)]
+)
+def test_load_views_request_the_draw_without_a_fake_upload(
+    tmp_path, d3d12_request_parser, texture, dimension, layers
+):
+    path = tmp_path / "load.hlsl"
+    path.write_text(_kernel(f"{texture}<float4> obj : register(t2);"))
+    found = interface(path, "hlsl", 1, d3d12_sample_query=(texture, "Load", "t2"))
+    allocations, views = directx_resources.views(found["extras"], 2)
+    assert not allocations
+    assert views == [_view(9, 2, 0, 0, 0, 10, 8, dimension, 4, 4, layers, 0, 1)]
+    request = tmp_path / "load.bin"
+    request.write_bytes(
+        _request(
+            [bytes(16), bytes(64)],
+            [_view(2, 0, 0, 4, 16), _view(2, 1, 1, 16, 64), *views],
+        )
+    )
+    checked = run([d3d12_request_parser, request, "--validate"])
+    assert checked.status == "accepted", checked.log
+
+
+@pytest.mark.parametrize("method", ["GetDimensions", "GetSamplePosition", "Load"])
+@pytest.mark.parametrize("array", [False, True])
+def test_multisample_uavs_keep_distinct_descriptors(
+    tmp_path, d3d12_request_parser, method, array
+):
+    texture = "RWTexture2DMSArray" if array else "RWTexture2DMS"
+    path = tmp_path / "read.hlsl"
+    path.write_text(_kernel(f"{texture}<float4> obj : register(u8);"))
+    found = interface(path, "hlsl", 1, d3d12_sample_query=(texture, method, "u8"))
+    allocations, views = directx_resources.views(found["extras"], 2)
+    assert not allocations
+    if method == "Load":
+        layout = (10, 8, 15 if array else 14, 4, 4, 4 if array else 1)
+    else:
+        layout = (28, 4, 13 if array else 12, 7, 3, 2 if array else 1)
+    assert views == [_view(10, 8, 0, 0, 0, *layout, 0, 1)]
+    request = tmp_path / "uav.bin"
+    request.write_bytes(
+        _request(
+            [bytes(16), bytes(64)],
+            [
+                _view(2, 0, 0, 4, 16),
+                _view(2, 1, 1, 16, 64),
+                *views,
+            ],
+        )
+    )
+    checked = run([d3d12_request_parser, request, "--validate"])
+    assert checked.status == "accepted", checked.log
+    for wrong in (
+        ("Texture2DMS", method, "t2"),
+        (texture, method, "u7"),
+        (texture, "Store", "u8"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            interface(path, "hlsl", 1, d3d12_sample_query=wrong)
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "RWTexture2DMS<float4> obj : register(u4);",
+        "Texture2DMSArray<float4> obj : register(t4);",
+        "Texture2DMS<float4, 2> obj : register(t4);",
+        "Texture2DMS<float4> obj[2] : register(t4);",
+        "Texture2DMS<float4> obj : register(t5);",
+        "Texture2DMS<float4> obj : register(t4);\nTexture2D<float4> other : register(t5);",
+    ],
+)
+def test_a_query_requires_the_exact_read_only_view(tmp_path, declaration):
+    path = tmp_path / "wrong.hlsl"
+    path.write_text(_kernel(declaration))
+    with pytest.raises(InterfaceChanged, match="Expected one Texture2DMS"):
+        interface(
+            path, "hlsl", 1, d3d12_sample_query=("Texture2DMS", "GetDimensions", "t4")
+        )
+
+
+@pytest.mark.parametrize(
     ("views", "message"),
     [
+        # A multisample SRV query rejects UAV access, alternate shapes or mips and texel data.
+        ([_view(10, 4, 0, 0, 0, 28, 4, 8, 7, 3, 1, 0, 1)], "invalid multisample"),
+        ([_view(9, 4, 0, 0, 0, 28, 4, 9, 7, 3, 1, 0, 1)], "invalid multisample"),
+        ([_view(9, 4, 0, 0, 0, 28, 4, 8, 7, 3, 1, 0, 2)], "invalid multisample"),
+        ([_view(9, 4, 0, 0, 84, 28, 4, 8, 7, 3, 1, 0, 1)], "invalid multisample"),
+        # A rendered view cannot alias an upload, use query formats, expose a UAV or add mips.
+        ([_view(9, 4, 0, 0, 8, 10, 8, 10, 4, 4, 1, 0, 1)], "invalid multisample"),
+        ([_view(9, 4, 0, 0, 0, 28, 4, 10, 4, 4, 1, 0, 1)], "invalid multisample"),
+        ([_view(10, 4, 0, 0, 0, 10, 8, 10, 4, 4, 1, 0, 1)], "invalid multisample"),
+        ([_view(9, 4, 0, 0, 0, 10, 8, 11, 4, 4, 4, 0, 2)], "invalid multisample"),
+        ([_view(9, 4, 0, 0, 0, 10, 8, 11, 4, 4, 2, 0, 1)], "invalid multisample"),
+        # A multisample UAV requires the UAV kind and its exact shape. A counter is invalid.
+        ([_view(9, 8, 0, 0, 0, 28, 4, 12, 7, 3, 1, 0, 1)], "invalid multisample"),
+        ([_view(10, 8, 0, 0, 0, 28, 4, 13, 7, 3, 1, 0, 1)], "invalid multisample"),
+        ([_view(10, 8, 0, 0, 0, 10, 8, 14, 4, 4, 1, 1, 1)], "invalid multisample"),
+        ([_view(10, 8, 0, 0, 0, 10, 8, 15, 4, 4, 4, 0, 2)], "invalid multisample"),
         # A cube texture has no unordered-access view.
         ([_view(2 | 8, 0, 0, 0, 16 * 96, 2, 16, 6, 4, 4, 6)], "invalid texture view"),
         ([_view(1 | 8, 0, 0, 0, 16 * 15, 2, 16, 3, 4, 4, 1)], "length does not match"),

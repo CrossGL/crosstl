@@ -14,7 +14,11 @@ import pytest
 from crosstl.translator.ast import (
     AST_CHILD_FIELD_EXCLUSIONS,
     ASTNode,
+    ConstructorPatternNode,
+    FunctionCallNode,
     IdentifierNode,
+    IdentifierPatternNode,
+    StructPatternNode,
     iter_ast_child_nodes,
 )
 from crosstl.translator.codegen.ast_walk import walk_ast_values
@@ -203,6 +207,92 @@ def test_child_nodes_match_generator_reference():
         assert [id(child) for child in iter_ast_child_nodes(value)] == [
             id(child) for child in reference_iter_ast_child_nodes(value)
         ]
+
+
+def test_scalar_nodes_in_call_fields_are_visited_once():
+    class LabelNode(str, ASTNode):
+        pass
+
+    class CountNode(int, ASTNode):
+        pass
+
+    callee, argument = LabelNode(""), CountNode(0)
+    call = FunctionCallNode(callee, [argument])
+    call.value = argument
+    call.value_alias = call.value
+    # A direct field and a list element are distinct uses. The aliases
+    # function/name, arguments/args and value/value_alias are not.
+    expected = [callee, argument, argument]
+    assert list(reference_child_nodes(call)) == expected
+    assert list(call.child_nodes()) == expected
+    assert list(call.walk()) == [call, callee, argument]
+
+
+def test_structural_fields_do_not_require_a_truth_value():
+    class Expression(ASTNode):
+        def __bool__(self):
+            raise AssertionError("expressions cannot be used as Python conditions")
+
+    root, child = ASTNode(), Expression()
+    root.expression = child
+    root.alias = child
+    assert list(root.child_nodes()) == [child]
+
+
+def test_pattern_container_aliases_do_not_require_a_truth_value():
+    class Members(dict):
+        def __bool__(self):
+            raise AssertionError("members cannot be used as Python conditions")
+
+    class Arguments(list):
+        def __bool__(self):
+            raise AssertionError("arguments cannot be used as Python conditions")
+
+    leaf = IdentifierPatternNode("value")
+    variant = ConstructorPatternNode("Some", Arguments([leaf]))
+    variant.alias = variant.arguments
+    record = StructPatternNode("Record", Members(payload=variant))
+    record.alias = record.field_patterns
+    assert list(record.child_nodes()) == [variant]
+    assert list(variant.child_nodes()) == [leaf]
+    assert list(record.walk()) == [record, variant, leaf]
+    assert list(walk_ast_values(record)) == [record, variant, leaf]
+
+
+@pytest.mark.parametrize("container", [list, tuple, set])
+def test_codegen_walk_uses_custom_iterators_even_if_the_container_looks_empty(
+    container,
+):
+    leaf = IdentifierNode("value")
+
+    class Children(container):
+        def __iter__(self):
+            yield leaf
+
+    other = IdentifierNode("other")
+    assert list(walk_ast_values([Children(), other, leaf])) == [leaf, other]
+
+
+@pytest.mark.parametrize("codegen", [GLSLCodeGen, HLSLCodeGen])
+def test_selected_entry_keeps_calls_inside_a_false_valued_statement_list(codegen):
+    class Statements(list):
+        def __bool__(self):
+            return False
+
+    source = """shader Demo {
+        RWStructuredBuffer<int> data @set(0) @binding(0);
+        int twice(int x) { return x * 2; }
+        int unused(int x) { return x + 17; }
+        @compute void first() { data[2] = twice(data[1]); }
+        @compute void second() { data[2] = unused(data[1]); }
+    }"""
+    program = Parser(Lexer(source).get_tokens()).parse()
+    plain = codegen().generate_entry(program, "first")
+    first = next(f for f in program.functions if f.name == "first")
+    first.body.statements = Statements(first.body.statements)
+    scoped = codegen().entry_scoped_ast(program, "first")
+    assert [f.name for f in scoped.functions] == ["twice", "first"]
+    assert codegen().generate_entry(program, "first") == plain
 
 
 def test_child_snapshot_survives_layout_reuse_and_field_replacement():

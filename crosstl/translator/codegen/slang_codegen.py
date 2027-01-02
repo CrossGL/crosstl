@@ -29,6 +29,7 @@ from ..ast import (
 )
 from ..host_workgroup_size import function_entry_execution_config
 from ..renames import renamed
+from ..semantics.builtin_input_reads import bind_raw_entry_inputs
 from ..semantics.builtin_values import glsl_builtin_name
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hub_types import type_from_name as hub_type_from_name
@@ -99,10 +100,9 @@ from .generic_pointer_spaces import (
 from .global_specialization_constants import split_global_specialization_constants
 from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .hlsl_array_value_arguments import HlslArrayValueArguments
-from .hlsl_image_formats import texel_shape
+from .hlsl_image_formats import SLANG_WIDE_IMAGE_TYPES, texel_shape
 from .hlsl_matrix_initializers import without_double_transpose
 from .hlsl_matrix_orientation import HLSLMatrixOrientation
-from .hlsl_storage_array_elements import HlslStorageArrayElements
 from .lowering_refusals import LoweringRefusalMixin
 from .match_utils import infer_match_expression_result_type
 from .metal_fragment_interlock import lower_metal_fragment_interlocks
@@ -112,6 +112,7 @@ from .sampler_pairs import canonicalize_separate_textures
 from .selected_operands import computes_with_selection
 from .signed_input_reads import plain_signed_input
 from .slang_block_registers import SlangBlockRegisters
+from .slang_boolean_buffers import SlangStorageElements
 from .slang_bound_uniforms import bind_uniform_structures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
 from .slang_builtin_input_members import lower_slang_builtin_input_members
@@ -155,6 +156,7 @@ from .slang_integer_promotion import (
     SlangIntegerPromotionMixin,
     source_promotes_narrow_scalars,
 )
+from .slang_keyword_names import rename_slang_keyword_names
 from .slang_mesh_outputs import SlangMeshOutputsMixin
 from .slang_numeric_types import slang_unrepresentable_type_reason
 from .slang_pointer_declarations import refuse_slang_pointer_declarations
@@ -365,6 +367,7 @@ class SlangCodeGen(
         self.stencil_names = set()
         self.slang_scalar_buffer_names = set()
         self.current_function_return_type = None
+        self.slang_parameters = ()
         self.current_shader_type = None
         self.current_expression_expected_type = None
         self.slang_expected_value_node = None
@@ -409,7 +412,7 @@ class SlangCodeGen(
         self.required_byteaddress_atomic_helpers = set()
         self.slang_array_values = HlslArrayValueArguments(self)
         self.slang_block_registers = SlangBlockRegisters(self, None)
-        self.slang_storage_array_elements = HlslStorageArrayElements(self)
+        self.slang_storage_array_elements = SlangStorageElements(self)
         self.slang_three_component_access = SlangThreeComponentAccess()
         self.slang_byteaddress_temp_variable_index = 0
         self.slang_mesh_payload_parameter_types = set()
@@ -445,6 +448,9 @@ class SlangCodeGen(
             "gl_ClipDistance": "SV_ClipDistance",
             "gl_CullDistance": "SV_CullDistance",
             "gl_VertexID": "SV_VertexID",
+            # Of a member: a parameter and a read are rewritten before (semantics/slang_vertex_indices.py).
+            "gl_VertexIndex": "SV_VulkanVertexID",
+            "gl_InstanceIndex": "SV_VulkanInstanceID",
             "gl_InstanceID": "SV_InstanceID",
             "gl_BaseVertex": "SV_StartVertexLocation",
             "gl_BaseInstance": "SV_StartInstanceLocation",
@@ -534,7 +540,9 @@ class SlangCodeGen(
         """
         if self._generating:
             return self.generate_program(ast)
+        ast = rename_slang_keyword_names(ast)
         refuse_cooperative_matrices(ast, label="Slang", target="slang")
+        ast = bind_raw_entry_inputs(ast, "slang")
         self.slang_narrow_scalars_promote = source_promotes_narrow_scalars(ast)
         ast = lower_union_storage(ast, "slang")
         self.slang_entry_bindings = SlangEntryBindings(self)
@@ -624,9 +632,7 @@ class SlangCodeGen(
                 for node in self.walk_ast(ast)
                 if isinstance(node, (VariableNode, ParameterNode))
             ]
-            self.slang_variable_names = {
-                node.name for node in variables if isinstance(node, VariableNode)
-            }
+            self.slang_variable_names = {node.name for node in variables}
             self.slang_scalar_buffer_names = {
                 node.name for node in variables if is_scalar_buffer(node)
             }
@@ -753,7 +759,7 @@ class SlangCodeGen(
             self.required_byteaddress_atomic_helpers = set()
             self.slang_array_values = HlslArrayValueArguments(self)
             self.slang_block_registers = SlangBlockRegisters(self, ast)
-            self.slang_storage_array_elements = HlslStorageArrayElements(self)
+            self.slang_storage_array_elements = SlangStorageElements(self)
             self.slang_three_component_access = SlangThreeComponentAccess()
             self.slang_byteaddress_temp_variable_index = 0
             self.slang_mesh_payload_parameter_types = set()
@@ -870,6 +876,13 @@ class SlangCodeGen(
         type_names = {}
         visited = set()
 
+        def is_resource(type_name):
+            return bool(type_name) and (
+                self.is_sampler_state_type(type_name)
+                or self.separated_slang_texture_type(self.resource_base_type(type_name))
+                is not None
+            )
+
         def collect(current):
             if current is None or isinstance(current, (str, int, float, bool)):
                 return
@@ -897,7 +910,8 @@ class SlangCodeGen(
                     break
             if type_name is None:
                 type_name = getattr(current, "vtype", None)
-            if type_name and name:
+            # A number of one function may have the name of another function's texture.
+            if type_name and name and not is_resource(type_names.get(name)):
                 type_names[name] = type_name
 
             if hasattr(current, "__dict__"):
@@ -1310,6 +1324,7 @@ class SlangCodeGen(
         saved_buffer_resource_types = self.buffer_resource_types.copy()
         saved_buffer_resource_accesses = self.buffer_resource_accesses.copy()
         saved_function_return_type = self.current_function_return_type
+        saved_parameters = self.slang_parameters
         saved_shader_type = self.current_shader_type
         saved_identifier_aliases = self.identifier_aliases.copy()
         saved_hull_output_rewrite = self.current_hull_output_rewrite
@@ -1341,6 +1356,7 @@ class SlangCodeGen(
         effective_param_list = self.slang_filtered_stage_parameters(
             param_list, hull_output_rewrite
         )
+        self.slang_parameters = effective_param_list
         if shader_type:
             self.validate_slang_ray_stage_parameters(
                 node, shader_type, effective_param_list
@@ -1434,12 +1450,13 @@ class SlangCodeGen(
             semantic_str,
             stencil,
         )
-        self.variable_types = saved_variable_types
+        self.variable_types = self.local_variable_types = saved_variable_types
         self.image_resource_types = saved_image_resource_types
         self.image_resource_accesses = saved_image_resource_accesses
         self.buffer_resource_types = saved_buffer_resource_types
         self.buffer_resource_accesses = saved_buffer_resource_accesses
         self.current_function_return_type = saved_function_return_type
+        self.slang_parameters = saved_parameters
         self.current_shader_type = saved_shader_type
         self.identifier_aliases = saved_identifier_aliases
         self.current_hull_output_rewrite = saved_hull_output_rewrite
@@ -2200,6 +2217,7 @@ class SlangCodeGen(
             "uimageCubeArray": "RWTexture2DArray<uint4>",
             "uimage2DMS": "RWTexture2DMS<uint4>",
             "uimage2DMSArray": "RWTexture2DMSArray<uint4>",
+            **SLANG_WIDE_IMAGE_TYPES,
             "image1D": "RWTexture1D<float4>",
             "image1DArray": "RWTexture1DArray<float4>",
             "image2D": "RWTexture2D<float4>",

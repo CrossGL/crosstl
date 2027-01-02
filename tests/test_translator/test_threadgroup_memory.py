@@ -12,6 +12,8 @@ import re
 import pytest
 
 import crosstl
+from crosstl.translator import parse
+from crosstl.translator.semantics import threadgroup_memory
 from tests.test_translator.test_slang_value_resizes import run_compute, run_tool
 from tools.coverage import execution, validators
 
@@ -64,6 +66,55 @@ def translate(tmp_path, source, extension, backend):
     path = tmp_path / f"kernel.{extension}"
     path.write_text(source, encoding="utf-8")
     return crosstl.translate(str(path), backend=backend, format_output=False)
+
+
+@pytest.mark.parametrize(
+    "target", ["vulkan", "opengl", "directx", "wgsl", "cuda", "hip"]
+)
+def test_local_references_need_no_program_name_scan(monkeypatch, target):
+    program = parse(SHARED)
+    entry = next(iter(program.stages.values())).entry_point
+
+    def unexpected(_program):
+        pytest.fail("A declaration that stays in the entry needs no global name")
+
+    monkeypatch.setattr(threadgroup_memory, "_ProgramNames", unexpected)
+    threadgroup_memory.place_threadgroup_memory(program, target)
+    total, tally = entry.body.statements[:2]
+    assert (total.name, tally.name) == ("total", "tally")
+    qualifier = "shared" if target in ("cuda", "hip") else "threadgroup"
+    assert total.qualifiers == tally.qualifiers == [qualifier]
+    assert not {"total", "tally"}.intersection(p.name for p in entry.parameters)
+
+
+def test_one_name_scan_retains_declarations_and_free_identifiers(monkeypatch):
+    program = parse("""shader K {
+        int twice(int tile) { return tile * 2; }
+        compute {
+            void main() {
+                shared int tile;
+                int tile_1 = 4;
+                tile = tile_2;
+                int observed = tile;
+            }
+        }
+    }""")
+    entry = next(iter(program.stages.values())).entry_point
+    walk = threadgroup_memory._walk
+    scans = []
+
+    def record(node):
+        if node is program:
+            scans.append(node)
+        return walk(node)
+
+    monkeypatch.setattr(threadgroup_memory, "_walk", record)
+    threadgroup_memory.name_group_memory_apart(program, "wgsl")
+    assert len(scans) == 1
+    tile, local, _, observed = entry.body.statements
+    assert tile.name == observed.initial_value.name == "tile_3"
+    assert local.name == "tile_1"
+    assert program.functions[0].parameters[0].name == "tile"
 
 
 @pytest.mark.parametrize("target", ["cuda", "hip"])

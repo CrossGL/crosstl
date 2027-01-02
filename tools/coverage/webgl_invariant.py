@@ -1,4 +1,4 @@
-"""Verify the position decoration in the vertex program actually compiled by ANGLE."""
+"""Verify the position guarantee in the ANGLE module or the GL vertex tree."""
 
 import re
 import struct
@@ -66,3 +66,60 @@ def position(text: str | None) -> bool | None:
     if proc.returncode:
         return None
     return _member(proc.stdout.decode("utf-8", errors="replace"))
+
+
+def translated_position(row) -> bool | None:
+    """Check the exact GL source submitted to Mesa after receiving complete transform feedback."""
+    from .webgl_pair_draw import profiles
+
+    return _mesa_position(row.sources[1]) if profiles(row) else None
+
+
+def native_position(row) -> bool | None:
+    """The original ES 3.20 shader uses the highp member of gl_PerVertex."""
+    from . import webgl_from_gles
+
+    return _mesa_position(row.sources[0]) if webgl_from_gles.accepts(row) else None
+
+
+def _mesa_position(source: str) -> bool | None:
+    from . import gles_qualifiers
+
+    # A driver-specific macro or pragma could give glslang a different program.
+    if any(
+        "#" in line and not re.fullmatch(r"\s*#\s*(?:if\s+[01]|else|endif)\s*", line)
+        for line in source.splitlines()[1:]
+    ):
+        return None
+    try:
+        tree = gles_qualifiers.intermediate_tree(source, "vert")
+    except RuntimeError:
+        return None
+    # Only the assignment to the Position builtin in this straight-line entry
+    # establishes the guarantee. Ignore qualifiers on other outputs or in helpers.
+    body, end, interface = tree.partition("\n0:?   Linker Objects\n")
+    if not end or "'position'" not in interface or tree.count("Shader version:") != 1:
+        return None
+    functions = re.split(r"(?m)^\d+:\d+  Function Definition: ", body)
+    mains = [f for f in functions[1:] if f.startswith("main( ( global void)\n")]
+    if len(mains) != 1:
+        return None
+    # ES 3.00 has a standalone output. ES 3.20 uses a block like
+    # desktop GL, but preserves the highp precision qualifier.
+    field = (
+        "'gl_Position'"
+        if source.startswith("#version 300 es\n")
+        else "gl_Position: direct index for structure"
+    )
+    precision = (
+        "highp "
+        if source.startswith(("#version 300 es\n", "#version 320 es\n"))
+        else ""
+    )
+    vector = precision + "4-component vector of float"
+    positions = re.findall(
+        rf"(?m)^\d+:\d+      move second child to first child \( temp {vector}\)\n"
+        rf"\d+:\d+        {field} \( (invariant )?gl_Position {vector} Position\)$",
+        mains[0],
+    )
+    return bool(positions[0]) if len(positions) == 1 else None

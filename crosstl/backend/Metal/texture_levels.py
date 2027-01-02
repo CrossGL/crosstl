@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 
 from ..common_ast import ArrayAccessNode, MemberAccessNode, MethodCallNode, VariableNode
-from .array_pointers import _nodes
+from .array_pointers import _read_nodes
 
 __all__ = ["reads_texture_levels", "selects_level"]
 
@@ -50,7 +50,7 @@ def _level_position(method, textures):
 def reads_texture_levels(ast) -> bool:
     """Whether ``ast`` reads a level of a texture it declares with ``access::read``."""
     declared, calls = {}, []
-    for node in _nodes(ast):
+    for node in _read_nodes(ast):
         if isinstance(node, VariableNode) and node.name:
             match = _READ_ACCESS.search(str(node.vtype or ""))
             if match:

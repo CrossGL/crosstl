@@ -429,6 +429,47 @@ def test_renaming_walks_each_tree_a_bounded_number_of_times(monkeypatch):
     ast = parse(CGL_PROGRAM)
     walks = _count_walks(monkeypatch)
     assert legalize_hlsl_keyword_names(ast) is not ast
-    # Declarations, then the one function body (``vector`` is reserved only
-    # at program scope), the names in use, and the rename of the copy.
+    # ``vector`` is a member. Its scope needs no function-body search.
+    assert walks == [False, True, False]
+
+
+def test_local_and_hoisted_variables_still_need_a_scope_search(monkeypatch):
+    ast = parse("""
+        shader Names {
+            float helper(float x) {
+                float matrix = x;
+                static float vector = 1.0;
+                return matrix + vector;
+            }
+        }
+        """)
+    walks = _count_walks(monkeypatch)
+    renamed = legalize_hlsl_keyword_names(ast)
+    # Declarations, the one function body, names in use and the renamed copy.
     assert walks == [False, False, True, False]
+    statements = renamed.functions[0].body.statements
+    assert [item.name for item in statements[:2]] == ["matrix", "vector_"]
+
+    walks.clear()
+    other = hlsl_keyword_names.rename_keyword_names(ast, {"matrix"})
+    assert walks == [False, True, False]
+    statements = other.functions[0].body.statements
+    assert [item.name for item in statements[:2]] == ["matrix_", "vector"]
+
+
+def test_keyword_parameter_does_not_search_unrelated_functions(monkeypatch):
+    ast = parse("""
+        shader Names {
+            float twice(float x) { return x * 2.0; }
+            float helper(float matrix) { return twice(matrix); }
+        }
+        """)
+    walks = _count_walks(monkeypatch)
+    assert legalize_hlsl_keyword_names(ast) is ast
+    assert walks == [False]
+    walks.clear()
+    # Other targets can reserve this name in every scope.
+    renamed = hlsl_keyword_names.rename_keyword_names(ast, {"matrix"})
+    assert walks == [False, True, False]
+    assert renamed.functions[1].parameters[0].name == "matrix_"
+    assert ast.functions[1].parameters[0].name == "matrix"

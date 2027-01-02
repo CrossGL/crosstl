@@ -6126,8 +6126,8 @@ def test_codegen_texture_query_methods_lower_to_crossgl_queries():
 
     assert "ivec2 size = textureSize(tex, uint(lod));" in crossgl
     assert "ivec3 layerSize = textureSize(layers, 1);" in crossgl
-    assert "int levels = textureQueryLevels(tex);" in crossgl
-    assert "int samples = textureSamples(msTex);" in crossgl
+    assert "int levels = uint(textureQueryLevels(tex));" in crossgl
+    assert "int samples = uint(textureSamples(msTex));" in crossgl
     assert ".get_width" not in crossgl
     assert ".get_height" not in crossgl
     assert ".get_array_size" not in crossgl
@@ -11521,9 +11521,8 @@ def test_metal_target_uses_native_narrow_storage_for_explicit_as_type(tmp_path):
             }
             """))
 
-    assert "half unpack(uint value)" in metal
-    assert "return as_type<half>(ushort(value));" in metal
-    assert "as_type<half>(uint(value))" not in metal
+    assert "half unpack(ushort value)" in metal
+    assert "return as_type<half>(value);" in metal
     assert_metal_compute_validates_if_available(
         metal, tmp_path, "metal-narrow-as-type-storage"
     )
@@ -11852,7 +11851,7 @@ def test_metal_target_lowers_local_single_field_parameter_reinterpret_read(tmp_p
             }
             """))
 
-    assert "ByteView read(uint value)" in metal
+    assert "ByteView read(uchar value)" in metal
     assert "return ByteView{uchar(value)};" in metal
     assert "reinterpret" not in metal
     assert "PointerReinterpretNode" not in metal
@@ -11879,22 +11878,16 @@ def test_metal_target_lowers_local_single_field_parameter_reinterpret_read(tmp_p
     ],
     ids=("multiple-fields", "mismatched-field", "pointer-escape"),
 )
-def test_metal_target_rejects_unproven_local_single_field_reinterpret_views(
-    members, body
-):
-    ast = parse_crossgl(f"""
+def test_metal_target_keeps_the_view_of_a_narrow_local(members, body):
+    # ``value`` has the bytes of the source, so the pointer cast means the same in Metal output.
+    metal = MetalCodeGen().generate(parse_crossgl(f"""
         shader main {{
             struct ByteView {{ {members} }}
             ByteView read(uint8 value) {{ {body} }}
         }}
-        """)
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        MetalCodeGen().generate(ast)
-    error = exc_info.value
-    assert error.target_backend == "metal"
-    assert error.target_type == "ByteView"
-    # ``value`` is a ``uint`` parameter in Metal output, so its bytes are not the source's.
-    assert error.reason == "source-storage-widened"
+        """))
+    assert "ByteView read(uchar value)" in metal
+    assert "reinterpret_cast<thread ByteView*>(&value)" in metal
 
 
 def test_metal_target_views_narrow_local_through_a_record(tmp_path):

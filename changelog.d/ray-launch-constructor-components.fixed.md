@@ -1,1 +1,0 @@
-Metal ray shaders now select the leading components when converting a launch index or launch size to a scalar or a shorter vector. This also handles arithmetic on launch coordinates before conversion.

@@ -138,6 +138,15 @@ class HLSL(Dialect):
         "    float4 color : read(caller) : write(anyhit, closesthit);",
         "};",
     )
+    # CallShader forwards the incoming payload and returns the modified
+    # value. Preserve the caller's input across any-hit and let the caller
+    # read the result of either closest-hit or miss.
+    _FORWARDED_PAYLOAD = (
+        "struct [raypayload] Payload",
+        "{",
+        "    float4 color : read(caller, closesthit, miss, anyhit) : write(caller, closesthit, miss, anyhit);",
+        "};",
+    )
     _HIT_PARAMETERS = (
         "inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes"
     )
@@ -148,8 +157,11 @@ class HLSL(Dialect):
         hit = stage in ("any-hit", "closest-hit")
         # A ray-generation probe that traces declares its payload as a local.
         traced = parts.get("traced", False)
+        payload = (
+            self._FORWARDED_PAYLOAD if parts.get("forwards_payload") else self._PAYLOAD
+        )
         lines = [
-            *(self._PAYLOAD if hit or traced else ()),
+            *(payload if hit or traced else ()),
             *self._globals(buffers, parts),
             f'[shader("{RAYTRACING_STAGES[stage]}")]',
             f"void main({self._HIT_PARAMETERS if hit else ''}) {{",

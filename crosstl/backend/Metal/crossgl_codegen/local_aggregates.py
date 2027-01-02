@@ -545,10 +545,13 @@ class MetalLocalAggregateMixin:
         )
         # Struct aliases remain uninlined, but scoped static-member references
         # need their concrete owner to resolve constants and backing globals.
+        if self._local_enum_owner(alias_type) is not None:
+            alias_type = self.local_struct_type_aliases[alias_type]
         self.local_struct_type_aliases[name] = alias_type
         record_block_local_struct_alias(self, name)
         if (
-            self.wide_vector_type_info(
+            self._local_enum_owner(name) is not None
+            or self.wide_vector_type_info(
                 alias_type, getattr(alias, "source_location", None)
             )
             is not None
@@ -605,6 +608,17 @@ class MetalLocalAggregateMixin:
         self.type_alias_qualifiers[name] = alias_qualifiers
         self.local_type_alias_names.add(name)
 
+    def _local_enum_owner(self, name):
+        """The enum behind a local alias whose name an import can hide."""
+        if (
+            getattr(self, "_block_owners", None)
+            and name in self.local_struct_type_aliases
+        ):
+            owner = self.local_struct_type_aliases[name].rsplit("::", 1)[-1]
+            if owner in self._block_aliases and owner in self.metal_enum_storage_types:
+                return owner
+        return None
+
     def resolve_local_type_aliases(self, metal_type):
         """Resolve concrete body-local aliases inside a Metal type expression."""
         if metal_type is None:
@@ -613,21 +627,39 @@ class MetalLocalAggregateMixin:
         original = str(metal_type).strip()
         if not self.local_type_alias_names:
             return original
-        base, suffix = alias_declarator(original)
+        return self._bind_alias_names(original, self.local_type_alias_names)
 
-        if base in self.local_type_alias_names:
-            return f"{self.resolve_type_alias(base)}{suffix}"
+    def _bind_alias_names(self, original, names):
+        """Resolve the given aliases, including element types inside Metal arrays."""
+        base, suffix = alias_declarator(original)
+        if base in names:
+            bound = self.resolve_type_alias(base)
+            if names is not self.local_type_alias_names and bound == base:
+                bound = self._bound_aggregate_owner(base) or base
+            return f"{bound}{suffix}"
 
         generic_base, generic_args = self.generic_type_parts(base)
         if not generic_base or not generic_args:
             return original
-        resolved_args = [self.resolve_local_type_aliases(arg) for arg in generic_args]
-        if resolved_args == generic_args:
+        resolved_args = [self._bind_alias_names(arg, names) for arg in generic_args]
+        if resolved_args == generic_args and generic_base not in names:
             return original
-        return f"{generic_base}<{', '.join(resolved_args)}>{suffix}"
+        result = f"{generic_base}<{', '.join(resolved_args)}>"
+        if generic_base in names:
+            result = self.resolve_type_alias(result)
+        return f"{result}{suffix}"
+
+    def _declared_enum_storage(self, enum):
+        """A storage alias names the type visible at the enum declaration."""
+        storage = getattr(enum, "underlying_type", None)
+        if storage and getattr(enum, "namespace", None):
+            binding = self.scalar_alias_binding(storage, context=enum)
+            if binding is not None:
+                return binding[0]
+        return storage
 
     def register_metal_enum_arithmetic_contract(self, enum):
-        arithmetic_type = getattr(enum, "underlying_type", None) or "int"
+        arithmetic_type = self._declared_enum_storage(enum) or "int"
         enum_name = getattr(enum, "name", None)
         if enum_name:
             self.metal_enum_storage_types[self.normalized_metal_type(enum_name)] = (
@@ -655,7 +687,7 @@ class MetalLocalAggregateMixin:
 
     def enum_storage_suffix(self, enum):
         """`` : type`` for an enumeration that is stored as another type than ``int``, which CrossGL assumes."""
-        storage = getattr(enum, "underlying_type", None)
+        storage = self._declared_enum_storage(enum)
         if not storage:
             return ""
         storage = self.map_type(storage)

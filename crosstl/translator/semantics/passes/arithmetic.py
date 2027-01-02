@@ -36,7 +36,6 @@ from ..narrow_arithmetic import wrap_narrow_arithmetic
 from ..overload_arguments import convert_overload_arguments
 from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import rename_small_overloads, rename_wide_overloads
-from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
 from ..resource_shadows import rename_resource_shadows
@@ -44,8 +43,8 @@ from ..rule_table import source_families
 from ..sign_results import write_sign_results
 from ..slang_wide_comparisons import compare_wide_constants
 from ..small_float_conversions import write_small_float_conversions
+from ..software_doubles import compute_doubles_in_integers
 from ..spirv_instructions import refuse_spirv_instructions
-from ..subgroup_rotations import lower_wave_rotations
 from ..threadgroup_memory import place_threadgroup_memory
 from ..transposed_products import multiply_before_transposing
 from ..unroll_sizes import limit_unrolling
@@ -53,10 +52,10 @@ from ..unsigned_promotion import promote_unsigned_operands
 from ..unwritten_references import pass_unwritten_references_by_value
 from ..warp import WARP_INTRINSICS, legalize_cuda_warp_intrinsics
 from ..warp_barrier_checks import check_warp_barriers
+from ..wave_operation_helpers import lower_wave_helpers
 from ..webgl_bit_functions import lower_webgl_bit_functions
 from ..webgl_nested_arrays import wrap_nested_arrays
 from ..wide_integers import legalize_wide_integers
-from ..wide_lane_moves import move_wide_lanes_as_words
 from ..wide_switches import lower_wide_switches
 
 __all__ = ["run"]
@@ -75,14 +74,12 @@ def run(program, report, entry_point=None) -> None:
             # The emulation's arrays are workgroup memory, which rust-gpu takes as arguments of the entry point.
             place_threadgroup_memory(program, report.target)
     if report.may_use_part(*WAVE_WORDS):
-        lower_partitioned_wave_operations(program, report.target)
-        lower_wave_rotations(program, report.target)
-        move_wide_lanes_as_words(program, report.target)
+        lower_wave_helpers(program, report.target)
     widen_mixed_operands(program)
     write_compound_conversions(program, report.source, report.target)
     promote_unsigned_operands(program, report.source, report.target)
     narrow_double_arithmetic(program, report.target)
-    if report.may_use_part("half", "f16", "float16"):
+    if report.target != "metal" and report.may_use_part("half", "f16", "float16"):
         write_small_float_conversions(program, report.target)
     convert_overloaded_arguments(program, report.target, report.source)
     convert_overload_arguments(program, report.target)
@@ -124,6 +121,10 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(("sign",)):
         write_sign_results(program, report.target)
     lower_wide_switches(program, report.target)
+    if report.may_use_part("double", "f64", "dvec", "dmat"):
+        if copies_doubles:
+            copy_double_words(program, report.source)
+        compute_doubles_in_integers(program, report.target, report.source)
     legalize_wide_integers(program, report.target)
     lower_webgl_bit_functions(program, report.target)
     legalize_bool_storage(program, report.source, report.target)
@@ -147,5 +148,3 @@ def run(program, report, entry_point=None) -> None:
     rename_resource_shadows(program, report.target)
     pass_unwritten_references_by_value(program, report.target)
     preserve_integer_reciprocals(program, report)
-    if copies_doubles:
-        copy_double_words(program, report.source)

@@ -77,12 +77,22 @@ def test_constants_computed_from_enumerators(tmp_path, suffix, target):
     assert values == [-1.0, 3.5, 7.0, 12.0, 8.0, 8.0]
 
 
-def test_spirv_refuses_a_global_value_that_is_no_constant():
-    """The generator left such a variable without its value; ``translate`` stores it in the entry point instead."""
+def _spirv(value):
+    """What the generator alone writes for a global variable; ``translate`` stores such values in the entry point."""
     program = Parser(Lexer("""shader S {
       static float a = 1.0;
-      static float b = a + 1.0;
+      static float b = VALUE;
       compute { layout(local_size_x = 1) in; void main() { a = b; } }
-    }""").tokens).parse()
+    }""".replace("VALUE", value)).tokens).parse()
+    return VulkanSPIRVCodeGen().generate(program)
+
+
+def test_spirv_computes_a_global_value_at_the_start_of_the_entry():
+    lines = [line for line in _spirv("a + 1.0").splitlines() if "%" in line]
+    entry = "\n".join(lines[-12:])
+    assert entry.index("OpFAdd") < entry.index("OpStore") < entry.rindex("OpStore")
+
+
+def test_spirv_refuses_a_global_value_that_does_not_exist():
     with pytest.raises(SpirvLoweringRefused, match="b has an initializer that is not"):
-        VulkanSPIRVCodeGen().generate(program)
+        _spirv("float(1 / 0)")

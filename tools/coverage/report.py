@@ -22,6 +22,7 @@ the reference but withheld the unsafe translation. Only actual comparisons contr
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import re
 import subprocess
@@ -38,6 +39,7 @@ from . import (
     spirv_fallback,
     upstream,
     validators,
+    wgsl_samples,
 )
 from .features import metal
 from .model import DIRECTIONS, OUTCOMES, PAIR, Result, Score
@@ -128,20 +130,87 @@ def _score(group: list[Result]) -> dict:
     }
 
 
+def _sample_draw_interrupted(entry: dict, feature: dict) -> bool:
+    """A WGSL sampling draw may stop after both original programs passed."""
+    reasons = feature.get("unrun")
+    return (
+        entry.get("language") == "wgsl"
+        and not entry.get("source")
+        and not entry.get("target")
+        and entry.get("direction") in DIRECTIONS
+        and feature.get("outcome") == "supported"
+        and feature.get("category") == "function"
+        and feature.get("name") in wgsl_samples.PROBES
+        and not feature.get("detail")
+        and not feature.get("validation_target")
+        and not feature.get("withheld")
+        and isinstance(reasons, list)
+        and len(reasons) == 1
+        and isinstance(reasons[0], str)
+        and reasons[0].startswith(
+            f"could not verify native {wgsl_samples.LABEL} draw: "
+        )
+    )
+
+
 def timed_out(entry: dict, feature: dict) -> str:
-    """The checker with no verdict, independent of the reported score and diagnostic text."""
+    """Return the interrupted checker only when its typed timeout fits the probe."""
     tool = feature.get("validation_timeout")
+    # A WGSL result keeps Naga as the family checker even when Tint timed out.
+    family = validators.TOOLS.get(entry.get("target") or entry.get("language"))
     if (
         tool
-        and tool == validators.TOOLS.get(entry.get("target") or entry.get("language"))
-        and feature.get("validator", entry.get("validator", tool)) == tool
-        and feature.get("outcome") in ("untested", "wrong")
+        and (tool == family or (family == "naga" and tool == "tint"))
+        and feature.get("validator", entry.get("validator", family)) == family
+        and (
+            feature.get("outcome") in ("untested", "wrong")
+            or _sample_draw_interrupted(entry, feature)
+        )
         and not any(
             feature.get(key)
             for key in ("runtime", "runtime_failures", "linked", "rejected")
         )
     ):
         return tool
+    return ""
+
+
+def _validation_target(result: Result) -> str:
+    """The compiler target of the validated probe, independent of its runtime."""
+    feature = result.feature
+    if (
+        (result.into or feature.language) == "wgsl"
+        and result.validator == "naga"
+        and result.outcome == "supported"
+        and result.tint_checked
+        and not result.validation_timeout
+    ):
+        return "tint"
+    if result.into or result.direction not in DIRECTIONS:
+        return ""
+    if (
+        feature.language == "slang"
+        and result.validator == "slangc"
+        and result.outcome == "supported"
+        and feature.target in validators.SLANG_SOURCE_TARGETS
+    ):
+        return feature.target
+    # The preview is a different executable. Both DXC versions use the same
+    # family name in the row counts and compiler timeout field.
+    if (
+        feature.language == "hlsl"
+        and feature.target == validators.HLSL_PREVIEW
+        and feature.category in ("function", "method")
+        and (
+            (result.outcome == "supported" and result.validator == "dxc")
+            or (
+                result.outcome in ("untested", "wrong")
+                and result.validation_timeout == "dxc"
+                and result.validator in ("", "dxc")
+            )
+        )
+    ):
+        return feature.target
     return ""
 
 
@@ -158,15 +227,9 @@ def _verdict(result: Result) -> dict:
             else {}
         ),
         **({"rust_profile": result.rust_profile} if result.rust_profile else {}),
-        # Slang's alternate source targets pass a second compiler. Keep the
-        # static profile distinct from any runtime attempted on the row.
         **(
-            {"validation_target": result.feature.target}
-            if not result.into
-            and language == "slang"
-            and result.validator == "slangc"
-            and result.outcome == "supported"
-            and result.feature.target in validators.SLANG_SOURCE_TARGETS
+            {"validation_target": target}
+            if (target := _validation_target(result))
             else {}
         ),
         **(
@@ -866,6 +929,8 @@ def _linked(
     directory: Path,
     pattern: re.Pattern = FEATURE_FILE,
     owners: tuple[str, str] = ("language", "direction"),
+    *,
+    expected_sha256: str | None = None,
 ) -> dict:
     """``entry``, a backend or a matrix cell, with the rows of the feature file it names, read from ``directory``.
 
@@ -878,7 +943,13 @@ def _linked(
     path = (base / name).resolve()
     if not path.is_relative_to(base):
         raise ValueError(f"{name} leads outside {directory}")
-    stored = json.loads(path.read_text(encoding="utf-8"))
+    raw = path.read_bytes()
+    if (
+        expected_sha256 is not None
+        and hashlib.sha256(raw).hexdigest() != expected_sha256
+    ):
+        raise ValueError(f"{name} changed after collection")
+    stored = json.loads(raw.decode("utf-8"))
     owner = tuple(stored.get(field) for field in owners)
     if owner != tuple(entry.get(field) for field in owners):
         raise ValueError(f"{name} holds the features of {owner[0]} {owner[1]}")

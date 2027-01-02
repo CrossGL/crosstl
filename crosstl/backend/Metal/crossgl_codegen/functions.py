@@ -542,6 +542,22 @@ class MetalFunctionMixin:
             return False
 
     def generate_function_body(self, body, indent=0, is_main=False):
+        if not getattr(self, "_block_aliases", None):
+            return self._render_function_body(body, indent, is_main)
+        previous = self._alias_use
+        try:
+            return self._render_function_body(
+                self._statements_at_use(body), indent, is_main
+            )
+        finally:
+            self._alias_use = previous
+
+    def _statements_at_use(self, body):
+        for stmt in body:
+            self._enter_namespace_import(stmt)
+            yield stmt
+
+    def _render_function_body(self, body, indent, is_main):
         code = ""
         for stmt in map(without_threadgroup_zero, body):
             code += "    " * indent
@@ -690,6 +706,9 @@ class MetalFunctionMixin:
                                     getattr(stmt, "source_location", None),
                                 )
                                 is not None
+                                or self.is_braced_matrix(
+                                    stmt.value, self.current_function_return_type
+                                )
                                 or isinstance(stmt.value, ArrayAccessNode)
                                 or self.binary16_widening_profile is not None
                                 or "return" in self.binary32_boolean_conversion_profile

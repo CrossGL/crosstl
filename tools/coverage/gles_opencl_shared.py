@@ -6,6 +6,9 @@ import re
 
 from . import gles_opencl_calls as calls
 from . import gles_shared
+from .model import DirectCompute
+
+MISMATCH = "native OpenCL shared-memory result differs from the expected output"
 
 GROUPS = {
     "shared-memory": "StorageClass.Workgroup OpControlBarrier",
@@ -192,3 +195,55 @@ def safe(source, name, language, wide, template, *, native=False):
         before_store + "}",
         expected[:-1] + clobber,
     )
+
+
+def checked(name, group):
+    return isinstance(name, str) and name in GROUPS and group == GROUPS[name]
+
+
+def _kernel(source, name, wide, entry):
+    operand = "float* fin" if input_name(name, wide) == "fin" else "int* iin"
+    header = (
+        f"__kernel __attribute__((reqd_work_group_size({2 if wide else 1}, 1, 1))) "
+        f"void {entry}(__global {operand}, __global float* outp) {{"
+    )
+    # The loop has one fence before the peer read and one before the next write.
+    barriers = 2 if name == "barrier-in-loop" else 1
+    return (
+        isinstance(source, str)
+        and header in source
+        and source.count("__kernel") == 1
+        and source.count("barrier(CLK_LOCAL_MEM_FENCE") == barriers
+    )
+
+
+def accepts(row, _kernel_pattern):
+    """Keep both Clang-checked reference programs and verify each access schedule."""
+    f, direct = row.feature, row.direct
+    if (
+        not checked(f.name, f.group)
+        or not calls.direct_profile(row, "compute")
+        or not direct
+        or not direct.companion
+        or len(direct.companion) != 2
+        or not direct.target_templates
+        or len(direct.target_templates) != 2
+        or direct != DirectCompute(
+            f,
+            row.sources[0],
+            direct.companion,
+            target_templates=direct.target_templates,
+        )
+    ):
+        return False
+    entry = "probe" if row.direction == "input" else "compute_main"
+    for wide, (native, translated) in ((False, row.sources), (True, direct.companion)):
+        template = direct.target_templates[int(wide)]
+        if not (
+            _kernel(native, f.name, wide, "probe")
+            and _kernel(translated, f.name, wide, entry)
+            and safe(native, f.name, "opencl", wide, template, native=True)
+            and safe(translated, f.name, "opencl", wide, template)
+        ):
+            return False
+    return True

@@ -1,1 +1,0 @@
-- Metal now passes a buffer named `output` only once to ray intersection helpers. GLSL and CrossGL shaders using that name could produce a duplicate parameter and fail to compile.

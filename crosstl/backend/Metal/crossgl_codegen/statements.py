@@ -917,6 +917,11 @@ class MetalStatementMixin:
             expected_type, arguments, is_main, location, receiver_address_space
         )
 
+    def is_braced_matrix(self, value, metal_type):
+        return isinstance(value, InitializerListNode) and (
+            self.metal_matrix_type_parts(metal_type) is not None
+        )
+
     def is_pointer(self, metal_type):
         return bool(metal_type) and (
             self.pointer_element_type(self.resolve_type_alias(metal_type)) is not None
@@ -1106,6 +1111,7 @@ class MetalStatementMixin:
 
     def generate_switch_statement(self, node, indent, is_main):
         expression = self.generate_expression(node.expression, is_main)
+        previous_use = getattr(self, "_alias_use", None)
         previous_variable_types = self.current_variable_types
         previous_variable_type_qualifiers = self.current_variable_type_qualifiers
         previous_storage_texture_names = self.current_storage_texture_names
@@ -1133,6 +1139,7 @@ class MetalStatementMixin:
             # The parser keeps each clause's own jumps, so a clause without one
             # still falls through into the next.
             for value, statements in ordered_switch_clauses(node):
+                self._enter_namespace_import(value)
                 label = (
                     "default"
                     if value is None
@@ -1145,6 +1152,7 @@ class MetalStatementMixin:
             return code
         finally:
             self.restore_identifier_scope(names)
+            self._alias_use = previous_use
             self.current_variable_types = previous_variable_types
             self.current_variable_type_qualifiers = previous_variable_type_qualifiers
             self.current_storage_texture_names = previous_storage_texture_names

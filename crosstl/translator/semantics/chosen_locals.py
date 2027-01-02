@@ -31,6 +31,7 @@ A program that uses such a pointer in another way keeps it, for the generators t
 from __future__ import annotations
 
 import copy
+from itertools import pairwise
 from typing import NamedTuple
 
 from .. import ast as A
@@ -42,6 +43,7 @@ from ..codegen.generic_pointer_spaces import (
 from .declaration_scopes import FreshNames, ScopedRenamer, _repeats, read_names
 from .hub_types import call_name, iter_structs
 from .memory_places import (
+    _WORKGROUP,
     TypeTable,
     array_elements,
     is_null_pointer,
@@ -108,9 +110,13 @@ def _is_step(node):
 
 
 class _Function:
-    """The local variables and pointers of ``function``, and what each pointer is given."""
+    """The local variables and pointers of ``function``, and what each pointer is given.
 
-    def __init__(self, function):
+    Without ``workgroup``, variables in workgroup memory are left out: :mod:`.memory_pointers` writes the pointers into
+    them.
+    """
+
+    def __init__(self, function, workgroup=True):
         self.function = function
         self.pointers, self.variables, self.given = {}, {}, {}
         self.arrays = set()  # The pointers that are arrays of pointers.
@@ -138,7 +144,9 @@ class _Function:
                 if pointer_array(node) is not None:
                     self._add_array(node)
                 elif pointee is None:
-                    self.variables[node.name] = node
+                    qualifiers = {str(name).lower() for name in node.qualifiers or []}
+                    if workgroup or not _WORKGROUP & qualifiers:
+                        self.variables[node.name] = node
                 else:
                     self.pointers[node.name] = pointee
                     self.given.setdefault(node.name, [])
@@ -153,6 +161,51 @@ class _Function:
         self.calls = [
             node for node in self.nodes if isinstance(node, A.FunctionCallNode)
         ]
+        if self.assigned:
+            self._forget_overwritten()
+
+    def _forget_overwritten(self):
+        """After inlining, ``T* p = &a; p = &b.x;`` needs only the address of the member.
+
+        Only drop a plain address that the next statement replaces unconditionally.
+        A branch, an intervening use, a subscript or a dereference may observe the old pointer.
+        """
+        for block in self.nodes:
+            if not isinstance(block, A.BlockNode):
+                continue
+            for local, stmt in pairwise(block.statements or ()):
+                if not (
+                    isinstance(local, A.VariableNode)
+                    and local.name in self.assigned
+                    and pointee_type(local, "var_type") is not None
+                    and not set(local.qualifiers or ()) - _OWN_QUALIFIERS
+                    and _is_address(local.initial_value)
+                    and isinstance(local.initial_value.operand, A.IdentifierNode)
+                ):
+                    continue
+                store = (
+                    stmt.expression
+                    if isinstance(stmt, A.ExpressionStatementNode)
+                    else stmt
+                )
+                if not (
+                    isinstance(store, A.AssignmentNode)
+                    and store.operator == "="
+                    and isinstance(store.target, A.IdentifierNode)
+                    and store.target.name == local.name
+                    and _is_address(store.value)
+                ):
+                    continue
+                base = store.value.operand
+                while isinstance(base, A.MemberAccessNode):
+                    base = base.object_expr
+                if isinstance(base, A.IdentifierNode) and base.name != local.name:
+                    self.given[local.name] = [
+                        expr
+                        for expr in self.given[local.name]
+                        if expr is not local.initial_value
+                    ]
+                    local.initial_value = None
 
     def _add_array(self, node):
         """Add ``node``, a local array of pointers."""
@@ -182,6 +235,32 @@ class _Function:
             name = getattr(node.array_expr, "name", None)
             return name if name in self.arrays else None
         return node.name if isinstance(node, A.IdentifierNode) else None
+
+    def is_pointer_name(self, node):
+        return isinstance(node, A.IdentifierNode) and (
+            node.name in self.pointers or self.parameters.get(node.name) is not None
+        )
+
+    def tests_pointer(self):
+        """Could the writer simplify a pointer test without gathering any arrays?"""
+        for node in self.nodes:
+            if isinstance(node, (A.FunctionNode, A.LambdaNode)):
+                return True  # The walk stops at a nested function.
+            if isinstance(node, _CONDITIONS):
+                if self.is_pointer_name(node.condition):
+                    return True
+            elif isinstance(node, A.UnaryOpNode) and node.operator == "!":
+                if self.is_pointer_name(node.operand):
+                    return True
+            elif isinstance(node, A.BinaryOpNode) and node.operator in (
+                "&&",
+                "||",
+                "==",
+                "!=",
+            ):
+                if self.is_pointer_name(node.left) or self.is_pointer_name(node.right):
+                    return True
+        return False
 
     def pointer_arguments(self, node):
         """``(parameter, argument)`` of each pointer that the call ``node`` passes to this function."""
@@ -296,7 +375,7 @@ class _Program:
         nodes = [node for functions in self.by_name.values() for node in functions]
         for node in nodes:
             if isinstance(getattr(node, "body", None), A.BlockNode):
-                self.functions[id(node)] = _Function(node)
+                self.functions[id(node)] = _Function(node, workgroup=False)
         functions = self.functions.values()
         if not any(f.pointers or any(f.parameters.values()) for f in functions):
             return
@@ -309,7 +388,7 @@ class _Program:
             self.names = FreshNames(self.program)
             for key, function in list(self.functions.items()):
                 if self.classes[key] and self._separate_names(function):
-                    self.functions[key] = _Function(function.function)
+                    self.functions[key] = _Function(function.function, workgroup=False)
             self.classes = {}
             self._needed()
             self._write()
@@ -321,7 +400,28 @@ class _Program:
         needed = [
             bool(self.classes_of(function)) for function in self.functions.values()
         ]
-        return any(needed) or self.gets_null
+        return any(needed) or (self.gets_null and self._writes_nulls())
+
+    def _writes_nulls(self):
+        """A local pointer can start at null and receive a tile address before the call.
+
+        With no groups to index, only a direct null argument can start a
+        new specialization. Keep the writer for pointer tests as well.
+        """
+        for function in self.functions.values():
+            if function.tests_pointer():
+                return True
+            for call in function.calls:
+                callee = self.called(call)
+                if callee is None:
+                    continue
+                if len(call.arguments or []) != len(callee.parameters):
+                    return True
+                if any(
+                    is_null_pointer(arg) for _, arg in callee.pointer_arguments(call)
+                ):
+                    return True
+        return False
 
     # The parameters -------------------------------------------------------------------------------------------
     def called(self, node):
@@ -532,12 +632,21 @@ class _Program:
         return self.instances[key]
 
     def _replace(self, written):
+        # Group the different forms of a function in the order they
+        # appear in written. Calls can select several array shapes.
+        forms = {}
+        for key in written:
+            forms.setdefault(key[0], []).append(key)
+        plain = _Signature()
         for functions in self._function_lists():
             for node in list(functions):
-                forms = [key for key in written if key[0] == id(node)]
-                place = next(i for i, item in enumerate(functions) if item is node)
+                keys = forms.get(id(node))
+                # A lone ordinary function keeps its place. It gets its
+                # body below, along with stage entries outside these lists.
+                if not keys or (len(keys) == 1 and keys[0][1] == plain):
+                    continue
                 new = []
-                for key in forms:
+                for key in keys:
                     body, parameters = written[key]
                     form = node
                     if key[1].slots:
@@ -546,12 +655,12 @@ class _Program:
                     new.append((form, body, parameters))
                 for form, body, parameters in new:
                     form.body, form.parameters = body, parameters
-                if forms:
-                    functions[place : place + 1] = [form for form, _b, _p in new]
+                place = next(i for i, item in enumerate(functions) if item is node)
+                functions[place : place + 1] = [form for form, _b, _p in new]
         for node in program_function_nodes(self.program):
-            for key, (body, parameters) in written.items():
-                if key == (id(node), _Signature()):
-                    node.body, node.parameters = body, parameters
+            parts = written.get((id(node), plain))
+            if parts is not None:
+                node.body, node.parameters = parts
 
     def _function_lists(self):
         yield self.program.functions
@@ -670,8 +779,9 @@ class _Writer:
         for statements, block in self.spliced:
             place = next(i for i, item in enumerate(statements) if item is block)
             statements[place : place + 1] = block.statements
-        used = read_names(body)
-        body.statements[0:0] = [node for node in self.declared if node.name in used]
+        if self.declared:
+            used = read_names(body)
+            body.statements[0:0] = [node for node in self.declared if node.name in used]
         return body, self.parameters
 
     # Pointers -------------------------------------------------------------------------------------------------
@@ -804,10 +914,7 @@ class _Writer:
         """Whether ``node`` is a pointer that this program may write."""
         if self.group(node) is not None:
             return True
-        return isinstance(node, A.IdentifierNode) and (
-            node.name in self.function.pointers
-            or self.function.parameters.get(node.name) is not None
-        )
+        return self.function.is_pointer_name(node)
 
     def _value(self, node):
         """``node`` written as a value; its children are written in place."""

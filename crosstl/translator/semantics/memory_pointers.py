@@ -27,14 +27,17 @@ has no pointer arithmetic, so those outputs refused such kernels or wrote types 
   also write some of these pointers themselves, and take this form for the programs they refuse
   (:mod:`.word_view_fallback`).
 
-A pointer that may point into two memories, or that is returned, stored or tested for null, has no such form. The
-program is then left as it is, for the generators to refuse.
+- A buffer or workgroup pointer that may point into two memories or be null, such as the cursor of a linked list, is
+  the number of the memory, 0 for null, the byte it starts at and an index.
+
+A pointer that is stored in memory, or used in a way that has no such form, leaves the program as it is, for the
+generators to refuse.
 """
 
 from __future__ import annotations
 
 import copy
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import replace
 from functools import cached_property
 from typing import NamedTuple
@@ -44,6 +47,7 @@ from ..codegen.generic_pointer_spaces import function_body_nodes, program_functi
 from ..codegen.hlsl_entry_arguments import (
     ENTRY_ARGUMENT_ANNOTATION,
     GRAPHICS_ARGUMENT_ANNOTATION,
+    GRAPHICS_ENTRIES_ANNOTATION,
     rename_entry_arguments,
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
@@ -53,10 +57,11 @@ from ..codegen.union_layout import (
     union_size,
     valid_union_lane_layout,
 )
+from .argument_conditions import keep_argument_condition
 from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
-from .declaration_scopes import separate_pointer_names
+from .declaration_scopes import FreeReads, FreshNames, separate_pointer_names
 from .descriptor_array_views import untraced_view
 from .float_atomics import floats_need_words
 from .host_threadgroup_memory import EXTENT_MACROS, declare_macro_sized_memory
@@ -94,7 +99,7 @@ from .memory_places import (
 )
 from .memory_pointer_arrays import index_pointer_arrays, is_pointer_array
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
-from .memory_pointer_views import local_words
+from .memory_pointer_views import _UnnamedBuffers, local_words
 from .memory_view_constants import constant_words
 from .memory_view_unions import drop_unused_unions
 from .memory_views import (
@@ -118,6 +123,7 @@ from .pointer_addresses import (
     leave_addresses,
     refuse_addresses,
 )
+from .pointer_comparisons import compares_pointers
 from .reference_targets import aim_references
 from .rewrite import child_slot_list, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
@@ -184,6 +190,8 @@ class _NeedsLocal(Exception):
 
 
 # What an attempt can find that the next one has to do differently.
+# Keep the request, but detach its traceback when collecting it. Otherwise
+# the failed writer and its partially rewritten functions stay alive with it.
 _NEEDS = (_NeedsView, _OneOfSeveral, _NeedsLocal, _WordsNeeded, _NeedsGlobal)
 
 
@@ -312,10 +320,12 @@ class PointerLowering:
         for info in self.functions:
             self.by_name.setdefault(info.function.name, []).append(info)
         self.instances, self._by_key, self._region = [], {}, {}
+        self._instantiated = set()
+        self._entry_count = sum(info.entry for info in self.functions)
         self.most_instances = max(
             _MAX_INSTANCES,
             _MAX_INSTANCES_PER_FUNCTION * len(self.functions),
-            _MAX_INSTANCES_PER_ENTRY * sum(info.entry for info in self.functions),
+            _MAX_INSTANCES_PER_ENTRY * self._entry_count,
         )
         self.index_definitions = {}  # Slot -> the terms each definition gives it.
         self.moved = set()  # Slots a step changes.
@@ -365,7 +375,7 @@ class PointerLowering:
             try:
                 self.settle(instance)
             except _NEEDS as needed:
-                needs.append(needed)
+                needs.append(needed.with_traceback(None))
             except (_Unlowerable, _PointerFormError, _ViewError) as refusal:
                 refused = refused or refusal
         if needs:
@@ -373,11 +383,11 @@ class PointerLowering:
         if refused:
             raise refused
         for info in self.functions:
-            if any(instance.info is info for instance in self.instances):
+            if id(info) in self._instantiated:
                 continue
             if not {"pointer", "handle"} & set(info.kinds.values()):
                 self.settle(self.instance(info, {}, {}))
-            elif not any(other.entry for other in self.functions):
+            elif not self._entry_count:
                 # Nothing says what a library function's pointers point into.
                 raise _Unlowerable(info.function.name)
         self._find_zero_slots()
@@ -428,7 +438,7 @@ class PointerLowering:
             try:
                 InstanceWriter(probe, instance, probe.views.names).function()
             except _NeedsGlobal as needed:
-                needs.append(needed)
+                needs.append(needed.with_traceback(None))
             except (_Unlowerable, _PointerFormError, _ViewError, *_NEEDS):
                 return
             else:
@@ -445,6 +455,9 @@ class PointerLowering:
             found = Instance(len(self.instances), info, bindings, types)
             self._by_key[key] = found
             self.instances.append(found)
+            # Settling a fallback instance can discover more callees. Record
+            # the function as soon as any binding for it is instantiated.
+            self._instantiated.add(id(info))
         return found
 
     def settle(self, instance):
@@ -459,9 +472,8 @@ class PointerLowering:
                 if not place.path or place.path[-1][0] != INDEX:
                     raise _Unlowerable(name)
                 self.moved.add(place.path[-1][1][0][1])
-        for node in info.nodes:
-            if isinstance(node, A.FunctionCallNode):
-                self._bind_call(instance, node)
+        for call in info.calls:
+            self._bind_call(instance, call)
 
     def _parameter_place(self, instance, name, binding):
         value_type = instance.types[name]
@@ -513,7 +525,9 @@ class PointerLowering:
                     places[id(value)] = place
                     changed = True
             if not changed:
-                changed = self._settle_null(instance, definitions)
+                changed = self._settle_null(
+                    instance, definitions
+                ) or self._settle_branch(instance, definitions)
         for name, values in definitions.items():
             for value in values:
                 if id(value) not in places:
@@ -523,10 +537,7 @@ class PointerLowering:
                 self._note_indices(instance.places[name], places[id(value)])
         for name in info.pointers:
             if name not in instance.places:
-                if any(
-                    isinstance(node, A.IdentifierNode) and node.name == name
-                    for node in info.nodes
-                ):
+                if name in info.identifiers:
                     raise _Unlowerable(name)
                 instance.dropped.add(name)
 
@@ -538,6 +549,24 @@ class PointerLowering:
             ):
                 instance.places[name] = null_place(instance.info.pointers[name])
                 return True
+        return False
+
+    def _settle_branch(self, instance, definitions):
+        """Point a pointer that waits for itself, ``p = p ? p + 1 : nodes``, where the other branch points; whether
+        there was one."""
+        for name, values in definitions.items():
+            if name in instance.places:
+                continue
+            for value in values:
+                if not isinstance(value, A.TernaryOpNode):
+                    continue
+                for branch in (value.true_expr, value.false_expr):
+                    try:
+                        place = self.defined(instance, name, branch)
+                    except _Unsettled:
+                        continue
+                    self._define(instance, name, place)
+                    return True
         return False
 
     def _pointer_value(self, instance, value):
@@ -633,6 +662,20 @@ class PointerLowering:
         if not place.members:
             which = (("+", self.number(place.root)),)
         return replace(place, root=root, members=members, which=which, derived=True)
+
+    def with_equal_members(self, instance, first, second):
+        """The pointers ``first`` and ``second`` that are compared; one into a memory that the other may point into, as
+        a pointer that may point into the same memories."""
+        sides = [first, second]
+        for index, other in ((0, second), (1, first)):
+            side = sides[index]
+            if (
+                other.members
+                and side.root != other.root
+                and set(_members(side)) <= set(other.members)
+            ):
+                sides[index] = self._one_of(instance, side, other.members)
+        return sides
 
     def number(self, root):
         """The literal that stands for the memory ``root``."""
@@ -771,11 +814,7 @@ class PointerLowering:
             self._region[key] = (
                 name in info.stepped
                 or name in info.definitions
-                or any(
-                    self._changed_by(node, name)
-                    for node in info.nodes
-                    if isinstance(node, A.FunctionCallNode)
-                )
+                or any(self._changed_by(call, name) for call in info.calls)
             )
         return self._region[key]
 
@@ -906,26 +945,28 @@ class PointerLowering:
 
     def has_constant_size(self, value_type):
         """Whether every function can spell the size of the array type ``value_type``."""
+        return self._constant_bound(value_type.size)
 
-        def constant(size):
-            if isinstance(size, A.BinaryOpNode):
-                return constant(size.left) and constant(size.right)
-            if isinstance(size, A.TernaryOpNode):
-                return all(
-                    constant(part)
-                    for part in (size.condition, size.true_expr, size.false_expr)
-                )
-            if isinstance(size, A.IdentifierNode):
-                return (
-                    size.name in self.module_names
-                    or size.name in self.program.annotations.get(EXTENT_MACROS, ())
-                )
-            converted, _ = integer_conversion(size)
-            if converted is not None:
-                return constant(converted)
-            return literal_int(size) is not None
-
-        return constant(value_type.size)
+    def _constant_bound(self, size):
+        # A recursive local function here retains the entire lowering attempt
+        # through its own closure until the next cyclic collection.
+        if isinstance(size, A.BinaryOpNode):
+            return self._constant_bound(size.left) and self._constant_bound(size.right)
+        if isinstance(size, A.TernaryOpNode):
+            return (
+                self._constant_bound(size.condition)
+                and self._constant_bound(size.true_expr)
+                and self._constant_bound(size.false_expr)
+            )
+        if isinstance(size, A.IdentifierNode):
+            return (
+                size.name in self.module_names
+                or size.name in self.program.annotations.get(EXTENT_MACROS, ())
+            )
+        converted, _ = integer_conversion(size)
+        if converted is not None:
+            return self._constant_bound(converted)
+        return literal_int(size) is not None
 
     def _typed(self, instance, root, path):
         binding = instance.bindings.get(root)
@@ -949,9 +990,7 @@ class PointerLowering:
             return self._region[key]
         self._region[key] = False  # A recursive call adds no other use.
         self._region[key] = any(
-            self._moves_at(info, node)
-            for node in info.nodes
-            if isinstance(node, A.IdentifierNode) and node.name == name
+            self._moves_at(info, node) for node in info.identifiers.get(name, ())
         )
         return self._region[key]
 
@@ -1489,11 +1528,10 @@ def _given_members(lowering):
     """The ids of the parameters to which every call passes a member of a structure."""
     given = {}
     for info in lowering.functions:
-        for call in info.nodes:
-            if isinstance(call, A.FunctionCallNode):
-                for callee in lowering.by_name.get(call_name(call), []):
-                    for parameter, argument in zip(callee.parameters, call.arguments):
-                        given.setdefault(id(parameter), []).append(argument)
+        for call in info.calls:
+            for callee in lowering.by_name.get(call_name(call), []):
+                for parameter, argument in zip(callee.parameters, call.arguments):
+                    given.setdefault(id(parameter), []).append(argument)
     return {
         parameter
         for parameter, arguments in given.items()
@@ -1529,9 +1567,7 @@ def _lost_reference(program, target):
             ):
                 return parameter
     for info in lowering.functions:
-        for call in info.nodes:
-            if not isinstance(call, A.FunctionCallNode):
-                continue
+        for call in info.calls:
             for callee in lowering.by_name.get(call_name(call), []):
                 given = {}
                 for parameter, argument in zip(callee.parameters, call.arguments):
@@ -1583,7 +1619,7 @@ def _write(lowering):
                 writer = InstanceWriter(lowering, instance, taken)
                 written[function].append(writer.function())
             except _NEEDS as needed:
-                needs.append(needed)
+                needs.append(needed.with_traceback(None))
     if needs:
         raise _Needs(needs)
 
@@ -1608,10 +1644,12 @@ def declare_entry_resources(program, function, resources):
     compute = resources and _is_compute_entry(program, function)
     for parameter in resources:
         declaration = _global_resource(parameter)
+        keep_argument_condition(parameter, declaration)
         if compute:
             declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
         else:
             declaration.add_annotation(GRAPHICS_ARGUMENT_ANNOTATION, True)
+            declaration.add_annotation(GRAPHICS_ENTRIES_ANNOTATION, (function.name,))
         declarations.append(declaration)
     function.parameters = [p for p in function.parameters if p not in resources]
     return declarations
@@ -1722,15 +1760,26 @@ def _is_view(node):
 
 
 def _point_references(program):
-    """Declare the local references to reinterpreted memory (``S& s = *(S*)p``) as pointers to it."""
+    """Declare local references to reinterpreted memory (``S& s = *(S*)p``) as pointers to it.
+
+    Return the functions that take an address, including addresses this rewrite introduces.
+    Indexing pointer parameters can change the operand of ``&`` but cannot add the operator.
+    """
+    addressed = []
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        nodes = list(function_body_nodes(function))
         declared = {}
-        for node in nodes:
+        takes_address = False
+        for node in function_body_nodes(function):
             if isinstance(node, A.VariableNode):
                 declared.setdefault(node.name, []).append(node)
+            elif (
+                not takes_address
+                and isinstance(node, A.UnaryOpNode)
+                and node.operator == "&"
+            ):
+                takes_address = True
         for name, declarations in declared.items():
             node = declarations[0]
             if (
@@ -1748,6 +1797,10 @@ def _point_references(program):
                     {name: A.UnaryOpNode("*", A.IdentifierNode(name))},
                 )
                 node.initial_value = A.UnaryOpNode("&", node.initial_value)
+                takes_address = True
+        if takes_address:
+            addressed.append(function)
+    return addressed
 
 
 def _opened_unions(program):
@@ -1886,8 +1939,69 @@ def _declare_words(lowering):
             owner.local_functions = [function, *(owner.local_functions or [])]
 
 
+def _move_targets(function, helpers, calls, own=None):
+    """Collect calls and declarations in the same traversal as the potential pointer updates."""
+    for node in function_body_nodes(function):
+        if own is not None and isinstance(node, A.VariableNode):
+            own.add(node.name)
+        if isinstance(node, A.FunctionCallNode):
+            name = call_name(node)
+            calls.add(name)
+            if helpers:
+                for given in helpers.get(name, ()):
+                    for index in given:
+                        if index < len(node.arguments):
+                            yield node.arguments[index]
+        elif isinstance(node, A.AssignmentNode) and isinstance(
+            node.target, A.IdentifierNode
+        ):
+            yield node.target
+        elif (
+            isinstance(node, A.UnaryOpNode)
+            and node.operator in ("++", "--")
+            and isinstance(node.operand, A.IdentifierNode)
+        ):
+            yield node.operand
+
+
+def _captured_moves(function, helpers, calls, candidates, already_moved=()):
+    """Buffers moved here, or read here after a possible move in the caller."""
+    targets = {
+        node
+        for node in _move_targets(function, helpers, calls)
+        if getattr(node, "name", None) in candidates
+    }
+    if not targets and not already_moved:
+        return set()
+    # A local and a real buffer can have the same name in the same function.
+    reads = FreeReads(function, candidates).reads
+    return {
+        name
+        for name, uses in reads.items()
+        if name in already_moved or not targets.isdisjoint(uses)
+    }
+
+
+def _helper_moves(program, entry, entries, helpers, calls, candidates, shadowed):
+    """Find moved buffer positions that reachable helpers need, even under a local shadow."""
+    direct = _captured_moves(entry, helpers, calls, shadowed) if shadowed else set()
+    functions = program_function_nodes(program)
+    by_name = defaultdict(list)
+    for f in functions:
+        if f is not entry:
+            by_name[f.name].append(f)
+
+    moved = set()
+    while calls:
+        for f in by_name.pop(calls.pop(), ()):
+            moved.update(_captured_moves(f, helpers, calls, candidates, direct))
+    if moved and any(f is not entry and _is_entry(f, entries) for f in functions):
+        return set()  # _pass_moved_captures needs one unambiguous entry.
+    return moved
+
+
 def _moved_buffers(program, function, helpers=None, entries=None):
-    """``[(buffer, element type)]`` of the buffers that the entry point ``function`` moves, as in ``src += offset;``.
+    """``[(buffer, element type)]`` of the buffers that the entry or its helpers move, as in ``src += offset;``.
 
     They are its parameters, or the program's buffers that the parameters of a CUDA or OpenCL C kernel became.
 
@@ -1897,30 +2011,45 @@ def _moved_buffers(program, function, helpers=None, entries=None):
         entries = _entry_ids(program)
     if not _is_entry(function, entries) or not getattr(function, "body", None):
         return []
-    moved = set()
-    own = {parameter.name for parameter in function.parameters or []}
-    for node in function_body_nodes(function):
-        if isinstance(node, A.VariableNode):
-            own.add(node.name)
-        target = None
-        if helpers and isinstance(node, A.FunctionCallNode):
-            for given in helpers.get(call_name(node), []):
-                passed = [node.arguments[i] for i in given if i < len(node.arguments)]
-                moved.update(getattr(argument, "name", None) for argument in passed)
-        if isinstance(node, A.AssignmentNode):
-            target = node.target
-        elif isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
-            target = node.operand
-        if isinstance(target, A.IdentifierNode):
-            moved.add(target.name)
-    if not moved:
+    parameters = {parameter.name for parameter in function.parameters or []}
+    own = parameters.copy()
+    calls = set()
+    moved = {
+        getattr(node, "name", None)
+        for node in _move_targets(function, helpers, calls, own)
+    }
+    if not moved and not calls:
         return []
     shared = [*(getattr(program, "global_variables", None) or [])]
     for stage in _stages(program):
         shared.extend(getattr(stage, "local_variables", None) or [])
+    captured = set()
+    if calls and shared and _is_compute_entry(program, function):
+        captures = {
+            v.name
+            for v in shared
+            if v.name not in parameters
+            and (v.name not in moved or v.name in own)
+            and isinstance(v, A.VariableNode)
+            and isinstance(v.var_type, A.PointerType)
+            and storage_buffer(v, "var_type", True)
+        }
+        if captures:
+            captured = _helper_moves(
+                program,
+                function,
+                entries,
+                helpers,
+                calls,
+                captures,
+                captures & own & moved,
+            )
+            moved.update(captured)
+    if not moved:
+        return []
     candidates = [
         *((p, "param_type") for p in function.parameters or []),
-        *((v, "var_type") for v in shared if v.name not in own),
+        *((v, "var_type") for v in shared if v.name not in own or v.name in captured),
     ]
     found = [
         (buffer, storage_buffer(buffer, field, True))
@@ -1968,11 +2097,9 @@ _HOLDERS = {
 }
 
 
-def _index_addressed_loads(program):
-    """Write ``&buffer_load(b, i).member`` as ``&b[i].member``: the address of the element, not of a copy."""
-    for function in program_function_nodes(program):
-        if not isinstance(getattr(function, "body", None), A.BlockNode):
-            continue
+def _index_addressed_loads(functions):
+    """Write ``&buffer_load(b, i).member`` as ``&b[i].member`` in functions that take addresses."""
+    for function in functions:
         for node in list(function_body_nodes(function)):
             if not (isinstance(node, A.UnaryOpNode) and node.operator == "&"):
                 continue
@@ -1988,6 +2115,74 @@ def _index_addressed_loads(program):
                 set_child(holder, field, None, A.ArrayAccessNode(*load.arguments[:2]))
 
 
+def _pass_moved_captures(program, entry, moved, entries, *, check=False):
+    """Give helpers the entry's current pointers to buffers they access by name.
+
+    A moved buffer in the entry becomes a local offset. A helper that still names the
+    global would otherwise use offset zero. Pass the pointer before lowering so that
+    the ordinary call bindings carry its current offset, including through other helpers.
+    """
+    buffers = {b.name: element for b, element in moved if isinstance(b, A.VariableNode)}
+    if not buffers or not _is_compute_entry(program, entry):
+        return False
+    functions = list(dict.fromkeys(program_function_nodes(program)))
+    if any(f is not entry and _is_entry(f, entries) for f in functions):
+        # A shared helper could see different buffer declarations in another entry.
+        return False
+
+    reads = {f: FreeReads(f, buffers).reads for f in functions if f is not entry}
+    if not any(reads.values()):
+        return False
+    # Keep the signatures of overloads consistent, even when only one reads a buffer.
+    needs = defaultdict(set)
+    for f, uses in reads.items():
+        needs[f.name].update(uses)
+    calls = {}
+    callers = defaultdict(set)
+    for f in functions:
+        calls[f] = [
+            node
+            for node in function_body_nodes(f)
+            if isinstance(node, A.FunctionCallNode)
+        ]
+        for call in calls[f]:
+            callers[call_name(call)].add(f.name)
+    pending = [name for name, names in needs.items() if names]
+    while pending:
+        callee = pending.pop()
+        for caller in callers[callee]:
+            added = needs[callee] - needs[caller]
+            if added:
+                needs[caller].update(added)
+                pending.append(caller)
+    if check or not needs[entry.name]:
+        return bool(needs[entry.name])
+
+    fresh = FreshNames(program)
+    # A call inside a shadowed scope must still pass the buffer, and renaming
+    # its offset later must leave the shadow's reads and writes alone.
+    fresh.hide(entry.body, *needs[entry.name])
+    for f in functions:
+        names = {}
+        for buffer in sorted(needs[f.name]):
+            if f is entry:
+                names[buffer] = buffer
+                continue
+            name = names[buffer] = fresh.fresh(f"{buffer}_passed")
+            pointer = A.PointerType(buffers[buffer], address_space="device")
+            # The helper can also move the pointer itself. Ordinary pointer
+            # lowering retains an inout index only when the callee changes it.
+            f.parameters.append(A.ParameterNode(name, pointer, qualifiers=["inout"]))
+            for read in reads[f].get(buffer, ()):
+                read.name = name
+        if names and f is not entry and f.body is not None:
+            _index_buffer_calls(f.body, set(names.values()))
+        for call in calls[f]:
+            for buffer in sorted(needs.get(call_name(call), ())):
+                call.arguments.append(A.IdentifierNode(names[buffer]))
+    return True
+
+
 def _point_moved_buffers(program):
     """Give every buffer parameter that an entry point moves a pointer local, which is moved instead."""
     helpers = _by_reference(program)
@@ -1995,12 +2190,14 @@ def _point_moved_buffers(program):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
+        buffers = _moved_buffers(program, function, helpers, entries)
+        if not buffers:
+            continue
+        _pass_moved_captures(program, function, buffers, entries)
         moved = [
             (buffer.name, A.PointerType(element, address_space="device"))
-            for buffer, element in _moved_buffers(program, function, helpers, entries)
+            for buffer, element in buffers
         ]
-        if not moved:
-            continue
         # When entries share a spelling, keep the original sequence of
         # rewrites. Only distinct names can be substituted simultaneously.
         distinct = len({name for name, _ in moved}) == len(moved)
@@ -2279,9 +2476,9 @@ def lowered_program(work, target, source, blocks=frozenset()):
     if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl", "directx"}:
         shared_arrays = pass_workgroup_arrays(work)
     aim_references(work)
-    _point_references(work)
+    addressed = _point_references(work)
     _index_pointer_parameters(work)
-    _index_addressed_loads(work)
+    _index_addressed_loads(addressed)
     _open_unions(work)
     _point_moved_buffers(work)
     index_pointer_arrays(work)
@@ -2304,10 +2501,10 @@ def lowered_program(work, target, source, blocks=frozenset()):
             except _Needs as needed:
                 needs = needed.needs
             except _NEEDS as needed:
-                needs = [needed]
+                needs = [needed.with_traceback(None)]
             if not attempts.meet(lowering, needs):
                 return None
-        except _Unlowerable:
+        except (_Unlowerable, _UnnamedBuffers):
             if not attempts.pass_buffers:
                 return None
             attempts.pass_buffers = False
@@ -2403,20 +2600,27 @@ def lower_memory_pointers(program, target, source="") -> None:
     if not asked and not any(_is_view(node) for node in program.walk()):
         helpers = _by_reference(program)
         entries = _entry_ids(program)
-        moved = any(
-            _moved_buffers(program, f, helpers, entries)
-            for f in program_function_nodes(program)
-        )
+        moved = False
+        for entry in program_function_nodes(program):
+            buffers = _moved_buffers(program, entry, helpers, entries)
+            if buffers:
+                moved = True
+                break
         pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
-            needed = _copies_shared_references(program, target) or _uses_a_choice(
-                program, target
+            needed = (
+                _copies_shared_references(program, target)
+                or _uses_a_choice(program, target)
+                or moved
+                and _pass_moved_captures(program, entry, buffers, entries, check=True)
             )
         else:
             needed = (
                 opened
                 or moved
                 or any(_reads_a_sum(node) for node in program.walk())
+                or target in _SPIRV_TARGETS
+                and compares_pointers(program)
                 or any(
                     is_pointer_array(getattr(node, "var_type", None))
                     for node in program.walk()

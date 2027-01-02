@@ -375,6 +375,58 @@ jobs:
             ${{ env.CONFORMANCE_OUT }}/*/run.json
             ${{ env.CONFORMANCE_OUT }}/*/results.jsonl
 
+      # Check the same aggregate fixtures with both WGSL compilers on tracking runs only.
+      # Keep these records out of the device scoreboards and retain the matching DXC source checks.
+      - name: Install Naga for WGSL conformance
+        if: &compiler-check ${{ !cancelled() && runner.os == 'Linux' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        uses: ./.github/actions/install-naga
+        with:
+          version: "30.0.1"
+
+      - name: Check HLSL aggregates with Naga and Tint
+        if: *compiler-check
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/webgpu"
+          cp tools/coverage/webgpu/package.json tools/coverage/webgpu/package-lock.json "$RUNNER_TEMP/webgpu/"
+          npm ci --prefix "$RUNNER_TEMP/webgpu" --ignore-scripts --no-audit --no-fund
+          export CROSSTL_COVERAGE_WEBGPU="$RUNNER_TEMP/webgpu/node_modules/webgpu"
+          python -m tests.conformance.runner --output "$CONFORMANCE_OUT/wgsl/translated" \
+            --targets wgsl --runtimes none --configs strict \
+            --cases h_brace_lists,h_cbuffer_packing,h_cbuffer_row_major,h_float3_stride,h_matrix_orientation,h_struct_stride
+
+      - name: Upload WGSL checks
+        if: *compiler-check
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-ci-wgsl
+          retention-days: 14
+          if-no-files-found: error
+          path: ${{ env.CONFORMANCE_OUT }}/wgsl/
+
+      # Require a successful fp16 control on the compiler before interpreting a shader rejection.
+      - name: Check Metal half translations with OpenCL C
+        if: *compiler-check
+        run: >-
+          python -m tests.conformance.runner --output "$CONFORMANCE_OUT/opencl/translated"
+          --targets opencl --runtimes none --configs strict
+          --cases m_half_div,m_half_fma,m_half_mul,m_half_round,m_half_sqrt
+
+      - name: Check SDK reductions with their native compilers and OpenCL C
+        if: *compiler-check
+        env:
+          PYTHONHASHSEED: "0"
+        run: python -m tests.conformance.fixture_compilers "$CONFORMANCE_OUT/opencl/fixtures"
+
+      - name: Upload OpenCL C checks
+        if: *compiler-check
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-ci-opencl
+          retention-days: 14
+          if-no-files-found: error
+          path: ${{ env.CONFORMANCE_OUT }}/opencl/
+
   result:
     # The one check per workflow that branch protection can require. Requiring it also needs the merge_group
     # trigger back, because the queue waits for every required check on the merge group.

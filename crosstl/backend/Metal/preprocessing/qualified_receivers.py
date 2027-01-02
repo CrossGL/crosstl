@@ -36,7 +36,7 @@ def qualified_struct_receiver(
     if _QUALIFIED.fullmatch(spelled) is None:
         return None
     name = spelled.rsplit("::", 1)[1]
-    if name not in set(struct_names):
+    if name not in struct_names:
         return None
     owners = [qualified for short, qualified in definitions if short == name]
     if len(owners) != 1:

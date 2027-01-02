@@ -185,6 +185,12 @@ reports from the same workflow. This requires unique job and step names
 on first attempts from the same repository and branch. An unfinished run
 cannot create a new finding, change a diagnosis or close an issue.
 
+When Coverage publishes a result for the current tip of main, it also
+checks unclaimed reports from the issue tracker. It closes a report only
+if this run measured every listed item and the tracker confirms the fix.
+A matrix or backend row carried over from another revision cannot close
+a report. A new merge or publication stops the remaining changes.
+
 The daily tracker reads the published coverage branch and the newest
 completed scheduled or manual run on `main` with usable artifacts for each
 of Corpus and Fuzz. A run that failed its checks can still supply results.
@@ -356,6 +362,21 @@ Review and commit the updated baseline alongside the relevant change.
 It keeps one row per path and retains every previous success for unchanged
 source bytes, even when the current translation refuses the input.
 
+On main, the Linux conformance job also compiles the HLSL and GLSL
+sources of the OpenCL SDK reduction and checks both generated OpenCL C
+shaders with Clang 18. The tracker matches the saved shaders against the
+three hash seeds and checks the original compiler records and binaries
+in `conformance-ci-opencl/fixtures`. The two paths share the
+`fixture-compiler/opencl` issue and have separate diagnostics. Closing it
+requires both shaders to compile on the current revision. These checks
+measure compilation only and leave device scores unchanged.
+
+To reproduce the compiler checks with the Linux conformance toolchain, run
+
+```bash
+PYTHONHASHSEED=0 python -m tests.conformance.fixture_compilers "$(mktemp -d)/fixtures"
+```
+
 ## Platforms
 
 | Workload | Ubuntu | Windows | macOS |
@@ -382,11 +403,15 @@ least-privilege permissions.
 
 A new push cancels the superseded pull-request runs of the test workflows.
 Coverage and the porting demo queue pushes to `main` behind the run in
-progress, and a newer push replaces the one still waiting, so a burst of merges
-measures and publishes only the newest commit. The other workflows never
-cancel a run on `main`, because a cancelled run turns the status badge red. The
-MLX workflow lets each leg finish, so a long Metal run does not hold up the
-next revision's DirectX or OpenGL legs; cancel superseded MLX runs by hand.
+progress. A newer push replaces the one still waiting, so a burst of merges
+measures and publishes only the newest commit.
+
+The MLX workflow queues each job and matrix leg separately by event and ref.
+For example, on `main` a push can replace another waiting push, while a
+scheduled sweep and a manual run each keep their own place. Active legs
+finish even when another run joins the queue. Cancel superseded MLX runs by
+hand.
+
 Suites that take many minutes on macOS or Windows belong in the merge-queue,
 nightly or dispatch tier rather than on every push.
 

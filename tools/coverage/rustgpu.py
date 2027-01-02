@@ -31,6 +31,7 @@ VERTEX_CLIP = "vulkan1.1-vertex-clip"
 VERTEX_CULL = "vulkan1.1-vertex-cull"
 VERTEX_PROFILES = {
     "vertex": VERTEX_CORE,
+    "invariant-position": VERTEX_CORE,
     "point-size": VERTEX_CORE,
     "clip-distance": VERTEX_CLIP,
     "cull-distance": VERTEX_CULL,
@@ -47,6 +48,7 @@ VERTEX_FLAGS = {
     VERTEX_CULL: ("-Ctarget-feature=+CullDistance",),
 }
 FRAGMENT_CORE = "vulkan1.1-fragment-core"
+FRAGMENT_QUERY = "vulkan1.1-fragment-query"
 FRAGMENT_PRIMITIVE = "vulkan1.1-fragment-primitive"
 FRAGMENT_SAMPLE = "vulkan1.1-fragment-sample"
 FRAGMENT_VIEWPORT = "vulkan1.1-fragment-viewport"
@@ -56,6 +58,7 @@ FRAGMENT_DERIVATIVE = "vulkan1.1-fragment-derivative"
 FRAGMENT_FLAGS = {
     FRAGMENT_DERIVATIVE: ("-Ctarget-feature=+DerivativeControl",),
     FRAGMENT_CORE: (),
+    FRAGMENT_QUERY: ("-Ctarget-feature=+ImageQuery",),
     FRAGMENT_PRIMITIVE: ("-Ctarget-feature=+Geometry",),
     FRAGMENT_SAMPLE: ("-Ctarget-feature=+SampleRateShading",),
     FRAGMENT_VIEWPORT: ("-Ctarget-feature=+MultiViewport",),
@@ -69,6 +72,8 @@ FRAGMENT_PROFILES = dict.fromkeys(
         "fragment",
         "fragment-coordinate",
         "fragment-depth",
+        "early-fragment-tests",
+        "helper-invocation",
         "conservative-depth",
         "point-coordinate",
         "sample-mask",
@@ -94,6 +99,9 @@ GEOMETRY_CORE = "vulkan1.1-geometry"
 GEOMETRY_PROFILES = dict.fromkeys(
     (
         "geometry",
+        "geometry-invocations",
+        "geometry-output-line-strip",
+        "geometry-output-triangle-strip",
         "geometry-input-lines",
         "geometry-input-triangles",
         "geometry-input-lines-adjacency",
@@ -101,23 +109,107 @@ GEOMETRY_PROFILES = dict.fromkeys(
     ),
     GEOMETRY_CORE,
 )
-# Only three patch inputs are live. Optimize both sides before validating
-# so rust-gpu can fold a whole [Vec4; 32] parameter into three direct reads.
+# Keep control and evaluation distinct even where their flags coincide.
+# The control reader additionally proves every dynamic control-point index.
+CONTROL_CORE = "vulkan1.1-tessellation-control-opt1"
+CONTROL_PROFILES = dict.fromkeys(
+    (
+        "tessellation-control",
+        "tessellation-patch-vertices",
+        "tessellation-control-winding-ccw",
+        "tessellation-control-point-mode",
+        "tessellation-control-spacing-fractional-odd",
+        "tessellation-control-spacing-fractional-even",
+    ),
+    CONTROL_CORE,
+)
+# Optimize both sides before validation so rust-gpu can narrow a whole
+# [Vec4; 32] load to the two, three or four supplied patch inputs.
 EVALUATION_CORE = "vulkan1.1-tessellation-evaluation-opt1"
 EVALUATION_PROFILES = dict.fromkeys(
-    ("tessellation-evaluation", "tessellation-level-input", "tessellation-winding-cw"),
+    (
+        "tessellation-evaluation",
+        "tessellation-level-input",
+        "tessellation-winding-cw",
+        "tessellation-domain-quads",
+        "tessellation-domain-isolines",
+        "tessellation-point-mode",
+        "tessellation-spacing-fractional-even",
+        "tessellation-spacing-fractional-odd",
+    ),
     EVALUATION_CORE,
 )
+# SPV_EXT_mesh_shader requires SPIR-V 1.4. Both halves of a mesh draw
+# already target Vulkan 1.2. Declare only the features that host enables.
+MESH_CORE = "vulkan1.2-mesh-triangles"
+MESH_PROFILES = dict.fromkeys(
+    (
+        "mesh",
+        "mesh-per-primitive-output",
+        "mesh-primitive-id",
+        "mesh-layer",
+        "mesh-viewport-index",
+        "mesh-workgroup-id",
+        "mesh-task-payload",
+        "mesh-cull-primitive",
+        "mesh-local-invocation-index",
+    ),
+    MESH_CORE,
+)
+MESH_POINTS_LINES = "vulkan1.2-mesh-points-lines"
+MESH_PROFILES.update(
+    dict.fromkeys(("mesh-output-points", "mesh-output-lines"), MESH_POINTS_LINES)
+)
+TASK_CORE = "vulkan1.2-task"
+TASK_PROFILES = dict.fromkeys(
+    ("task", "task-workgroup-id", "task-payload-array", "task-local-invocation-index"),
+    TASK_CORE,
+)
+CALLABLE_CORE = "vulkan1.2-ray-callable-data"
+PAYLOAD_CORE = "vulkan1.2-ray-payload"
+REPORT_CORE = "vulkan1.2-ray-reported-attributes"
+ATTRIBUTES_CORE = "vulkan1.2-ray-custom-attributes"
+MISS_CORE = "vulkan1.2-miss"
+CALLEE_CORE = "vulkan1.2-callable"
+RAY_STAGES = {
+    MISS_CORE: "miss",
+    CALLEE_CORE: "callable",
+    CALLABLE_CORE: "ray-generation",
+    PAYLOAD_CORE: "ray-generation",
+    REPORT_CORE: "intersection",
+    ATTRIBUTES_CORE: "closest-hit",
+}
+RAY_PROFILES = {
+    "miss": MISS_CORE,
+    "callable": CALLEE_CORE,
+    "ray-callable-data": CALLABLE_CORE,
+    "ray-payload": PAYLOAD_CORE,
+    "ray-reported-attributes": REPORT_CORE,
+    "ray-custom-attributes": ATTRIBUTES_CORE,
+}
 DRAW_PROFILES = {
+    **RAY_PROFILES,
     **VERTEX_PROFILES,
     **FRAGMENT_PROFILES,
     **GEOMETRY_PROFILES,
+    **CONTROL_PROFILES,
     **EVALUATION_PROFILES,
+    **MESH_PROFILES,
+    **TASK_PROFILES,
 }
 DRAW_FLAGS = {
+    **dict.fromkeys(
+        RAY_PROFILES.values(),
+        ("-Ctarget-feature=+RayTracingKHR,+ext:SPV_KHR_ray_tracing",),
+    ),
     **VERTEX_FLAGS,
+    **dict.fromkeys(
+        (*MESH_PROFILES.values(), TASK_CORE),
+        ("-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader",),
+    ),
     **FRAGMENT_FLAGS,
     GEOMETRY_CORE: ("-Ctarget-feature=+Geometry",),
+    CONTROL_CORE: ("-Ctarget-feature=+Tessellation", *OPTIMIZED_FLAGS),
     EVALUATION_CORE: ("-Ctarget-feature=+Tessellation", *OPTIMIZED_FLAGS),
 }
 # Vec3::write_to_slice copies through core::slice. Inline the copy chain and fold its known
@@ -271,8 +363,17 @@ def _library(build: Path, crate: str) -> Path | None:
     return found[0] if len(found) == 1 else None
 
 
-def target(stage: str) -> str:
+def ray_profile(stage: str, profile: str) -> bool:
+    """A ray stage can use only its own Vulkan 1.2 profile."""
+    return profile in RAY_STAGES and RAY_STAGES[profile] == stage
+
+
+def target(stage: str, profile: str = "") -> str:
     """The SPIR-V target a probe of ``stage`` compiles for."""
+    if ray_profile(stage, profile):
+        # Use the existing Vulkan 1.2 libraries. Other ray profiles keep
+        # their current target and capability set.
+        return MESH_TARGET
     return MESH_TARGET if stage in MESH_STAGES else TARGET
 
 

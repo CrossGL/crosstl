@@ -1,7 +1,0 @@
-- Metal structures that hold textures and samplers, as in the shaders that MaterialX writes, translate to HLSL, GLSL, SPIR-V, WGSL and Slang: functions take the resources beside the rest of the structure. A texture that is chosen while the program runs is refused with a clear message.
-- Metal structures declared in a structure that has functions, constructors that copy array parameters into array members, and template methods that are given members of their own structure translate.
-- Metal's `determinant`, `transpose`, `dfdx`, `dfdy` and `fwidth` have result types, so their results can be arguments of overloaded functions.
-- A local variable named like a function that the output calls, such as `ddx`, `frac` or `countbits`, gets another name in HLSL, Slang and WGSL output.
-- Slang output no longer fails with a `RecursionError` for a built-in function given a `constant float3x3&` argument.
-- A sampler that a Slang function only compares with is a `SamplerComparisonState` in its callers too.
-- SPIR-V output tells overloads with reference parameters apart by the types of all arguments, and accepts derivatives in functions that no entry point calls.

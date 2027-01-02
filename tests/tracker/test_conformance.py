@@ -2,12 +2,13 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tests.conformance import scoreboard
 from tools.tracker import __main__ as cli
-from tools.tracker import engine, text
+from tools.tracker import check_reports, engine, text
 from tools.tracker.model import items_of
 from tools.tracker.sources import conformance
 
@@ -309,6 +310,69 @@ def test_new_and_previous_inputs_share_an_issue_but_recover_independently():
     assert [a.kind for a in resolved] == ["close", "close"]
 
 
+@pytest.mark.parametrize("prior", ["preserved", "diverged", "refused"])
+@pytest.mark.parametrize("matched", [False, True])
+def test_removing_a_required_comparison_cannot_resolve_a_wrong_result(prior, matched):
+    failed = result("diverged", numericalMatch=False, readings={"spec": True})
+    board = baseline(dict(failed, outcome=prior))
+    issues = created(scan(failed, board=board))
+    observation = dict(
+        failed, outcome="observed", readings={"spec": False}, numericalMatch=matched
+    )
+    reduced = scan(observation, board=board)
+    assert not reduced.findings
+    assert not reduced.observed
+    assert engine.plan([reduced], issues) == ([], 0)
+    recovered = scan(
+        dict(failed, outcome="preserved", numericalMatch=True), board=board
+    )
+    actions, _ = engine.plan([recovered], issues)
+    assert [a.kind for a in actions] == ["close", "close"]
+
+
+def test_unchecked_inputs_hold_only_their_own_recovery_open():
+    good = result("preserved")
+    board = baseline(good)
+    rejected = dict(good, outcome="refused")
+    issues = created(scan(rejected, board=board))
+    assert all(
+        any(item.startswith("support/") for item in items_of(issue.body))
+        for issue in issues
+    )
+    lost = dict(good, outcome="observed", readings={"spec": False})
+    unrelated = result("translator-error", case="other")
+    update = scan(lost, unrelated, board=board)
+    actions, _ = engine.plan([update], issues)
+    assert not any(a.kind == "close" for a in actions)
+    assert any(a.kind == "create" and a.key == "conformance/other" for a in actions)
+    assert not update.observed.intersection(items_of(issues[0].body))
+    assert update == scan(unrelated, lost, board=board)
+
+
+@pytest.mark.parametrize(
+    "prior", ["observed", "invalid", "timeout", "memory-corruption"]
+)
+def test_an_observed_negative_control_can_still_verify_a_repaired_guard(prior):
+    failed = result("memory-corruption")
+    observation = result("observed", readings={"spec": False}, numericalMatch=False)
+    current = scan(observation, board=baseline(result(prior)))
+    assert not current.findings
+    actions, _ = engine.plan([current], created(scan(failed)))
+    assert [a.kind for a in actions] == ["close", "close"]
+
+
+def test_an_observation_for_another_input_keeps_its_own_evidence():
+    board = baseline(result("preserved"))
+    changed = result("memory-corruption", inputSHA256="d" * 64)
+    current = scan(dict(changed, outcome="observed"), board=board)
+    actions, _ = engine.plan([current], created(scan(changed, board=board)))
+    assert [a.kind for a in actions] == ["close", "close"]
+    assert engine.plan([current], created(scan(result("diverged"), board=board))) == (
+        [],
+        0,
+    )
+
+
 def test_updating_a_scoreboard_cannot_restore_a_refused_translation():
     accepted, refused = result("preserved"), result("refused")
     issues = created(scan(refused, board=baseline(accepted)))
@@ -569,3 +633,101 @@ def test_malformed_run_fields_never_enter_issue_commands_or_labels(tmp_path, bad
     path = write_profile(tmp_path, "linux", result("translator-error") | bad)
     with pytest.raises(ValueError):
         conformance.results(path)
+
+
+@pytest.mark.parametrize(
+    "outcome, damage",
+    [
+        ("driver-rejected", {"validation": None}),
+        ("invalid", {"validation": [None]}),
+        ("invalid", {"validation": [{"status": "rejected", "log": ["broken"]}]}),
+        ("diverged", {"comparison": ["broken"]}),
+        ("translator-error", {"translation": ["broken"]}),
+        ("timeout", {"message": {"detail": "broken"}}),
+        ("runtime-error", {"execution": "broken"}),
+        ("worker-error", {"execution": {"status": "worker-error", "process": 1}}),
+        ("memory-corruption", {"execution": {"message": ["broken"]}}),
+        ("refused", {"translation": {"status": "refused", "message": ["broken"]}}),
+    ],
+)
+def test_partial_run_isolates_malformed_failure_details(
+    tmp_path, monkeypatch, capsys, outcome, damage
+):
+    monkeypatch.setattr(conformance, "SCOREBOARDS", tmp_path / "boards")
+    args = SimpleNamespace(conformance=tmp_path, repository="o/r", allow_partial=True)
+    original = result("invalid")
+    damaged = result(outcome, **damage)
+    path = write_profile(tmp_path, "mac", damaged)
+    neighbor = result(
+        "invalid",
+        case="bad_shader",
+        validation=[{"status": "rejected", "log": "error: incorrect type"}],
+    )
+    with path.open("a") as report:
+        report.write(json.dumps(neighbor) + "\n")
+    write_profile(
+        tmp_path,
+        "windows",
+        result(
+            "translator-error", case="missing_type", target="hlsl", runtime="d3d12-warp"
+        ),
+    )
+    with pytest.raises(ValueError, match="x_portable_pi"):
+        conformance.results(path)
+    with pytest.raises(ValueError, match="x_portable_pi"):
+        check_reports.conformance(tmp_path / "mac", {"metal"}, [])
+    (measured,) = cli._conformance(args)
+    assert scoreboard.key(original) in capsys.readouterr().out
+    assert original["case"] not in measured.observed
+    assert scoreboard.key(original) not in measured.observed
+    found = {f.key: f for f in measured.findings}
+    assert set(found) == {
+        "conformance",
+        "conformance/bad_shader",
+        "conformance/missing_type",
+    }
+    assert "incorrect type" in found["conformance/bad_shader"].body
+    pending = created(scan(original))
+    actions, deferred = engine.plan([measured], pending)
+    assert not deferred and all(a.kind != "close" for a in actions)
+    assert {a.key for a in actions if a.kind == "create"} == {
+        "conformance/bad_shader",
+        "conformance/missing_type",
+    }
+
+    updated = engine.applied(
+        pending, [(a, a.number or i, a.number or i) for i, a in enumerate(actions, 100)]
+    )
+    assert engine.plan([measured], updated) == ([], 0)
+
+
+def test_early_failures_keep_optional_details_and_batch_rules(tmp_path):
+    early = result("translator-error")
+    crash = result(
+        "worker-error",
+        case="crashed",
+        execution={
+            "status": "worker-error",
+            "process": {"batch": "accepted", "returncode": 139},
+        },
+    )
+    startup = result(
+        "worker-error",
+        case="unavailable",
+        execution={
+            "status": "worker-error",
+            "process": {"batch": "timeout", "returncode": None},
+        },
+    )
+    path = write_profile(tmp_path, "mac", early)
+    with path.open("a") as report:
+        for record in (crash, startup):
+            report.write(json.dumps(record) + "\n")
+    records = conformance.results(path)
+    findings = {f.key: f for f in scan(*records.values()).findings}
+    assert set(findings) == {
+        "conformance",
+        "conformance/x_portable_pi",
+        "conformance/crashed",
+    }
+    assert "Worker exit code 139" in findings["conformance/crashed"].body

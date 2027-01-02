@@ -136,7 +136,7 @@ class VulkanGlobalMixin:
                 continue
 
             data_type, array_suffix = self.spirv_type_name_and_suffix(
-                pointer_type.get("type_id"), types, constants
+                pointer_type.get("type_id"), types, constants, names=names
             )
             if data_type is None:
                 continue

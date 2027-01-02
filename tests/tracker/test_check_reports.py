@@ -24,6 +24,23 @@ def rows(folder, entries):
 def passed(route="translated", **fields):
     """The raw record emitted by the compiler checks and runner.evaluate."""
     runtime = "metal-apple"
+    if "validation" not in fields:
+        case = fields.get("case", "m_half_mul")
+        config = fields.get("config", "strict")
+        folder = f"/build area/{case}/metal/{route}"
+        command = [
+            "xcrun",
+            "-sdk",
+            "macosx",
+            "metal",
+            "-std=metal3.1",
+            "-c",
+            f"{folder}/shader.metal",
+            "-o",
+            f"{folder}/{config}/shader.air",
+            "-fno-fast-math" if config == "strict" else "-ffast-math",
+        ]
+        fields["validation"] = [dict(command=command, status="accepted", returncode=0)]
     return (
         dict(
             case="m_half_mul",
@@ -38,7 +55,6 @@ def passed(route="translated", **fields):
             inputSHA256="b" * 64,
             artifactSHA256=("a" if route == "reference" else "c") * 64,
             translation={"status": route},
-            validation=[{"status": "accepted", "returncode": 0}],
             execution={"status": "executed", "runtime": runtime, "device": "Apple GPU"},
             outputSHA256="d" * 64,
             outputGuardIntact=True,
@@ -48,6 +64,75 @@ def passed(route="translated", **fields):
             numericalMatch=True,
         )
         | fields
+    )
+
+
+def checked(target, config="strict", *, case="g_add_wrap", route="translated"):
+    """Commands recorded by the conformance validators."""
+    folder = f"/build area/{case}/{target}/{route}"
+    if target == "metal":
+        return passed(
+            route,
+            case=case,
+            config=config,
+            language="metal" if route == "reference" else "glsl",
+        )
+    if target == "glsl":
+        first = ["glslangValidator", "-S", "comp", f"{folder}/shader.comp"]
+        second = None
+        runtime = "opengl-llvmpipe"
+    elif target == "hlsl":
+        folder = folder.replace("/", "\\")
+        dxc = r"C:\Program Files\DXC\dxc.EXE"
+        output = rf"{folder}\{config}\shader.dxil"
+        first = [
+            dxc,
+            rf"{folder}\shader.hlsl",
+            "-T",
+            "cs_6_8",
+            "-E",
+            "CSMain",
+            "-HV",
+            "2021",
+            "-Fo",
+            output,
+            "-enable-16bit-types",
+        ]
+        if config == "strict":
+            first.append("-Gis")
+        second = [dxc, "-dumpbin", output]
+        runtime = "d3d12-warp"
+    else:
+        output = f"{folder}/{config}/shader.spv"
+        first = [
+            "spirv-as",
+            "--target-env",
+            "vulkan1.1",
+            f"{folder}/shader.spvasm",
+            "-o",
+            output,
+        ]
+        second = [
+            "spirv-val",
+            "--target-env",
+            "vulkan1.1",
+            "--scalar-block-layout",
+            output,
+        ]
+        runtime = "vulkan-lavapipe"
+    return passed(
+        route,
+        case=case,
+        target=target,
+        runtime=runtime,
+        language=target if route == "reference" else "glsl",
+        config=config,
+        execution={"status": "executed", "runtime": runtime, "device": "software"},
+        validation=[
+            dict(command=cmd, status="accepted", returncode=0)
+            for cmd in (first, second)
+            if cmd is not None
+        ],
     )
 
 
@@ -126,7 +211,11 @@ def test_conformance_needs_each_expected_route_and_configuration(tmp_path, route
     cases = [SimpleNamespace(id="example", lang="metal")]
     targets = {"hlsl", "metal"}
     translated = [
-        passed(case="example", target=target, config=config)
+        (
+            checked(target, config, case="example")
+            if target == "hlsl"
+            else passed(case="example", target=target, config=config)
+        )
         for target in sorted(targets)
         for config in ("strict", "relaxed")
     ]
@@ -232,6 +321,160 @@ def test_unverified_result_cannot_clear_a_report(tmp_path, damage, monkeypatch, 
     } == {"conformance", "conformance/m_half_mul"}
 
 
+@pytest.mark.parametrize("target", ["hlsl", "spirv"])
+@pytest.mark.parametrize("route", ["translated", "reference"])
+def test_validation_must_cover_the_same_shader_and_profile(tmp_path, target, route):
+    folder = tmp_path / route
+    result = checked(target, route=route)
+    first, second = result["validation"]
+    for pair in (
+        [first],
+        [second],
+        [second, first],
+        [first, first],
+        [second, second],
+        [first, dict(second, command=None)],
+        [first, dict(second, command="partial")],
+        [first, dict(second, command=[None])],
+        [first, second, second],
+        [first, dict(second, command=[*second["command"][:-1], "other"])],
+        checked(target, "relaxed", route=route)["validation"],
+        checked(target, case="different", route=route)["validation"],
+        checked(target, route="reference" if route == "translated" else "translated")[
+            "validation"
+        ],
+        [
+            dict(
+                step,
+                command=[arg.replace("shader.", "stale.") for arg in step["command"]],
+            )
+            for step in (first, second)
+        ],
+    ):
+        rows(folder, [dict(result, validation=pair)])
+        with pytest.raises(ValueError, match="compiler"):
+            conformance.results(folder / "results.jsonl")
+    if target == "spirv":
+        result["environment"] = "vulkan1.2"
+    else:
+        first["command"].remove("-Gis")
+    rows(folder, [result])
+    with pytest.raises(ValueError, match="compiler"):
+        conformance.results(folder / "results.jsonl")
+
+
+@pytest.mark.parametrize("target", ["glsl", "metal"])
+@pytest.mark.parametrize("route", ["translated", "reference"])
+@pytest.mark.parametrize("config", ["strict", "relaxed"])
+def test_single_validation_must_check_the_right_shader(tmp_path, target, route, config):
+    result = checked(target, config, route=route)
+    folder = tmp_path / route
+    (step,) = result["validation"]
+    command = step["command"]
+    source = 3 if target == "glsl" else 6
+
+    def changed(index, value):
+        edited = command.copy()
+        edited[index] = value
+        return [dict(step, command=edited)]
+
+    if target == "metal":
+        valid = [
+            changed(0, "/usr/bin/xcrun"),
+            *(changed(4, f"-std=metal{v}") for v in ("3.2", "4.0", "4.1")),
+        ]
+        invalid = [
+            changed(0, "unrelated"),
+            changed(2, "iphoneos"),
+            changed(3, "metallib"),
+            changed(4, "-std=metal99.9"),
+            changed(4, "-std=c++17"),
+            changed(5, "-E"),
+            changed(7, "-c"),
+            changed(8, command[8].replace("/build area/", "/other/")),
+            changed(8, command[8].replace(f"/{config}/", "/debug/")),
+            changed(9, "-ffast-math" if config == "strict" else "-fno-fast-math"),
+        ]
+    else:
+        valid = [
+            changed(0, r"C:\Program Files\Vulkan SDK\glslangValidator.exe"),
+            changed(0, "/opt/bin/custom-glslang"),
+            changed(source, "C:" + command[source].replace("/", "\\")),
+        ]
+        invalid = [changed(1, "-E"), changed(2, "frag")]
+    for validation in ([step], *valid):
+        rows(folder, [dict(result, validation=validation)])
+        assert conformance.results(folder / "results.jsonl")
+    for validation in (
+        [dict(status="accepted", returncode=0)],
+        [step, step],
+        [dict(step, command=None)],
+        [dict(step, command=[])],
+        [dict(step, command=command[:-1])],
+        [dict(step, command=[*command, "extra"])],
+        changed(0, ""),
+        changed(0, None),
+        changed(source, command[source].replace("shader.", "other.")),
+        *invalid,
+    ):
+        rows(folder, [dict(result, validation=validation)])
+        with pytest.raises(ValueError, match="compiler"):
+            conformance.results(folder / "results.jsonl")
+
+
+@pytest.mark.parametrize("target", ["hlsl", "spirv", "glsl", "metal"])
+@pytest.mark.parametrize("config", ["strict", "relaxed"])
+def test_only_complete_validation_can_retire_a_rejection(
+    tmp_path, target, config, monkeypatch
+):
+    monkeypatch.setattr(conformance, "SCOREBOARDS", tmp_path / "boards")
+    args = SimpleNamespace(conformance=tmp_path, repository="o/r", allow_partial=True)
+    path = tmp_path / "translated"
+    good = checked(target, config)
+    if target == "hlsl":
+        good = dict(compiled(good), runtime="compile-only@linux")
+    failed = dict(
+        good if target == "hlsl" else compiled(good),
+        runtime=good["runtime"],
+        outcome="invalid",
+        validation=[dict(good["validation"][0], status="rejected", returncode=1)],
+    )
+    rows(tmp_path / "reference", [])
+    rows(path, [failed])
+    actions, _ = engine.plan(cli._conformance(args), [])
+    issues = engine.applied([], [(a, n, n) for n, a in enumerate(actions, 1)])
+    assert {i.key for i in issues} == {"conformance", "conformance/g_add_wrap"}
+    other = dict(
+        failed,
+        case="other",
+        outcome="translator-error",
+        translation={"status": "translator-error"},
+        validation=[],
+    )
+    incomplete = [
+        checked(target, config, case="different")["validation"],
+        checked(target, config, route="reference")["validation"],
+    ]
+    if len(good["validation"]) == 2:
+        incomplete.extend([step] for step in good["validation"])
+    else:
+        incomplete.append([dict(good["validation"][0], command=[])])
+    for validation in incomplete:
+        rows(path, [dict(good, validation=validation), other])
+        with pytest.raises(ValueError, match="compiler"):
+            check_reports.conformance(tmp_path, {target}, [])
+        actions, _ = engine.plan(cli._conformance(args), issues)
+        assert not any(a.kind == "close" for a in actions)
+        assert any(a.key == "conformance/other" and a.kind == "create" for a in actions)
+    rows(path, [good])
+    check_reports.conformance(tmp_path, {target}, [])
+    assert {
+        a.key
+        for a in engine.plan(cli._conformance(args), issues)[0]
+        if a.kind == "close"
+    } == {i.key for i in issues}
+
+
 @pytest.mark.parametrize("same_file", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_disputed_reads_preserve_independent_failures(
@@ -270,6 +513,56 @@ def test_unverified_profile_stays_in_scope_for_legacy_reports(tmp_path, monkeypa
     rows(tmp_path / "translated", [passed(), passed(config="relaxed")])
     (scan,) = cli._conformance(args)
     assert "m_half_mul" in scan.observed
+
+
+@pytest.mark.parametrize(
+    "outcome", ["diverged", "memory-corruption", "driver-rejected", "runtime-error"]
+)
+def test_compile_only_profiles_cannot_report_device_failures(
+    tmp_path, outcome, monkeypatch
+):
+    monkeypatch.setattr(conformance, "SCOREBOARDS", tmp_path / "boards")
+    args = SimpleNamespace(conformance=tmp_path, repository="o/r", allow_partial=True)
+    good = dict(compiled(checked("hlsl")), runtime="compile-only@linux")
+    folder = tmp_path / "translated"
+    rows(tmp_path / "reference", [])
+    rejected = dict(good["validation"][0], status="rejected", returncode=1)
+    rows(folder, [dict(good, outcome="invalid", validation=[rejected])])
+    actions, _ = engine.plan(cli._conformance(args), [])
+    issues = engine.applied([], [(a, n, n) for n, a in enumerate(actions, 1)])
+
+    # A real device report in the same file remains actionable, even without a readback.
+    device = dict(
+        compiled(checked("hlsl", case="other")), runtime="d3d12-warp", outcome=outcome
+    )
+    rows(folder, [dict(good, outcome=outcome), device])
+    with pytest.raises(ValueError, match="compile-only"):
+        check_reports.conformance(tmp_path, {"hlsl"}, [])
+    with pytest.raises(ValueError, match="compile-only"):
+        conformance.results(folder / "results.jsonl")
+    (scan,) = cli._conformance(args)
+    assert {f.key for f in scan.findings} == {"conformance/other", "conformance"}
+    assert all("g_add_wrap" not in item for item in scan.observed)
+    assert not any(a.kind == "close" for a in engine.plan([scan], issues)[0])
+
+    rows(folder, [good])
+    assert {
+        a.key
+        for a in engine.plan(cli._conformance(args), issues)[0]
+        if a.kind == "close"
+    } == {"conformance/g_add_wrap", "conformance"}
+
+
+def test_compile_only_profiles_keep_early_failures(tmp_path):
+    failures = [
+        dict(compiled(checked("hlsl", case=name)), outcome=name)
+        for name in ("translator-error", "interface-changed", "timeout", "worker-error")
+    ]
+    rows(tmp_path / "translated", failures)
+    rows(tmp_path / "reference", [])
+    check_reports.conformance(tmp_path, {"hlsl"}, [])
+    records = conformance.results(tmp_path / "translated/results.jsonl")
+    assert list(records.values()) == failures
 
 
 def test_observations_compiles_and_refusals_have_distinct_evidence(tmp_path):

@@ -36,11 +36,11 @@ def _pixels(unit, level, width, height, first, layers):
     return values
 
 
-def _upload(driver, stack, unit, spec):
+def _upload(driver, stack, unit, spec, *, base=1):
     gl = driver._gl
     target, _, layers = _KINDS[spec["kind"]]
     width, height, levels = spec["width"], spec["height"], spec["levels"]
-    gles_shapes.bind_target(driver, stack, unit + 1, target)
+    gles_shapes.bind_target(driver, stack, unit + base, target)
     parameter = gl("glTexParameteri", None, _U, _U, _I)
     parameter(target, 0x2801, 0x2700)  # nearest mip and texel
     parameter(target, 0x2800, 0x2600)  # nearest magnification
@@ -64,6 +64,20 @@ def _upload(driver, stack, unit, spec):
             image = target if layers == 1 else _POSITIVE_X + face
             data = _pixels(unit, level, w, h, face, 1)
             upload(image, level, 0, 0, w, h, _RGBA, _FLOAT, data)
+
+
+def bind_es(driver, program, stack, spec):
+    """The ES input explicitly binds one sampler2D to unit eight."""
+    args = driver, program, 8, "u0", 1, _KINDS["2D"][1]
+    if (
+        spec["sampler"] != "u0"
+        or spec["count"] != 1
+        or spec["kind"] != "2D"
+        or not gles_units.bound(*args)
+    ):
+        return False
+    _upload(driver, stack, 0, spec, base=8)
+    return gles_units.bound(*args)
 
 
 def bind(driver, program, stack, spec):

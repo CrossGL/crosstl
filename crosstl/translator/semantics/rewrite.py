@@ -66,6 +66,8 @@ _NODE, _LIST, _STAGES, _DICT = A.FIELD_NODE, A.FIELD_LIST, A.FIELD_STAGES, A.FIE
 # attributes are types and metadata the walk skips, so one lookup of the layout replaces a test per attribute.
 _FIELD_PLAN_LIMIT = 256
 _FIELD_PLANS: dict[tuple, tuple] = {}
+_BINARY_FIELDS = ("left", "operator", "right", "op")
+_SUBSCRIPT_FIELDS = ("array_expr", "index_expr", "array", "index")
 
 
 def _field_plan(attributes):
@@ -73,12 +75,51 @@ def _field_plan(attributes):
     plan = _FIELD_PLANS.get(layout)
     if plan is None:
         plan = tuple(field for field in layout if field not in SKIPPED_FIELDS)
+        # Recognize these two layouts once. Whether they still hold a pair
+        # of operands depends on the current values, even on a cache hit.
+        if plan == _BINARY_FIELDS:
+            plan = _BINARY_FIELDS
+        elif plan == _SUBSCRIPT_FIELDS:
+            plan = _SUBSCRIPT_FIELDS
         # Extensions can add a unique field to every node. Limit retention
         # on misses so repeated walks only pay for a dictionary lookup.
         if len(_FIELD_PLANS) >= _FIELD_PLAN_LIMIT:
             _FIELD_PLANS.clear()
         _FIELD_PLANS[layout] = plan
     return plan
+
+
+def _operand_snapshot(node, plan, fields, values):
+    """Read two ordinary operands, or defer changed aliases and containers to the general walk."""
+    # Extension nodes may run custom attribute accessors on each read.
+    if plan is _BINARY_FIELDS and type(node) is A.BinaryOpNode:
+        left, right = fields["left"], fields["right"]
+        operator = fields["operator"]
+        if type(operator) is not str or operator is not fields["op"]:
+            return None
+        if isinstance(left, A.ASTNode) and isinstance(right, A.ASTNode):
+            if values:
+                return [node.left] if left is right else [node.left, node.right]
+            return (
+                [("left", None)] if left is right else [("left", None), ("right", None)]
+            )
+    elif plan is _SUBSCRIPT_FIELDS and type(node) is A.ArrayAccessNode:
+        array, index = fields["array_expr"], fields["index_expr"]
+        if array is not fields["array"] or index is not fields["index"]:
+            return None
+        if isinstance(array, A.ASTNode) and isinstance(index, A.ASTNode):
+            if values:
+                return (
+                    [node.array_expr]
+                    if array is index
+                    else [node.array_expr, node.index_expr]
+                )
+            return (
+                [("array_expr", None)]
+                if array is index
+                else [("array_expr", None), ("index_expr", None)]
+            )
+    return None
 
 
 def child_slot_list(node):
@@ -90,17 +131,21 @@ def child_slot_list(node):
     plan = _FIELD_PLANS.get(tuple(attributes))
     if plan is None:
         plan = _field_plan(attributes)
-    slots = []
     if not plan or (
         len(plan) == 1 and A.FIELD_KINDS.get(type(attributes[plan[0]])) == _LEAF
     ):
-        return slots
+        return []
+    if plan is _BINARY_FIELDS or plan is _SUBSCRIPT_FIELDS:
+        pair = _operand_snapshot(node, plan, attributes, False)
+        if pair is not None:
+            return pair
+    slots = []
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
     # Most nodes have at most two distinct children, often under several names.
     # Compare those by identity without building tuples of ids.
     first = second = None
-    seen = ()
+    seen = None
     for field in plan:
         value = attributes[field]
         kind = kinds.get(type(value))
@@ -119,9 +164,11 @@ def child_slot_list(node):
             continue
         else:
             value_id = id(value)
-            if value_id in seen:
+            if seen is None:
+                seen = set()
+            elif value_id in seen:
                 continue
-            seen += (value_id,)
+            seen.add(value_id)
         if kind == _NODE:
             slots.append((field, None))
         elif kind == _LIST:
@@ -145,9 +192,15 @@ def child_values(node):
     plan = _FIELD_PLANS.get(tuple(attributes))
     if plan is None:
         plan = _field_plan(attributes)
+    if not plan or (
+        len(plan) == 1 and A.FIELD_KINDS.get(type(attributes[plan[0]])) == _LEAF
+    ):
+        return []
+    if plan is _BINARY_FIELDS or plan is _SUBSCRIPT_FIELDS:
+        pair = _operand_snapshot(node, plan, attributes, True)
+        if pair is not None:
+            return pair
     children = []
-    if not plan:
-        return children
     kinds = A.FIELD_KINDS
     # As in child_slot_list, compare the first two fields by identity.
     # A unary or binary expression often stores each child twice.
@@ -211,7 +264,7 @@ def child_slots(node):
     node_type = A.ASTNode
     # Keep the same identity checks as child_slot_list on this streaming path.
     first = second = None
-    seen = ()
+    seen = None
     for field in plan:
         value = snapshot[field]
         kind = kinds.get(type(value))
@@ -229,9 +282,11 @@ def child_slots(node):
             continue
         else:
             value_id = id(value)
-            if value_id in seen:
+            if seen is None:
+                seen = set()
+            elif value_id in seen:
                 continue
-            seen += (value_id,)
+            seen.add(value_id)
         if kind == _NODE:
             yield field, None
         elif kind == _LIST:
@@ -291,6 +346,22 @@ def set_child(node, field, key, new):
             setattr(node, name, new)
 
 
+def _clone_mapping(mapping):
+    # A child's copy hook can change the source before we reach its siblings.
+    entries = list(mapping.items())
+    # StageMap.items() includes repeated keys. Assigning by key would drop
+    # all but one entry point of each stage.
+    if isinstance(mapping, A.StageMap):
+        return A.StageMap((stage, clone(block)) for stage, block in entries)
+
+    # Keep the mapping type and its state (for example a default factory).
+    result = copy.copy(mapping)
+    for key, item in entries:
+        if isinstance(item, A.ASTNode):
+            result[key] = clone(item)
+    return result
+
+
 def clone(node):
     """Copy a structural subtree; types and metadata are shared, back links are cleared."""
     duplicate = copy.copy(node)
@@ -305,10 +376,21 @@ def clone(node):
         elif isinstance(value, A.ASTNode):
             copies[id(value)] = clone(value)
             setattr(duplicate, field, copies[id(value)])
-        elif isinstance(value, list) and any(isinstance(v, A.ASTNode) for v in value):
+        # An empty argument list or stage map may receive entries later.
+        # Never ask a container subclass for a Python truth value here.
+        elif isinstance(value, list) and (
+            (type(value) is list and not value)
+            or any(isinstance(v, A.ASTNode) for v in value)
+        ):
             copies[id(value)] = [
                 clone(v) if isinstance(v, A.ASTNode) else v for v in value
             ]
+            setattr(duplicate, field, copies[id(value)])
+        elif isinstance(value, dict) and (
+            (type(value) in (dict, A.StageMap) and not value)
+            or any(isinstance(item, A.ASTNode) for item in value.values())
+        ):
+            copies[id(value)] = _clone_mapping(value)
             setattr(duplicate, field, copies[id(value)])
     if isinstance(duplicate, A.FunctionCallNode):
         duplicate.name = duplicate.function

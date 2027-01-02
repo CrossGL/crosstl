@@ -340,13 +340,26 @@ def _rust(
         f"    positions[{i}] = Vec4::new({position});\n"
         for i, position in enumerate(_POSITIONS[:count])
     ).replace("Vec4::new(1.0, ", f"Vec4::new({second}, ")
+    prelude = "#![no_std]\n"
+    store = f"    indices[0] = {_index(topology, 'rust')};\n"
+    if topology == "lines":
+        # rust-gpu can split a UVec2 assignment into two scalar stores.
+        # Store both endpoints together so the native probe emits a line.
+        prelude += "#![feature(asm_experimental_arch)]\nuse core::arch::asm;\n"
+        store = (
+            f"    let endpoints: UVec2 = {_index(topology, 'rust')};\n"
+            "    unsafe {\n"
+            '        asm!("%line = OpLoad _ {source}", "OpStore {output} %line",\n'
+            "             source = in(reg) &endpoints, output = in(reg) &mut indices[0]);\n"
+            "    }\n"
+        )
     return Template(
-        program="#![no_std]\nuse spirv_std::glam::*;\nuse spirv_std::spirv;\n\n"
+        program=f"{prelude}use spirv_std::glam::*;\nuse spirv_std::spirv;\n\n"
         f"{types}#[spirv(mesh_ext(threads(1), output_vertices = {count}, output_primitives_ext = 1, {mode}))]\n"
         f"pub fn main(#[spirv(position)] positions: &mut [Vec4; {count}], "
         f"#[spirv({indices})] indices: &mut [{element}; 1]{params}) {{\n"
         f"    unsafe {{\n        spirv_std::arch::set_mesh_outputs_ext({count}, 1);\n    }}\n"
-        f"{vertices}    indices[0] = {_index(topology, 'rust')};\n{body}}}\n",
+        f"{vertices}{store}{body}}}\n",
         entry="main",
     )
 
@@ -367,7 +380,9 @@ RUST = {
         for name, (_, _, _, builtin, _, field, value) in _BUILTINS.items()
     },
     "mesh-task-payload": _rust(
-        types="pub struct Payload {\n    pub value: u32,\n}\n\n",
+        # Preserve the one-field task interface. Rust layout alone can
+        # flatten Payload into a bare u32 in the generated SPIR-V.
+        types="#[repr(C)]\npub struct Payload {\n    pub value: u32,\n}\n\n",
         params=", #[spirv(task_payload_workgroup_ext)] payload: &Payload",
         second=_PAYLOAD_X["rust"],
     ),
@@ -460,3 +475,33 @@ METAL_CROSSGL = {
         "vec4 color @ location(0)", "color", f"vec4({_COLOR})"
     ),
 }
+
+
+def visible_source(feature, *, crossgl=False):
+    """Build a visible triangle from the input template, before translation."""
+    templates = {
+        "glsl": GLSL,
+        "spirv": GLSL,
+        "hlsl": HLSL,
+        "slang": SLANG,
+        "rust": RUST,
+    }
+    dialect = CROSSGL if crossgl else templates[feature.language]
+    original = dialect[feature.name].program
+    if feature.name == "mesh-local-invocation-index":
+        # All three original vertices lie on y=0. Keep the same lane-indexed
+        # assignments and map the low two bits to the observed unit triangle.
+        if not crossgl and feature.language == "rust":
+            coordinates = "index as f32, 0.0,"
+            projected = "(index & 1) as f32, (index >> 1) as f32,"
+        else:
+            glsl = not crossgl and feature.language in ("glsl", "spirv")
+            index = "gl_LocalInvocationIndex" if glsl else "index"
+            coordinates = f"float({index}), 0.0,"
+            projected = f"float({index} & 1u), float({index} >> 1u),"
+        if original.count(coordinates) != 1:
+            raise ValueError("Expected one lane-indexed mesh vertex")
+        return original.replace(coordinates, projected)
+    if original.count(" = true;") != 1:
+        raise ValueError("Expected a single cull flag in the mesh probe")
+    return original.replace(" = true;", " = false;")

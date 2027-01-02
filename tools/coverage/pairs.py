@@ -47,6 +47,7 @@ from . import (
     placeholders,
     probes,
     runner,
+    scalar_operators,
     spirv_fallback,
     spirv_input,
     storage_writes,
@@ -476,10 +477,10 @@ def due(
     return now - measured > max_age
 
 
-def _partner_rejection(
+def _partner_verdict(
     feature: Feature, source: str, target: str, partner: Feature
 ) -> tuple[Feature, validators.Verdict | None]:
-    """``partner`` as the target probes it and any failed check. As in the target's output row, a rejected probe
+    """``partner`` and its native verdict, if available. As in the target's output row, a rejected probe
     for the usual compiler target is retried for the fallback one (:func:`.runner._native_verdict`).
     """
     if target not in probes.DIALECTS or not validators.available(
@@ -496,7 +497,7 @@ def _partner_rejection(
     partner, verdict = runner._native_verdict(
         partner, target, native.source, native.entry
     )
-    return partner, None if verdict.accepted else verdict
+    return partner, verdict
 
 
 def _fallback_target(feature: Feature, target: str, partner: Feature) -> str:
@@ -574,6 +575,10 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
                 return _width_probe(target, 1)
         if target == "spirv":
             return spirv_input.build(partner).source
+        if feature.name in scalar_operators.NAMED_VECTOR_GROUPS:
+            # Match the source's original single store, even in dialects
+            # that add component checks on their own input and output rows.
+            return probes.build(feature, target).source
         return probes.build(partner, target).source
     except probes.ProbeError:
         return ""
@@ -631,6 +636,35 @@ def _webgl_projection(row, visible, label):
     return replace(row, sources=(visible.source, other))
 
 
+def _es_function_pair(row, probe, translated):
+    from . import webgl_es_functions as functions
+
+    feature = row.feature
+    visible = replace(probe, source=functions.projected(feature.name, probe.source))
+    colors = _webgl_projection(row, visible, "projected")
+    if colors.unrun:
+        return colors
+    other = functions.companion(feature, visible.source)
+    if other:
+        kind = execution.webgl_pairs.companion_kind(feature)
+        companion = _webgl_projection(
+            row, replace(visible, source=other), f"projected-{kind}"
+        )
+        if companion.unrun:
+            return companion
+        row = replace(row, companion_sources=companion.sources)
+    result = replace(
+        row, sources=(probe.source, translated), projected_colors=colors.sources
+    )
+    if not functions.verified(result):
+        return replace(
+            row,
+            companion_sources=(),
+            unrun="unexpected ES function or projected WebGL body",
+        )
+    return result
+
+
 def _webgl_pair(row, probe, translated):
     """Preserve the original body and separately validate any companion."""
     feature = row.feature
@@ -643,8 +677,12 @@ def _webgl_pair(row, probe, translated):
         )
     if feature.name in execution.webgl_pairs.ORIGINALS:
         return replace(row, sources=(probe.source, translated))
+    if source == "gles":
+        return _es_function_pair(row, probe, translated)
     color = execution.webgl.projection(feature, pair=True)
-    visible = probes.build(
+    visible = runner._webgl_struct_probe(
+        feature, source, fragment_color=color
+    ) or probes.build(
         feature,
         source,
         fragment_color=color,
@@ -757,6 +795,50 @@ def _direct_compute(row, probe):
     )
 
 
+def _counter_fence_pair(row, probe, translated, verdict):
+    """Validate both original fences and translate a two-lane counter exchange separately."""
+    from . import gles_fences
+
+    f, target = row.feature, row.into
+    source = f.language
+    row = replace(row, sources=(probe.source, translated))
+    original = runner._validated(
+        source, probe.source, "compute", probe.entry, validators.GLSL_TREE
+    )
+    if not original.accepted:
+        return replace(row, unrun=f"the native fence failed validation\n{original.log}")
+    gap = runner._check_glsl_fence(
+        row, original.log, native=True
+    ) or runner._check_glsl_fence(row, verdict.log, native=False)
+    if gap:
+        return gap
+    exchange = gles_fences.source(f.name, probes.DIALECTS[source])
+    folder = f"to-{target}"
+    runner._keep(f, folder, source, "exchange.comp", exchange)
+    checked = runner._validated(source, exchange, "compute", probe.entry)
+    if not checked.accepted:
+        return replace(
+            row, unrun=f"the native fence exchange failed validation\n{checked.log}"
+        )
+    try:
+        other = runner.translate(
+            exchange,
+            probe.suffix,
+            runner.OUTPUT_BACKENDS[target],
+            runner.INPUT_BACKENDS[source],
+            **runner.probe_options(f),
+        )
+    except (runner.Broken, runner.Refused) as error:
+        return replace(row, unrun=f"the fence exchange did not translate\n{error}")
+    runner._keep(f, folder, source, "translated-exchange.comp", other)
+    checked = runner._validated(target, other, "compute")
+    if not checked.accepted:
+        return replace(
+            row, unrun=f"the translated fence exchange failed validation\n{checked.log}"
+        )
+    return replace(row, companion_sources=(exchange, other))
+
+
 def _sampler_pair(row: Result, probe: probes.Probe, translated: str) -> Result:
     """Keep the validated storage probe. A second translation tests nonzero offsets and implicit LOD."""
     from . import gles_fragment_textures
@@ -815,6 +897,7 @@ def run_pair(
     """
 
     driver, translated = None, ""
+    tint_checked = False
 
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[target] if outcome in ("supported", "wrong") else ""
@@ -826,6 +909,7 @@ def run_pair(
             tool,
             into=target,
             partner_target=partner.target,
+            tint_checked=tint_checked,
         )
         return driver.judge(verdict, translated, partner=partner) if driver else verdict
 
@@ -838,6 +922,11 @@ def run_pair(
                 else None
             )
             probe = published or spirv_input.build(feature, uniforms=uniforms)
+        elif execution.webgl_pairs.supports(source, target) and (
+            selection := runner._webgl_struct_probe(feature, source)
+        ):
+            # Translate the same legal WebGL expression with and without its color write.
+            probe = selection
         else:
             probe = probes.build(feature, source, uniforms=uniforms)
     except probes.ProbeError as error:
@@ -854,18 +943,18 @@ def run_pair(
         rejected = _shaped_rejection(feature, source, probe)
         if rejected:
             return result("untested", rejected)
-    partner, rejected = _partner_rejection(feature, source, target, partner)
+    partner, reference = _partner_verdict(feature, source, target, partner)
     stage = _PROBE_STAGES.get(source, {}).get(feature.stage, feature.stage)
-    if rejected:
-        if rejected.timed_out:
+    if reference and not reference.accepted:
+        if reference.timed_out:
             return runner.validation_timeout(
-                feature, DIRECTION, target, rejected, native=True, partner=partner
+                feature, DIRECTION, target, reference, native=True, partner=partner
             )
         if stage == partner.stage:
-            driver = gles_extensions.retry(partner, target, rejected.log)
+            driver = gles_extensions.retry(partner, target, reference.log)
         if not driver:
             return result(
-                "untested", f"the target's own probe is rejected: {rejected.log}"
+                "untested", f"the target's own probe is rejected: {reference.log}"
             )
     options = runner.probe_options(feature)
     try:
@@ -890,7 +979,15 @@ def run_pair(
     if not validators.available(target, partner.target):
         tool = validators.missing(target, partner.target) or validators.TOOLS[target]
         return result("untested", f"{tool} is not installed")
-    verdict = runner._validated(target, translated, stage, "", partner.target)
+    counter_fence = (
+        {source, target} == {"glsl", "gles"}
+        and feature.language == source
+        and not driver
+        and execution.opengl_pairs.counter_fence(feature)
+        and partner == replace(feature, language=target)
+    )
+    profile = validators.GLSL_TREE if counter_fence else partner.target
+    verdict = runner._validated(target, translated, stage, "", profile)
     if not verdict.accepted:
         fallback = _fallback_target(feature, target, partner)
         if fallback:
@@ -912,6 +1009,7 @@ def run_pair(
                 "sha256": hashlib.sha256(translated.encode()).hexdigest(),
             },
         )
+    tint_checked = target == "wgsl" and validators.tint_passed(reference, verdict)
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
@@ -924,7 +1022,11 @@ def run_pair(
         feature.language == source
         and partner.language == target
         and not driver
-        and execution.webgl_pairs.matches(feature, partner)
+        and (
+            execution.webgl_pairs.matches(feature, partner)
+            or execution.webgl_from_gles.matches(feature, partner)
+            or execution.webgl_from_vulkan.matches(feature, partner)
+        )
     ):
         return _webgl_pair(result("supported"), probe, translated)
     if target == "spirv":
@@ -945,8 +1047,17 @@ def run_pair(
             and opengl_sampler_pairs.supports(partner)
         ):
             return _sampler_pair(result("supported"), probe, translated)
+    if counter_fence:
+        return _counter_fence_pair(result("supported"), probe, translated, verdict)
     if stage != "compute":
         checked = result("supported")
+        if (
+            feature.language == source
+            and partner.language == target
+            and stage == feature.stage
+            and execution.gles_vulkan_pairs.accepts(checked, partner)
+        ):
+            return runner._graphics_sources(checked, probe.source, translated)
         if (
             feature.language == source
             and partner.language == target
@@ -955,13 +1066,13 @@ def run_pair(
             return runner._varying_draw(checked)
         if (
             execution.vulkan_draws.accepts(checked)
-            and execution.vulkan_draws.supports(partner)
+            and execution.vulkan_draws.supports(partner, paired=True, translated=True)
             and feature.language == source
             and partner.language == target
             and partner.name == feature.name
             and stage == feature.stage
         ):
-            return replace(checked, sources=(probe.source, translated))
+            return runner._graphics_sources(checked, probe.source, translated)
         return checked
     if (
         feature.language == source

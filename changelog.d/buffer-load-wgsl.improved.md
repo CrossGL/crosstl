@@ -1,0 +1,1 @@
+- Vulkan coverage now checks every component of HLSL `Buffer<float4>.Load` against its WGSL translation, including the storage layout and native texel values.

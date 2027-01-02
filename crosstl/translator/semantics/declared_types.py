@@ -134,11 +134,15 @@ def _child_list(node):
     children = []
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
+    exclusions = _CHILD_FIELD_EXCLUSIONS
     for field, value in node.__dict__.items():
-        # Most attributes are unset, or are empty lists, and a node is always true.
-        if not value or field in _CHILD_FIELD_EXCLUSIONS:
+        if value is None or field in exclusions:
             continue
-        kind = kinds.get(type(value))
+        # A type or callee can be a node even if its Python value is false.
+        value_type = type(value)
+        if value_type is str or (value_type is list and not value):
+            continue
+        kind = kinds.get(value_type)
         if kind is None:
             kind = A.field_kind(value)
         if kind == A.FIELD_LEAF or kind == A.FIELD_SET:
@@ -162,14 +166,21 @@ def _children(node):
     return iter(_child_list(node))
 
 
-# The child lists of the program's nodes by id, while :func:`shared_child_lists` keeps them.
+class _SharedWalks:
+    def __init__(self):
+        self.children = {}
+        # Keep at most one complete order and the latest filtered one.
+        # Subtree walks share child lists only.
+        self.orders = {}
+
+
 _CHILD_LISTS = ContextVar("crosstl_shared_child_lists", default=None)
 
 
 @contextmanager
 def shared_child_lists():
-    """Collect the children of each node once for all the checks in this context, which must not change the program."""
-    token = _CHILD_LISTS.set({})
+    """Share children and complete walks across the declaration checks on an unchanged program."""
+    token = _CHILD_LISTS.set(_SharedWalks())
     try:
         yield
     finally:
@@ -184,6 +195,20 @@ def _nodes(program, skip=frozenset(), children_of=None):
     """
     if children_of is None:
         children_of = _CHILD_LISTS.get()
+    orders = None
+    shared = isinstance(children_of, _SharedWalks)
+    if shared:
+        if isinstance(program, A.ShaderNode):
+            orders = children_of.orders
+            skip = frozenset(skip)
+            known = orders.get(bool(skip))
+            if known is not None:
+                if known[0] is program and known[1] == skip:
+                    yield from known[2]
+                    return
+                # Release the old order before allocating a new visited set.
+                del orders[bool(skip)], known
+        children_of = children_of.children
     # A rewrite can detach a visited node. Keep the node alive so its id cannot be reused during this walk.
     seen = dict.fromkeys(skip)
     stack = [program]
@@ -199,8 +224,16 @@ def _nodes(program, skip=frozenset(), children_of=None):
             children = _child_list(node)
             children.reverse()
             if children_of is not None:
-                children_of[node_id] = children
+                # Shared snapshots are never edited. Compact the many empty
+                # and single-child lists without changing explicit list caches.
+                children_of[node_id] = tuple(children) if shared else children
         stack.extend(children)
+    if orders is not None:
+        # Only an exhausted traversal can serve the next check. The dictionary
+        # already has the visit order, apart from the excluded ids at its head.
+        for excluded in skip:
+            del seen[excluded]
+        orders[bool(skip)] = program, skip, tuple(seen.values())
 
 
 def _short(name):
@@ -729,7 +762,11 @@ def _drop_open_templates(program, undeclared):
             if len(kept) < len(structs):
                 dropped = True
                 structs[:] = kept
-                (_CHILD_LISTS.get() or {}).pop(id(owner), None)
+                shared = _CHILD_LISTS.get()
+                if shared is not None:
+                    shared.children.pop(id(owner), None)
+                    # No walk started before the removal can supply a new order.
+                    shared.orders = {}
     return dropped
 
 

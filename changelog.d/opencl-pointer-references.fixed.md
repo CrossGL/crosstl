@@ -1,1 +1,0 @@
-OpenCL C output passes the address of a pointer to a function that may move it, such as `device float* thread& p` or the pointer member of a Metal structure. It passed the pointer itself, so the function used wrong memory.

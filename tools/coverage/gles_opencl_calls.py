@@ -1,8 +1,13 @@
-"""Lane-local helper calls shared by the direct OpenCL C and ES probes."""
+"""Lane-local helpers and workgroup queries shared by OpenCL C and ES probes."""
 
 from __future__ import annotations
 
 import re
+
+from . import gles_opencl_ids as ids
+from .model import DirectCompute, Feature
+
+MISMATCH = "native OpenCL helper result differs from the expected output"
 
 GROUPS = {
     "compute": "ExecutionModel.GLCompute",
@@ -12,14 +17,101 @@ GROUPS = {
         "OpFunctionCall OpAccessChain StorageClass.StorageBuffer"
     ),
 }
+WORKGROUPS = set(ids.BUILTINS)
+_DIRECT = {
+    "invocation-id-in-helper",
+    "buffer-in-helper",
+    "buffer-element-argument",
+} | WORKGROUPS
 
 
 def category(name):
     if name == "compute":
         return "stage"
-    if name == "invocation-id-in-helper":
+    if name == "invocation-id-in-helper" or name in WORKGROUPS:
         return "compute"
     return "resource"
+
+
+def direct(feature):
+    """The copy already has a direct host. Keep these checked sources separately."""
+    return feature.language == "opencl" and feature.name in _DIRECT
+
+
+def checked(name, group):
+    return (
+        isinstance(name, str)
+        and name in _DIRECT
+        and group == (ids.BUILTINS if name in WORKGROUPS else GROUPS)[name]
+    )
+
+
+def direct_profile(row, category):
+    """A checked direct OpenCL C launch with the original storage bindings."""
+    from .execution import THREADS
+
+    f = row.feature
+    return (
+        THREADS == 64
+        and f == Feature("opencl", category, f.name, None, group=f.group)
+        and row.direction in ("input", "output")
+        and row.validator == "clang"
+        and not row.validation_timeout
+        and not row.into
+        and not row.reference
+        and not row.partner_target
+        and not row.storage_offset
+        and not row.storage_format
+        and len(row.sources) == 2
+    )
+
+
+def accepts(row, kernel):
+    f = row.feature
+    if not checked(f.name, f.group) or not direct_profile(row, category(f.name)):
+        return False
+    native, translated = row.sources
+    # The runner retains the exact native kernel accepted by Clang.
+    if f.name in WORKGROUPS:
+        if (
+            not row.direct
+            or not isinstance(native, str)
+            or not row.direct.companion
+            or len(row.direct.companion) != 2
+        ):
+            return False
+        second = row.direct.companion
+        target = "probe" if row.direction == "input" else "compute_main"
+        return (
+            row.direct == DirectCompute(f, native, second)
+            and second[0] == ids.larger_group(row.direct, "opencl")
+            and all(
+                ids.bounded_query(
+                    text,
+                    kernel,
+                    wide=wide,
+                    entry_name="probe" if i == 0 else target,
+                    standalone=f.name in ids.STANDALONE,
+                    native=i == 0,
+                )
+                for wide, pair in ((False, row.sources), (True, second))
+                for i, text in enumerate(pair)
+            )
+        )
+    if row.direct != DirectCompute(f, native):
+        return False
+    if f.name == "buffer-element-argument":
+        # Direct kernels take an explicit global pointer. Inspect redundant
+        # grouping around &outp[i] without admitting (&outp)[i].
+        if "void grow(__global float* x," not in translated:
+            return False
+        translated = translated.replace("grow((&outp[i]), ", "grow(&outp[i], ")
+    return safe(translated, f.name, "opencl", native)
+
+
+def prepare(name):
+    operand, expected = samples(name)
+    return [operand], expected
 
 
 def input_name(name):

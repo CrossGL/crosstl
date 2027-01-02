@@ -31,9 +31,11 @@ from .hub_types import (
     element_type_node,
     is_pure_callee,
     iter_functions,
+    type_from_node,
 )
 from .rewrite import (
     child_slots,
+    child_values,
     clone,
     get_child,
     is_pure,
@@ -71,8 +73,7 @@ def store_aggregate_calls(program, target) -> int:
             return 0
     storer = _CallStorer(program, target, functions)
     for function in candidates:
-        storer.own = _own_variables(function)
-        storer.types = _variable_types(program, function)
+        storer.types, storer.own = _variable_types(storer.shared_types, function)
         storer.body(function, "body")
     return storer.count
 
@@ -84,18 +85,24 @@ def _can_repeat_call(function, target):
         return True
     choices = target in _CHOICE_TARGETS or target in _LIST_TARGETS
     for node in iter_subtree_nodes(body):
-        if isinstance(node, A.BinaryOpNode) and node.op in ("==", "!="):
-            return True
-        if choices and isinstance(node, A.TernaryOpNode):
-            return True
+        equality = isinstance(node, A.BinaryOpNode) and node.op in ("==", "!=")
+        if equality or (choices and isinstance(node, A.TernaryOpNode)):
+            # _is_repeated_operand can only store a call that is itself an
+            # operand. Nested comparisons are visited in their own turn.
+            if any(
+                isinstance(child, A.FunctionCallNode) for child in child_values(node)
+            ):
+                return True
     return False
 
 
 class _CallStorer(StatementHoister):
     def __init__(self, program, target, functions):
         super().__init__(program, target)
+        self.shared_types = _shared_types(program)
         self.pure = (
-            _functions_without_effects(program, functions, self.structs) | self.structs
+            _functions_without_effects(functions, self.structs, set(self.shared_types))
+            | self.structs
         )
         # The variables of the current function that only it can change, those the statement has read so far, and
         # whether it has read anything else.
@@ -216,7 +223,7 @@ class _CallStorer(StatementHoister):
         """The type of the last access in ``path``, whose first one reads ``root``, or ``None``."""
         held = self.results.get(call_name(root))
         if isinstance(root, A.IdentifierNode):
-            held = self.types.get(root.name)
+            held = self.types.get(root.name, self.shared_types.get(root.name))
         for access in path:
             if isinstance(access, A.MemberAccessNode):
                 members = self.members.get(getattr(held, "name", None), {})
@@ -312,10 +319,28 @@ class _CallStorer(StatementHoister):
             return all(map(self._is_harmless, node.elements or []))
         return is_pure(node, self.pure)
 
+    def _index_type(self, node):
+        """Keep a known integer index type when copying an array requires a temporary."""
+        if isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
+            held = self._path_type(node.operand, ())
+        elif call_name(node) in ("uint", "int"):
+            held = A.PrimitiveType(call_name(node))
+        elif isinstance(node, A.CastNode):
+            held = node.target_type
+        elif isinstance(node, A.ConstructorNode):
+            held = node.constructor_type
+        else:
+            held = None
+        if isinstance(held, (A.PrimitiveType, A.NamedType)):
+            value = type_from_node(held)
+            if value and value.kind in ("i", "u") and value.lanes == 1:
+                return held
+        # An ambiguous declaration (including a shadowed name) has no known type.
+        return A.PrimitiveType("int")
+
     def _stored(self, node, hoisted):
         name = self._fresh_name("cgl_result")
-        # An index of an array fits into 32 bits.
-        held = self._result_type(node) or A.PrimitiveType("int")
+        held = self._result_type(node) or self._index_type(node)
         local = A.VariableNode(name, clone(held), node)
         local.source_location = getattr(node, "source_location", None)
         hoisted.append(local)
@@ -327,54 +352,53 @@ def _base_field(access):
     return "object_expr" if isinstance(access, A.MemberAccessNode) else "array_expr"
 
 
-def _shared_variables(program):
-    variables = list(program.global_variables or [])
-    for stage in program_stages(program):
-        variables.extend(stage.local_variables or [])
-    return variables
-
-
-def _variable_types(program, function):
-    """The type of each variable that ``function`` may name, but for names that are declared several times."""
+def _shared_types(program):
+    """Global and stage declarations stay the same as we insert temporaries into function bodies."""
     types = {}
-    declared = [
-        (getattr(variable, "name", None), getattr(variable, "var_type", None))
-        for variable in _shared_variables(program)
-    ]
-    declared += [(p.name, p.param_type) for p in function.parameters or []]
-    if function.body is not None:
-        declared += [
-            (node.name, node.var_type)
-            for node in iter_subtree_nodes(function.body)
-            if isinstance(node, A.VariableNode)
-        ]
-    for name, held in declared:
-        types[name] = None if name in types else held
+
+    def record(variables):
+        for variable in variables or ():
+            name = getattr(variable, "name", None)
+            types[name] = None if name in types else getattr(variable, "var_type", None)
+
+    record(program.global_variables)
+    for stage in program_stages(program):
+        record(stage.local_variables)
     return types
 
 
-def _own_variables(function):
-    """The variables of ``function`` that nothing outside of it can change, unless it is given them."""
-    declared = [
-        (parameter.name, parameter.param_type)
-        for parameter in function.parameters or []
-        if not set(parameter.qualifiers) - {"in", "const"}
-    ]
+def _variable_types(shared, function):
+    """The function's declarations and the names it alone can change.
+
+    A repeated declaration has no unambiguous type. Keep its local entry even when
+    the type is unknown so a lookup cannot fall back to a hidden shared variable.
+    """
+    types = {}
+    own, indirect = set(), set()
+
+    def record(name, held, local):
+        types[name] = None if name in types or name in shared else held
+        if local:
+            if _is_indirect(held):
+                indirect.add(name)
+            else:
+                own.add(name)
+
+    for parameter in function.parameters or ():
+        record(
+            parameter.name,
+            parameter.param_type,
+            not set(parameter.qualifiers) - {"in", "const"},
+        )
     if function.body is not None:
-        declared += [
-            (node.name, node.var_type)
-            for node in iter_subtree_nodes(function.body)
-            if isinstance(node, A.VariableNode) and not node.qualifiers
-        ]
-    names = {name for name, _ in declared}
-    return names - {name for name, held in declared if _is_indirect(held)}
+        for node in iter_subtree_nodes(function.body):
+            if isinstance(node, A.VariableNode):
+                record(node.name, node.var_type, not node.qualifiers)
+    return types, own - indirect
 
 
-def _functions_without_effects(program, functions, structs):
+def _functions_without_effects(functions, structs, shared):
     """Names of the functions that change nothing but their own variables."""
-    shared = {
-        getattr(variable, "name", None) for variable in _shared_variables(program)
-    }
     calls = {}
     for function in functions:
         called = _calls_without_effects(function, structs, shared)

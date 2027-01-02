@@ -28,7 +28,8 @@ one the compiler wrote: slangc writes SPIR-V 1.5, which Vulkan 1.1 does not acce
 Where the selected runtimes include the harness's Direct3D 12 WARP, HLSL probes run there as HLSL instead, with the
 entry point :func:`validators.hlsl_entry` names, compiled by DXC for the harness's shader model
 (``tests.conformance.validators.HLSL_PROFILE``). A probe that DXC rejects there only because it calls an operation of
-Shader Model 6.7 or 6.8 is compiled again at that model (``tests.conformance.validators.later_profiles``). A probe that
+Shader Model 6.7 or 6.8 is compiled again at that model (``tests.conformance.validators.later_profiles``). The native
+multisample UAV probes start at 6.7 and require the device's optional writable multisample support. A probe that
 needs Shader Model 6.9, which the WARP device cannot create pipelines for, fails to compile and keeps its validation
 result, and so does one that queries a ray query. The Windows coverage job runs them so, and
 ``tools.coverage merge`` adds those verdicts to the rows the Linux job measured (:mod:`.report`).
@@ -108,6 +109,7 @@ from pathlib import Path
 from . import (
     atomic_results,
     bit_queries,
+    compute_words,
     executed,
     float_predicates,
     float_results,
@@ -115,9 +117,13 @@ from . import (
     gles_from_opencl,
     gles_shared,
     gles_vulkan,
+    gles_vulkan_pairs,
     glsl_opencl_desktop,
     half_words,
     hlsl_barrier,
+    hlsl_multisample,
+    hlsl_texels,
+    hlsl_texture_table,
     lanes,
     lowering,
     memory_fences,
@@ -127,6 +133,8 @@ from . import (
     opengl_pairs,
     opengl_sampler_pairs,
     ray_addresses,
+    rounded_sums,
+    rust_fences,
     rust_matrices,
     rust_runtime_arrays,
     scalar_operators,
@@ -136,11 +144,25 @@ from . import (
     vulkan_draws,
     vulkan_to_opencl,
     webgl,
+    webgl_from_gles,
+    webgl_from_vulkan,
     webgl_pairs,
     wgsl_samples,
     workgroup_barrier,
 )
-from .model import PAIR, Feature, Param, Result, Signature, Type
+from .compute_words import (
+    _BROKEN,
+    _LARGEST_DOT,
+    _ROUNDING,
+    _UNWRITTEN,
+    DIVERGED,
+    REJECTED,
+    SPAN,
+    THREADS,
+    difference,
+    inputs,
+)
+from .model import DEFAULT_WORKERS, PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .slang_heaps import SlangHeapProbe
 from .storage_probes import (
@@ -148,10 +170,18 @@ from .storage_probes import (
     CounterProbe,
     RepeatedProbe,
     SlangWordProbe,
+    alternate_read,
     buffer_probe,
+    dimension_reference,
 )
 from .storage_writes import expected as expected_storage_write
 from .storage_writes import image_store, image_update, seed_image_store
+
+# Keep the same helpers available to the other dispatchers and the coverage tracker.
+direct_inputs = compute_words.direct_inputs
+short_circuit_writes = compute_words.short_circuit_writes
+_ATOMIC_WORDS = compute_words._ATOMIC_WORDS
+_disagreement = compute_words._disagreement
 
 # Row comparators with their own native host. Each decides which two-source probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
@@ -161,11 +191,10 @@ _DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
 DIRECT_PAIRS = {
     ("opencl", "gles"): gles_from_opencl,
     ("gles", "opencl"): opencl_from_gles,
+    ("gles", "webgl"): webgl_from_gles,
+    **{(source, "webgl"): webgl_from_vulkan for source in webgl_from_vulkan.LANGUAGES},
     **{(origin, "opencl"): vulkan_to_opencl for origin in vulkan_to_opencl.LANGUAGES},
 }
-
-# Runtime comparisons and driver links can both launch native compiler processes.
-DEFAULT_WORKERS = 4
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -180,11 +209,8 @@ _ON_VULKAN = _STAND_IN_TARGETS | {"gles"}
 # target's own probe of it. Of these, only Metal states the binding of each buffer in the kernel's signature.
 _STOOD_IN = frozenset({"cuda", "hip", "metal", "mojo", "opencl"})
 _STATES_BINDINGS = frozenset({"metal"})
-THREADS = 64
 # Output words one thread may write: a 4x4 float matrix is the largest result a probe stores.
 WORDS = 16
-# Input elements one thread may read past its own: three 4x4 matrix arguments.
-SPAN = 48
 _INPUT = re.compile(r"\b(fin|iin|uin)\b")
 # The output declarations of the native compute probes that run without lowering to SPIR-V.
 _FLOAT_OUTPUT = {
@@ -253,16 +279,6 @@ _INEXACT = re.compile(
     r"(?:Length|Distance|Cross|Normalize|FaceForward|Reflect|Refract|Determinant|MatrixInverse|Sin|Cos|Tan|Asin|Acos"
     r"|Atan|Atan2|Sinh|Cosh|Tanh|Asinh|Acosh|Atanh|Pow|Exp|Log|Exp2|Log2|Sqrt|InverseSqrt)\b"
 )
-# How far apart two such results may be: 2^-20 of the larger, and of 64 at least, the largest product of two
-# four-component vectors whose components are inputs, which are smaller than 4. That is 16 rounding errors.
-_ROUNDING = 2.0**-20
-_LARGEST_DOT = 64.0
-# The word the harness fills an output buffer with, which a probe that does not write there leaves.
-_UNWRITTEN = 0xA5A5A5A5
-# The elements of every eight of an atomic probe's integer input that hold a word chosen for what the probe works on, an
-# output element that starts as :data:`_UNWRITTEN`: that word itself, so a compare-exchange finds it, and the two that
-# an unsigned maximum and a signed minimum keep instead of it, all in some of the invocations.
-_ATOMIC_WORDS = {0: _UNWRITTEN, 2: 0xFFFFFFF0, 5: 0x80000000}
 # The HLSL calls DXC lowers to DXIL as another value than the function's definition: an inexact remainder, and a
 # mantissa without the argument's sign.
 _DXIL_REMAINDER = re.compile(r"\bfmod\s*\(")
@@ -286,25 +302,18 @@ _RUST_GPU_CHECKED = {
     "checked_add_unsigned": 1,
     "checked_sub_unsigned": -1,
 }
-DIVERGED = "computes different results from the native probe"
 REBOUND = "binds other resources than the native probe"
 LOST_INVARIANCE = "drops the native position invariance guarantee"
 LOST_CONSERVATIVE_DEPTH = "drops the native depth_greater guarantee"
 LOST_BARRIER = "drops workgroup synchronization before the shared read"
 LOST_FENCE = "drops required memory ordering before the store"
-WITHHELD = frozenset({LOST_BARRIER, LOST_FENCE})
+LOST_SUBGROUP = "drops required subgroup synchronization before the store"
+WITHHELD = frozenset({LOST_BARRIER, LOST_FENCE, LOST_SUBGROUP})
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
 STAND_IN = "The native probe is the target's own probe of the construct"
-REJECTED = "is rejected by the runtime"
 # An execution failure leaves the compiler verdict intact. Validation can time out as well, so only
 # record these statuses when they come from the execution worker after a successful native run.
 RUNTIME_FAILURES = frozenset({"timeout", "runtime-error"})
-# Harness outcomes of a translation that ran, or failed to, where its native probe ran.
-_BROKEN = {
-    "memory-corruption": "writes outside its output buffer or into its input buffer",
-    "driver-rejected": REJECTED,
-    "diverged": DIVERGED,
-}
 # How much of the runtime's message for a rejected translation its diagnostic quotes, after the first line.
 _QUOTED_LINES = 6
 _QUOTED_CHARS = 600
@@ -332,6 +341,7 @@ def failure(detail: str) -> str:
         LOST_CONSERVATIVE_DEPTH,
         LOST_BARRIER,
         LOST_FENCE,
+        LOST_SUBGROUP,
         *_BROKEN.values(),
     )
     return next((text for text in said if f"the translation {text}" in first), "")
@@ -435,7 +445,11 @@ def executable(result: Result) -> bool:
     """
     if result.outcome != "supported" or len(result.sources) != 2:
         return False
-    if vulkan_draws.accepts(result) or wgsl_samples.accepts(result):
+    if (
+        gles_vulkan_pairs.accepts(result)
+        or vulkan_draws.accepts(result)
+        or wgsl_samples.accepts(result)
+    ):
         return True
     if opengl_sampler_pairs.direct(result):
         return opengl_sampler_pairs.accepts(result)
@@ -445,6 +459,13 @@ def executable(result: Result) -> bool:
         if result.into in webgl_pairs.DEVICES:
             return webgl_pairs.accepts(result)
         return not result.into and webgl.accepts(result)
+    if result.feature.language == "gles" and result.into == "webgl":
+        return webgl_from_gles.accepts(result)
+    if (
+        result.into == "webgl"
+        and result.feature.language in webgl_from_vulkan.LANGUAGES
+    ):
+        return webgl_from_vulkan.accepts(result)
     if result.feature.language == "gles" and result.feature.stage in (
         "vertex",
         "geometry",
@@ -477,6 +498,16 @@ def executable(result: Result) -> bool:
     native = input_buffers(result.sources[0])
     if not native or not set(_SCALAR_INPUTS.values()).issuperset(native):
         return False
+    if rust_fences.direct(result):
+        # Matching input declarations follow the usual interface rule. Only
+        # the verified barrier probe can omit the unused fin in translation.
+        if translated := input_buffers(result.sources[1]):
+            return native == translated
+        return (
+            memory_fences.applies(result)
+            and native == ("fin",)
+            and "fin: &[f32]" in result.sources[0]
+        )
     return _cell(result) or native == input_buffers(result.sources[1])
 
 
@@ -635,7 +666,11 @@ def languages(result: Result) -> tuple[str, str]:
 
 def _compiler_languages(result: Result) -> tuple[str, ...]:
     """Include the intermediate compiler in reported versions and kept verdicts."""
-    if slang_dst.accepts(result):
+    if slang_dst.accepts(result) or (
+        result.into
+        and vulkan_draws.slang_reference(result.feature.language, result.feature.name)
+        and (gles_vulkan_pairs.accepts(result) or vulkan_draws.accepts(result))
+    ):
         return "slang", "hlsl", result.into
     if (
         result.feature.language == "spirv"
@@ -752,52 +787,6 @@ def _missing_module(role: str, language: str, diagnostics: list[str]) -> str:
         else ""
     )
     return f"{role} ({code}{location})"
-
-
-def inputs(buffer: str, atomic: bool = False):
-    """The input every probe reading ``buffer`` gets, the same on every run; ``atomic`` for a probe of an atomic
-    operation, whose input also holds the words of :data:`_ATOMIC_WORDS`, of which a float one takes the first.
-    """
-    import numpy as np
-
-    count = THREADS + SPAN
-    generator = np.random.default_rng(0)
-    if buffer == "fin":
-        data = generator.uniform(-4.0, 4.0, count).astype(np.float32)
-    else:
-        dtype = np.int32 if buffer == "iin" else np.uint32
-        data = generator.integers(0, 16, count).astype(dtype)
-    if atomic:
-        words = data.view(np.uint32)
-        for element, word in _ATOMIC_WORDS.items():
-            if buffer != "fin" or word == _UNWRITTEN:
-                words[element::8] = word
-    return data
-
-
-def direct_inputs(name: str, buffer: str):
-    """Inputs for direct readbacks, including comparison ties and conditional writes."""
-    import numpy as np
-
-    if name == "short-circuit-logic":
-        # Exercise zero divisors, both sides of || and both paths that leave the output untouched.
-        if buffer == "fin":
-            return np.resize(np.array([2, -1, 2, 2, 1, -1], np.float32), THREADS + SPAN)
-        if buffer == "iin":
-            return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
-    values = inputs(buffer)
-    if buffer == "iin" and name in scalar_operators.NAMES:
-        scalar_operators.seed(name, values, THREADS)
-    return values
-
-
-def short_circuit_writes(kind: str, words) -> bool:
-    """Require the exact pattern, including untouched lanes 3 and 4 in each block of six."""
-    import numpy as np
-
-    one, two = np.array([1.0, 2.0], np.float32).view(np.uint32)
-    expected = np.array([one, two, two, _UNWRITTEN, _UNWRITTEN, two], np.uint32)
-    return kind == "float" and np.array_equal(words, np.resize(expected, THREADS))
 
 
 def probe_inputs(feature: Feature, buffer: str):
@@ -1090,75 +1079,6 @@ def rounding(texts: list[str]) -> float | None:
     if not _writes_floats(texts[0]):
         return None
     return _ROUNDING if any(_INEXACT.search(text) for text in texts) else 0.0
-
-
-def difference(
-    native,
-    translated,
-    exact=None,
-    within: float | None = None,
-    exact_within: float = 0.0,
-    *,
-    floating: bool = True,
-    checked_vector: bool = False,
-) -> str:
-    """How the output words ``translated`` differ from ``native``, or an empty string when they match.
-
-    In a floating output, two NaNs match whatever their payload. ``exact``, when given, holds the words
-    the exact result writes at the start of the output (:func:`exact_words`); a translated word there also matches
-    when it is the exact one, or a float at most ``exact_within`` times the exact one from it. ``within``, when given, is
-    the relative distance of :func:`rounding` at which two floats match. Zero allows zeros of either sign to match.
-
-    For checked integer vectors the exact result, if available, is required. All words are compared bitwise,
-    including integers whose bits would describe NaNs.
-    """
-    import numpy as np
-
-    if checked_vector:
-        expected = native
-        if exact is not None:
-            expected = native.copy()
-            expected[: len(exact)] = exact
-        return _disagreement(expected, translated, expected != translated, exact)
-
-    differ = native != translated
-    if floating:
-        floats = (native.view(np.float32), translated.view(np.float32))
-        differ &= ~(np.isnan(floats[0]) & np.isnan(floats[1]))
-    if exact is not None:
-        count = len(exact)
-        written = translated[:count]
-        differ[:count] &= written != exact
-        if floating:
-            differ[:count] &= ~(
-                np.isnan(floats[1][:count]) & np.isnan(exact.view(np.float32))
-            )
-        if floating and exact_within:
-            values = exact.view(np.float32).astype(np.float64)
-            differ[:count] &= ~np.isclose(
-                written.view(np.float32), values, rtol=exact_within, atol=0
-            )
-    if floating and within is not None:
-        wide = [np.where(np.isfinite(f), f, np.nan).astype(np.float64) for f in floats]
-        largest = np.fmax(np.fmax(np.abs(wide[0]), np.abs(wide[1])), _LARGEST_DOT)
-        near = np.abs(wide[0] - wide[1]) <= within * largest
-        differ &= ~near | (native == _UNWRITTEN) | (translated == _UNWRITTEN)
-    return _disagreement(native, translated, differ)
-
-
-def _disagreement(expected, translated, differ, exact=None) -> str:
-    import numpy as np
-
-    if not differ.any():
-        return ""
-    word = int(np.argmax(differ))
-    checked = exact is not None and word < len(exact)
-    reference = "the exact checked result is" if checked else "the native probe writes"
-    detail = f"{DIVERGED}'s exact checked result" if checked else DIVERGED
-    return (
-        f"{detail}\n{int(differ.sum())} output words differ. The first, word {word}, is "
-        f"{int(translated[word]):#010x}; {reference} {int(expected[word]):#010x}."
-    )
 
 
 def _half_square(result: Result, assembly: str, data):
@@ -1482,6 +1402,7 @@ def _case(
     out_init=None,
     paired=None,
     bit_query=None,
+    texture_slot=None,
     slots=None,
     omitted_input=False,
     word_reference=None,
@@ -1514,8 +1435,8 @@ def _case(
             )
         if bit_query is not None:
             return bit_queries.check_native(bit_query, capture[identity])
-        if receiver and identity.endswith("-native"):
-            return receiver.check_native(output)
+        if isinstance(word_reference, rounded_sums.Reference):
+            return word_reference.check(capture[identity])
         if word_reference is not None:
             expected, operation, active, rule = word_reference
             if (
@@ -1541,6 +1462,10 @@ def _case(
                         f"expected {int(expected[i]):#010x} ({rule})"
                     )
                 }
+        # For size queries, compare the upload first to report the precise
+        # mismatch, then require the buffer fixture's independent check too.
+        if receiver and identity.endswith("-native"):
+            return receiver.check_native(output)
         if paired is not None:
             # Apply the matrix's existing bound for approximate functions to
             # the native reference only. Translation comparison stays unchanged.
@@ -1585,6 +1510,7 @@ def _case(
         out_count=out_count,
         out_init=out_init,
         writable_inputs=receiver.writable_inputs if receiver else (),
+        d3d12_texture_slot=texture_slot,
         d3d12_queue=(
             receiver.uav(identity.endswith("-translated"))
             if language == "hlsl" and isinstance(receiver, CounterProbe)
@@ -1638,6 +1564,7 @@ def rebinding(
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
     both get a constants block. ``input_count`` is the number of storage inputs the host supplies to both probes.
     ``translated_input_count`` replaces that count for a translation that binds just a queue's counter.
+    Set ``omitted`` to the role with an unused input or ``"both"`` for a verified Rust barrier pair.
     A kernel's translated storage slots can differ from its stand-in's when the kernel declares global constants.
     """
     from tests.conformance.interface import (
@@ -1663,7 +1590,7 @@ def rebinding(
                     else input_count
                 ),
                 slots=slots,
-                omitted_input=role == omitted,
+                omitted_input=omitted in (role, "both"),
                 d3d12_queue=queue.uav(role == "translated") if queue else None,
                 d3d12_cbv=repeated.binding(role == "translated") if repeated else None,
             )
@@ -1745,7 +1672,8 @@ def _execute(
     suffix, cases, outputs, lowered = SUFFIXES[runs_as], [], {}, set()
     rebound, comparisons, skipped = {}, {}, {}
     repeats = {}
-    halfway = {}
+    supplemental = {}
+    receipts = {}
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
@@ -1753,6 +1681,11 @@ def _execute(
         dst_reference = None
         matrix_reference = None
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        texel = isinstance(receiver, hlsl_texels.BufferLoad)
+        typed = via_spirv and hlsl_texels.typed_views(result, runtime)
+        if texel and runtime != "vulkan-lavapipe":
+            skipped[index] = "the typed Buffer.Load probe requires lavapipe"
+            continue
         heap = isinstance(receiver, SlangHeapProbe)
         if heap and runtime != "vulkan-lavapipe":
             skipped[index] = "the descriptor probe requires lavapipe with storage-buffer array indexing"
@@ -1946,6 +1879,14 @@ def _execute(
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
         word_reference = dst_reference or half_reference or matrix_reference
+        sample_query = hlsl_multisample.accepts(result, runtime)
+        if sample_query:
+            word_reference = hlsl_multisample.reference(
+                result.feature, names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            if word_reference is None:
+                skipped[index] = "cannot verify the HLSL multisample probe inputs"
+                continue
         dxil_barrier = None
         glsl_exchange = _glsl_barrier(result)
         fence = memory_fences.applies(result)
@@ -1964,10 +1905,14 @@ def _execute(
                     module = memory_fences.PROFILES[result.feature.language, runtime]
                     skipped[index] = memory_fences.unverified(role, operation, module)
                     continue
+                if result.feature.language == "rust":
+                    # Each submitted module has a single live storage buffer.
+                    # Keep binding zero vacant and outp at its original slot.
+                    omitted = "both"
                 if not translated:
-                    # The marker can match even when there is no memory ordering.
+                    # The marker can match even when the barrier is missing.
                     # Require a real native readback before reporting the loss.
-                    rebound[index] = LOST_FENCE
+                    rebound[index] = _lost_fence(operation)
             elif runs_as != "hlsl" or runtime != "d3d12-warp":
                 skipped[index] = (
                     "memory ordering needs the SPIR-V or DXIL of this dispatch"
@@ -2022,24 +1967,68 @@ def _execute(
                     # Do not dispatch a read that races another invocation's write.
                     # The native shader still has to pass an independent readback.
                     rebound[index] = LOST_BARRIER
-        if word_reference is not None:
-            within, floating = None, False
-        elif scalar_operators.accepts(result.feature):
-            if names != ("iin",):
-                skipped[index] = "the scalar operator needs a single integer input"
+        if word_reference is None and scalar_operators.accepts(
+            result.feature, runtime=runtime
+        ):
+            name = result.feature.name
+            expected_names = scalar_operators.input_names(result.feature)
+            if names != expected_names:
+                skipped[index] = (
+                    f"the {name} probe needs a float input"
+                    if expected_names == ("fin",)
+                    else (
+                        "the vector probe needs float and integer inputs"
+                        if name in scalar_operators.MIXED_VECTORS
+                        else "the scalar operator needs a single integer input"
+                    )
+                )
                 continue
             word_reference = scalar_operators.reference(
-                result.feature.name,
-                data[0],
+                name,
+                data if name in scalar_operators.MIXED_VECTORS else data[0],
                 THREADS,
                 WORDS,
                 _UNWRITTEN,
+                ordered_adds=runtime == "d3d12-warp",
                 native=(
                     (result.sources[0], texts[0])
                     if runtime == "vulkan-lavapipe" and not result.reference
                     else None
                 ),
             )
+        read_again = alternate_read(result, runtime) if via_spirv else None
+        extra = None
+        texture_table = hlsl_texture_table.accepts(result, runtime)
+        if texture_table:
+            launches = hlsl_texture_table.readbacks(
+                names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            if launches is None:
+                skipped[index] = "cannot verify the HLSL texture array selector"
+                continue
+            (data, word_reference), extra = launches
+        if read_again:
+            payload = read_again.inputs()
+            reference = None
+            if read_again.byte_offset is None:
+                word_reference = dimension_reference(result, data, texts[0])
+                reference = dimension_reference(result, payload, texts[0])
+            extra = payload, reference
+        if typed:
+            readbacks = hlsl_texels.readbacks(
+                result, names, data, THREADS, WORDS, _UNWRITTEN, texts[0]
+            )
+            if readbacks is None:
+                skipped[index] = "cannot verify the typed buffer indices or texel count"
+                continue
+            word_reference, extra = readbacks
+        # Validate the native vector result exactly. Keep its existing
+        # floating-point policy for the translation on each runtime.
+        if (
+            word_reference is not None
+            and result.feature.name not in scalar_operators.FLOAT_SUMMARIES
+            and result.feature.name not in scalar_operators.NAMED_VECTOR_GROUPS
+        ):
             within, floating = None, False
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax
@@ -2053,12 +2042,43 @@ def _execute(
         else:
             within = None
             floating = _writes_floats(texts[0], runs_as)
-        ties = None
+        # Preserve the existing translation comparison. This additional
+        # check of the rounded sum applies only to the native readback.
+        if result.feature.name in rounded_sums.INPUTS:
+            if (
+                not rounded_sums.accepts(result.feature)
+                or names != rounded_sums.INPUTS[result.feature.name]
+            ):
+                skipped[index] = (
+                    "the matrix-vector product needs one floating-point input"
+                    if result.feature.name == rounded_sums.MATRIX
+                    else (
+                        "the vector index needs floating-point and signed inputs"
+                        if result.feature.name == rounded_sums.DYNAMIC
+                        else "the array of arrays needs floating-point and signed inputs"
+                    )
+                )
+                continue
+            word_reference = rounded_sums.reference(
+                result.feature.name,
+                data,
+                THREADS,
+                THREADS * WORDS,
+                _UNWRITTEN,
+                native=(
+                    (result.sources[0], texts[0])
+                    if runtime == "vulkan-lavapipe" and not result.reference
+                    else None
+                ),
+            )
+            if word_reference is None:
+                skipped[index] = rounded_sums.unverified(result.feature.name)
+                continue
         if nearest_even.accepts(result, runtime):
-            ties = nearest_even.alternate(
+            extra = nearest_even.alternate(
                 result.feature, names, data, THREADS, WORDS, _UNWRITTEN
             )
-            if ties is None:
+            if extra is None:
                 skipped[index] = (
                     "cannot verify the halfway rounding probe's input layout"
                 )
@@ -2078,8 +2098,32 @@ def _execute(
             paths.append(path)
         repeated = isinstance(receiver, RepeatedProbe)
         profiled = via_spirv and repeated
-        checked_layout = profiled or (via_spirv and rust_runtime_arrays.accepts(result))
-        if checked_layout:
+        checked_layout = (
+            profiled
+            or texel
+            or typed
+            or (via_spirv and rust_runtime_arrays.accepts(result))
+        )
+        if texel:
+            native_error, changed = (
+                receiver.layout_error(path, text, _spirv_buffers(text)[0], translated)
+                for path, text, translated in zip(paths, texts, (False, True))
+            )
+        elif typed:
+            native_error, changed = (
+                hlsl_texels.layout_error(
+                    path,
+                    text,
+                    _spirv_buffers(text)[0],
+                    language=spoken,
+                    storage=result.feature == hlsl_texels.RW_LOAD,
+                    output=translated and result.direction == "output",
+                )
+                for path, text, spoken, translated in zip(
+                    paths, texts, languages(result), (False, True)
+                )
+            )
+        elif checked_layout:
             native_error, changed = (
                 (
                     gles_vulkan.layout_error(
@@ -2096,10 +2140,16 @@ def _execute(
                 )
                 for path, text, translated in zip(paths, texts, (False, True))
             )
+        if checked_layout:
             if native_error:
                 skipped[index] = f"its native probe did not run (harness-error)\nUnexpected Vulkan interface: {native_error}"
                 continue
-            if changed:
+            if typed and changed:
+                # Preserve the existing bounded comparison and its binding checks.
+                # Its failure is still decisive. A pass cannot prove all 64 reads.
+                extra = None
+                checked_layout = False
+            elif changed:
                 # Reflected bindings could silently follow a misplaced block.
                 # Establish a native verdict before reporting the static disagreement.
                 rebound[index] = f"Translation not dispatched: {changed}"
@@ -2124,6 +2174,12 @@ def _execute(
             if role == "translated" and index in rebound:
                 continue
             identity = f"{index:05d}-{role}"
+            texture_slot = None
+            if texture_table:
+                # DirectX output places the SRV after the two storage buffers.
+                texture_slot = (
+                    2 if role == "translated" and result.direction == "output" else 4
+                )
             view = write
             if (
                 role == "translated"
@@ -2147,8 +2203,9 @@ def _execute(
                 out_init=out_init,
                 paired=paired if role == "native" else None,
                 bit_query=bit_query if role == "native" else None,
+                texture_slot=texture_slot,
                 slots=slots if role == "translated" else native_slots,
-                omitted_input=role == omitted,
+                omitted_input=omitted in (role, "both"),
                 word_reference=word_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
@@ -2156,6 +2213,10 @@ def _execute(
                 update=update,
                 classification=classification if role == "native" else None,
             )
+            if sample_query:
+                case.d3d12_sample_query = hlsl_multisample.binding(
+                    result, role == "translated"
+                )
             if fence and not via_spirv:
                 case.dxil_barrier = partial(
                     hlsl_barrier.ordered,
@@ -2163,7 +2224,7 @@ def _execute(
                     native=role == "native",
                 )
             elif dxil_barrier is not None:
-                case.dxil_barrier = dxil_barrier
+                case.dxil_barrier = partial(dxil_barrier, native=role == "native")
             # Supply the same texels when the target widens a 1D image to a single row.
             if (
                 role == "translated"
@@ -2202,11 +2263,32 @@ def _execute(
                     ]
                 cases.append(alternate)
                 environments[second] = environments[identity]
-            elif ties is not None:
+            elif extra is not None:
                 # Reuse the exact modules and bindings, retaining the entire
                 # first dispatch. Only the native shader supplies a reference.
-                second = halfway[identity] = f"halfway-{identity}"
-                payload, reference = ties
+                prefix = "texels" if typed else "halfway"
+                if texture_table:
+                    prefix = "descriptor"
+                if read_again:
+                    prefix = (
+                        "bytes" if read_again.byte_offset is not None else "dimensions"
+                    )
+                length = read_again.out_count if read_again else THREADS * WORDS
+                second = f"{prefix}-{identity}"
+                supplemental.setdefault(length, {})[identity] = second
+                payload, reference = extra
+                if typed or read_again or texture_table:
+                    # Both launches must use the same compiled source. Verify
+                    # the emitted bytes including Windows newlines, and each upload.
+                    assembly = runner.digest(
+                        path.read_bytes() if texture_table else text.encode()
+                    )
+                    for key, buffers in ((identity, data), (second, payload)):
+                        receipts[key] = {
+                            "sourceSHA256": assembly,
+                            "artifactSHA256": assembly,
+                            "inputSHA256": runner.input_digest(buffers),
+                        }
                 cases.append(
                     _case(
                         second,
@@ -2217,19 +2299,26 @@ def _execute(
                         outputs,
                         group,
                         slots=case.slots,
+                        texture_slot=texture_slot,
                         word_reference=reference if role == "native" else None,
-                        allow_zero_sign=not nearest_even.PRESERVES_ZERO.search(text),
+                        receiver=read_again,
+                        allow_zero_sign=not read_again
+                        and not typed
+                        and not texture_table
+                        and not nearest_even.PRESERVES_ZERO.search(text),
                     )
                 )
                 environments[second] = environments[identity]
         if (
-            index in rebound
+            texture_table
+            or index in rebound
             or checked_layout
             or heap
+            or sample_query
             or isinstance(receiver, SlangWordProbe)
         ):
-            # The Slang pointer and descriptor accesses are checked in
-            # each harness job before dispatch. Other layouts were checked above.
+            # Each job checks the Slang pointer, descriptor or multisample
+            # probe interface before dispatch. Other layouts were checked above.
             continue
         rebound[index] = rebinding(
             runs_as,
@@ -2247,6 +2336,8 @@ def _execute(
             omitted=omitted,
             repeated=receiver if repeated else None,
         )
+        if typed and changed and not rebound[index]:
+            rebound[index] = f"{hlsl_texels.PARTIAL}\n{changed}"
     if not cases:
         return {}, skipped
     # Native SPIR-V probes also carry their compiler's version. Slang's pointer probes list storage buffers in
@@ -2268,8 +2359,10 @@ def _execute(
             environment=environment,
         )
     ]
-    if halfway:
-        records = nearest_even.combine(records, outputs, halfway, THREADS * WORDS)
+    for length, launches in supplemental.items():
+        records = nearest_even.combine(
+            records, outputs, launches, length, receipts=receipts, runtime=runtime
+        )
     if repeats:
         records = gles_vulkan.combine(records, outputs, repeats)
     found = {}
@@ -2292,6 +2385,22 @@ def _execute(
         for index, _ in chunk
         if index not in found and index not in skipped
     }
+
+
+def _lost_fence(operation):
+    return LOST_SUBGROUP if operation in rust_fences.CONTROL else LOST_FENCE
+
+
+def draw_compilers(spoken_languages, name):
+    """Compiler names in the runtime diagnostic, in native-to-translation order."""
+    return " and ".join(
+        dict.fromkeys(
+            compiler
+            for spoken in spoken_languages
+            if spoken != "spirv"
+            for compiler in vulkan_draws.compilers(spoken, name)
+        )
+    )
 
 
 def _judge(
@@ -2318,7 +2427,7 @@ def _judge(
         and result.feature.language == "hlsl"
         and (fence or lanes.checked_group_barrier(result.feature))
     )
-    lost_fence = fence and via_spirv and rebound == LOST_FENCE
+    lost_fence = fence and via_spirv and rebound == _lost_fence(result.feature.name)
     glsl_exchange = _glsl_barrier(result)
     desktop = glsl_exchange and not via_spirv
     lost_barrier = rebound == LOST_BARRIER and (
@@ -2328,10 +2437,20 @@ def _judge(
             and lanes.checked_group_barrier(result.feature)
         )
     )
+    texel = via_spirv and hlsl_texels.accepts(result)
+    device_runtime = (native or {}).get("runtime")
+    typed = via_spirv and hlsl_texels.typed_views(result, device_runtime)
+    read_again = alternate_read(result, device_runtime) if via_spirv else None
+    partial_read = (
+        rebound if typed and rebound and rebound.startswith(hlsl_texels.PARTIAL) else ""
+    )
+    if partial_read:
+        rebound = ""
     withheld = rebound and (
         lost_barrier
         or lost_fence
         or gles_vulkan.accepts(result)
+        or texel
         or (via_spirv and rust_runtime_arrays.accepts(result))
     )
     if not native or (not translated and not withheld):
@@ -2348,6 +2467,76 @@ def _judge(
         )
     if webgpu_words is None and native["outcome"] != "preserved":
         return replace(result, unrun=_unran("its native probe", native))
+    sample_query = not via_spirv and hlsl_multisample.accepts(result, "d3d12-warp")
+    if typed or read_again or sample_query:
+        label = "multisample probe" if sample_query else "typed buffer"
+        if read_again:
+            label = (
+                "byte-address buffer"
+                if read_again.byte_offset is not None
+                else "buffer dimension"
+            )
+        extent = (
+            2 * read_again.out_count
+            if read_again
+            else THREADS * WORDS * (1 if sample_query or partial_read or rebound else 2)
+        )
+        for role, record in (("native", native), ("translated", translated)):
+            if (
+                record
+                and record["outcome"] == "preserved"
+                and not hlsl_texels.complete(
+                    record,
+                    f"{index:05d}-{role}",
+                    outputs,
+                    extent,
+                    "d3d12-warp" if sample_query else "vulkan-lavapipe",
+                )
+            ):
+                return replace(
+                    result, unrun=f"missing verified {role} {label} readbacks"
+                )
+        if (
+            translated
+            and translated["outcome"] == "preserved"
+            and native["execution"]["device"] != translated["execution"]["device"]
+        ):
+            return replace(result, unrun=f"conflicting {label} devices")
+    if texel:
+        for role, record in (("native", native), ("translated", translated)):
+            if (
+                record
+                and record["outcome"] == "preserved"
+                and not hlsl_texels.verified(record, f"{index:05d}-{role}", outputs)
+            ):
+                return replace(
+                    result, unrun=f"missing verified {role} Buffer.Load readback"
+                )
+        if (
+            translated
+            and translated["outcome"] == "preserved"
+            and (
+                rebound
+                or native["execution"]["device"] != translated["execution"]["device"]
+            )
+        ):
+            return replace(result, unrun="conflicting Buffer.Load dispatch evidence")
+        if translated and translated["outcome"] == "interface-changed":
+            rebound = translated.get("message") or "Unexpected Buffer.Load interface"
+        if rebound:
+            # The translation was not launched. A different storage representation
+            # may still be equivalent, so leave its checker verdict open.
+            return replace(
+                result, unrun=f"the translation did not run (harness-error)\n{rebound}"
+            )
+    if not via_spirv and hlsl_texture_table.accepts(result, "d3d12-warp"):
+        if translated["outcome"] == "interface-changed":
+            return replace(result, unrun=_unran("the translation", translated))
+        if (
+            translated["outcome"] == "preserved"
+            and native["execution"]["device"] != translated["execution"]["device"]
+        ):
+            return replace(result, unrun="conflicting texture table devices")
     if glsl_exchange:
         host = "opengl-llvmpipe" if desktop else "vulkan-lavapipe"
         for role, record in (("native", native), ("translated", translated)):
@@ -2400,18 +2589,24 @@ def _judge(
             result,
             unrun="the runtime compiles the translation only at a lower version than it declares, and rejects it",
         )
-    compilers = " and ".join(
-        dict.fromkeys(
-            compiler
-            for spoken in (
-                languages(result) if webgpu_words is None else (result.into,)
-            )
-            if spoken != "spirv"
-            for compiler in vulkan_draws.compilers(spoken, result.feature.name)
-        )
+    compilers = draw_compilers(
+        languages(result) if webgpu_words is None else (result.into,),
+        result.feature.name,
     )
     if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
         compilers = f"{slang_dst.COMPILERS} (native) and {validators.TOOLS[result.into]} (translation)"
+    elif (
+        via_spirv
+        and result.feature.stage in ("tessellation-control", "tessellation-evaluation")
+        and vulkan_draws.accepts(result)
+    ):
+        if vulkan_draws.slang_reference(result.feature.language, result.feature.name):
+            compilers = slang_dst.COMPILERS
+            if result.into:
+                target = " and ".join(validators.toolchain(result.into))
+                compilers += f" (native) and {target} (translation)"
+        elif vulkan_draws.slang_reference(result.into, result.feature.name):
+            compilers = f"dxc (native) and {slang_dst.COMPILERS} (translation)"
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
@@ -2423,9 +2618,9 @@ def _judge(
             )
         module = "DXIL" if dxil else "SPIR-V"
         detail = (
-            f"{where}, the translation {LOST_FENCE}\n"
+            f"{where}, the translation {_lost_fence(result.feature.name)}\n"
             f"The native {result.feature.name} and its zero marker passed. The translated {module} "
-            "lacks the required fence before the store, so it was not dispatched."
+            "lacks the required barrier before the store, so it was not dispatched."
         )
         return replace(result, outcome="wrong", detail=detail, withheld=runtime)
     if lost_barrier:
@@ -2441,7 +2636,7 @@ def _judge(
             )
         memory = (
             "combined workgroup and storage"
-            if result.feature.name == workgroup_barrier.COMBINED
+            if result.feature.name in workgroup_barrier.BOTH
             else (
                 "storage"
                 if result.feature.name in workgroup_barrier.STORAGE
@@ -2537,12 +2732,29 @@ def _judge(
         first, _, rest = found.partition("\n")
         if receiver:
             rest += f"\nReadback words are {receiver.description}."
+            if read_again:
+                extra = (
+                    f"start at byte {read_again.byte_offset}"
+                    if read_again.byte_offset is not None
+                    else f"describe {read_again.description}"
+                )
+                rest += f"\nWords {read_again.out_count} onward {extra}."
+        elif typed and not partial_read:
+            rest += f"\nWords {THREADS * WORDS} onward visit every texel once."
+        elif (
+            via_spirv
+            and result.feature.name in vulkan_draws.DEPTH_DRAWS
+            and (draw := translated.get("depth_receipt"))
+        ):
+            rest += f"\n{draw}"
         elif nearest_even.accepts(result, runtime):
             rest += (
                 f"\nWords {THREADS * WORDS} onward are the halfway rounding dispatch."
             )
         detail = f"{where}, the translation {first}\n{rest}{stand_in}"
         return replace(result, outcome="wrong", detail=detail, runtime=runtime)
+    if partial_read:
+        return replace(result, unrun=partial_read)
     return replace(result, runtime=runtime)
 
 
@@ -2715,7 +2927,9 @@ def comparison_tools(results: list[Result]) -> set[str]:
             or device.endswith("-to-" + _WEBGPU)
         ):
             tools.add("tint")
-        if not device.removeprefix(_MIXED).startswith("vulkan-"):
+        if device != gles_vulkan_pairs.TO_VULKAN and not device.removeprefix(
+            _MIXED
+        ).startswith("vulkan-"):
             continue
         tools.update(validators.toolchain("spirv"))
         for language in ends:
@@ -3004,6 +3218,20 @@ def _judge_wgsl_pair(result, records, index, floating) -> tuple[Result, bool]:
     )
 
 
+def _previous_vulkan_draw(result: Result) -> bool:
+    """Identify a prior single-device draw even if the current profile is ineligible."""
+    if (
+        result.outcome != "supported"
+        or result.feature.stage == "compute"
+        or not result.runtime
+    ):
+        return False
+    from tests.conformance.runtimes import RUNTIMES
+
+    runtime = RUNTIMES.get(result.runtime)
+    return runtime is not None and runtime.adapter == "vulkan"
+
+
 def run(
     results: list[Result], runtimes: str = "available", workers: int = DEFAULT_WORKERS
 ):
@@ -3014,6 +3242,7 @@ def run(
     WGSL pair also accepts the recorded pair of runtime names. A result the selected runtime did not run,
     or ran without a verdict, says why in ``unrun``.
     """
+    runtimes = gles_vulkan_pairs.expand(runtimes)
     runtimes = opengl_pairs.expand(runtimes)
     gl_devices = runtimes == "available" or set(opengl_pairs.DEVICES.values()).issubset(
         runtimes.split(",")
@@ -3039,14 +3268,75 @@ def run(
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
+    mixed_draws = []
     gl_pairs = []
     samplers = []
     draws = []
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
     for index, result in enumerate(results):
+        if (
+            result.outcome == "supported"
+            and opengl_pairs.counter_fence(result.feature)
+            and opengl_pairs.applies(result)
+        ):
+            # An older replay can have lost its companion. Never reuse its verdict.
+            result = replace(
+                result, runtime="", linked="", withheld="", runtime_failures={}
+            )
+            results[index] = result
+        if result.outcome == "supported" and (
+            hlsl_texels.accepts(result)
+            or (not result.into and opencl_compute.retain_source(result.feature))
+        ):
+            result = replace(
+                result, runtime="", withheld="", unrun="", runtime_failures={}
+            )
+            results[index] = result
+            if (
+                (label := opencl_compute.companion_label(result.feature.name))
+                and "opencl" in direct
+                and result.direct
+                and result.direct.error
+            ):
+                results[index] = replace(
+                    result,
+                    unrun=f"on {opencl_compute.RUNTIME}, cannot verify {label}: {result.direct.error[:350]}",
+                )
+                continue
+        elif result.outcome == "supported" and rust_fences.direct(result):
+            # A replay without the original pair or a selected runtime cannot
+            # establish that either barrier still dominates its marker.
+            result = replace(result, runtime="", withheld="", runtime_failures={})
+            results[index] = result
+            # Matching buffers alone cannot establish the barrier contract.
+            if not memory_fences.applies(result):
+                continue
         if not _attempted(result) or not executable(result):
-            if result.outcome == "supported" and ray_addresses.synthetic_address(
+            # Missing sources or an incompatible profile can skip the draw
+            # queue entirely. Neither can attest to a previous comparison.
+            if _previous_vulkan_draw(result):
+                results[index] = replace(
+                    result,
+                    runtime="",
+                    unrun=result.unrun or "the Vulkan draw is no longer executable",
+                )
+            elif result.outcome == "supported" and result.runtime in (
+                webgl_from_gles.RUNTIME,
+                webgl_from_vulkan.RUNTIME,
+            ):
+                results[index] = replace(
+                    result,
+                    runtime="",
+                    runtime_failures={},
+                    unrun=result.unrun
+                    or (
+                        "the Vulkan to WebGL pair is no longer executable"
+                        if result.runtime == webgl_from_vulkan.RUNTIME
+                        else "the OpenGL ES to WebGL pair is no longer executable"
+                    ),
+                )
+            elif result.outcome == "supported" and ray_addresses.synthetic_address(
                 result.feature
             ):
                 results[index] = replace(
@@ -3087,7 +3377,21 @@ def run(
             if result.feature.language in direct:
                 direct[result.feature.language].append((index, result))
             continue
+        if gles_vulkan_pairs.accepts(result):
+            # Keep any independent ES link verdict when a draw is unavailable.
+            result = replace(result, runtime="", unrun="", runtime_failures={})
+            if "available" in selected or set(gles_vulkan_pairs.DEVICES).issubset(
+                selected
+            ):
+                mixed_draws.append((index, result))
+            else:
+                results[index] = replace(result, unrun=gles_vulkan_pairs.NOT_SELECTED)
+            continue
         if vulkan_draws.accepts(result):
+            # Both skipped draws and fresh verdicts use this row. Keep independent
+            # compiler and link evidence, but require a new device comparison.
+            result = replace(result, runtime="", unrun="", runtime_failures={})
+            results[index] = result
             draws.append((index, result))
             continue
         if opengl_sampler_pairs.direct(result):
@@ -3177,6 +3481,13 @@ def run(
             ):
                 results[index] = checked
                 used.add(checked.runtime)
+        if mixed_draws:
+            for index, checked in gles_vulkan_pairs.run(
+                mixed_draws, Path(scratch, "es-vulkan")
+            ):
+                results[index] = checked
+                if checked.runtime:
+                    used.update(gles_vulkan_pairs.DEVICES)
         if gl_pairs:
             for index, checked in opengl_pairs.run(gl_pairs, Path(scratch, "gl-pairs")):
                 results[index] = checked
@@ -3290,6 +3601,8 @@ def _label(result: Result) -> str:
     if opengl_sampler_pairs.direct(result):
         return "glsl (OpenGL fragment samplers)"
     own = result.feature.language
+    if gles_vulkan_pairs.accepts(result):
+        return f"{own} to {result.into} ({gles_vulkan_pairs.label(result)})"
     if opengl_pairs.applies(result):
         return f"{own} to {result.into} ({opengl_pairs.label(result)})"
     return f"{own} to {result.into}" if result.into and result.into != own else own
@@ -3376,6 +3689,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         path(r)
         for r in results
         if not r.reference
+        and r.unrun != gles_vulkan_pairs.NOT_SELECTED
         and r.unrun != opengl_pairs.NOT_SELECTED
         and r.unrun != opengl_sampler_pairs.NOT_SELECTED
         and executable(r)

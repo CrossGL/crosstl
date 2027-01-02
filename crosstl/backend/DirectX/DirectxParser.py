@@ -4,6 +4,7 @@ import re
 
 from crosstl.translator.refusals import DirectXSyntaxError
 
+from ...translator.declared_values import names_a_value
 from ...translator.integer_literals import integer_literal_parts
 from ..common_ast import (
     ArrayAccessNode,
@@ -49,6 +50,7 @@ from .entry_stage_hints import (
     demote_name_hinted_helpers,
     discards_pixels,
     entry_name_stage_hint,
+    mark_unnamed_entries,
 )
 from .function_templates import (
     begin_template_declaration,
@@ -60,6 +62,8 @@ from .function_templates import (
 )
 from .matrix_pack_pragma import apply_matrix_orientation, pack_matrix_orientation
 from .namespaces import qualify_namespace_declarations, using_directive_path
+from .number_type_names import canonical_number_types
+from .ray_interface_semantics import drop_ray_interface_semantics
 from .template_syntax import (
     declared_template_names,
     template_argument_list_end,
@@ -399,6 +403,7 @@ class HLSLParser:
     def __init__(self, tokens):
         # HLSL classes are structs (see .class_declarations).
         tokens = without_disambiguators(class_definitions_as_structs(tokens))
+        tokens = canonical_number_types(tokens)
         self.tokens = tokens
         self.template_names = declared_template_names(tokens)
         self.current_index = 0
@@ -561,7 +566,9 @@ class HLSLParser:
 
         demote_name_hinted_helpers(self, functions, structs)
         self.apply_struct_parameter_stage_qualifiers(functions, structs)
+        mark_unnamed_entries(self, functions, structs)
         self.apply_effect_stage_entries(functions)
+        drop_ray_interface_semantics(self, functions, structs)
 
         shader = ShaderNode(
             includes=[],
@@ -3919,7 +3926,13 @@ class HLSLParser:
 
         next_token = self.tokens[idx + 1] if idx + 1 < len(self.tokens) else ("EOF", "")
         signs = {"PLUS", "MINUS", "INCREMENT", "DECREMENT"}
-        if next_token[0] in signs and self.names_value_at(self.current_index + 1):
+        if next_token[0] in signs and (
+            self.names_value_at(self.current_index + 1)
+            or (
+                self.token_at_is_double_colon(self.current_index + 2)
+                and names_a_value(self.tokens, idx - 1)
+            )
+        ):
             return False
         return next_token[0] in {
             "IDENTIFIER",

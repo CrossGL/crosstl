@@ -6,6 +6,7 @@ from functools import lru_cache
 from ....translator.semantics.builtin_function_names import (
     METAL_LIBRARY_FUNCTION_NAMES,
 )
+from ..enum_functions import colliding_enums
 from ..free_operator_names import OPERATOR_HELPER_PREFIX, operator_label
 from ..library_overloads import LIBRARY_OVERLOAD_NAMES
 from ..MetalAst import (
@@ -22,6 +23,7 @@ from ..namespaced_functions import (
     declared_in_several_namespaces,
 )
 from ..portable_builtins import renamed_metal_function
+from ..scalar_type_identity import canonical_scalar_type_spelling
 from ..using_declared_library_names import (
     source_library_names,
     using_declared_library_names,
@@ -79,6 +81,12 @@ class MetalSourceOverloadMixin:
             precise_math_name = self.map_metal_precise_math_function_name(name, args)
             if precise_math_name is not None:
                 return precise_math_name
+            # An enum named from global scope cannot be a nearer scalar alias.
+            if name != source_name and any(
+                self.declaration_visible_at_current_offset(enum)
+                for enum in self.type_alias_enum_declarations.get(name, ())
+            ):
+                return self.sanitize_identifier(name.rsplit("::", 1)[-1])
             metal_type_constructor = self.map_metal_type_constructor_name(name)
             if metal_type_constructor is not None:
                 return metal_type_constructor
@@ -153,7 +161,9 @@ class MetalSourceOverloadMixin:
             )
         ):
             return f"as_type<{mapped_type}>"
-        return f"as_type<{target_type}>" if packed else name
+        # MLX's `bfloat16_t` is a name that CrossGL knows as well.
+        named = target_type != target_name and not target_type.startswith("bfloat")
+        return f"as_type<{target_type}>" if packed or named else name
 
     def metal_numeric_limits_expression(self, name, args=None):
         """Lower a concrete Metal numeric_limits call to an exact CrossGL value."""
@@ -281,6 +291,37 @@ class MetalSourceOverloadMixin:
             return None
         return self.metal_bit_intrinsics.get(text)
 
+    def typed_wave_constant(self, argument, rendered):
+        # Folding a static member yields decimal text suitable for extents
+        # and arithmetic. Wave values, including fill operands, must retain
+        # their exact element type even after folding.
+        value_type = self.metal_source_overload_value_type(
+            self.expression_metal_type(argument)
+        )
+        scalar = canonical_scalar_type_spelling(value_type)
+        # Unary minus is separate from the literal. Spell each signed minimum
+        # without first constructing a wider or unsigned positive magnitude.
+        if scalar == "int" and rendered == "-2147483648":
+            return "(-2147483647 - 1)"
+        if scalar == "long":
+            if rendered == "-9223372036854775808":
+                return "(-9223372036854775807l - 1l)"
+            return f"{rendered}l"
+        if scalar in ("uint", "ulong") and not rendered.startswith("-"):
+            suffix = "u" if scalar == "uint" else "ul"
+            return f"{rendered}{suffix}"
+        if scalar in (
+            "char",
+            "signed char",
+            "uchar",
+            "short",
+            "ushort",
+            "uint",
+            "ulong",
+        ):
+            return f"{self.map_type(value_type)}({rendered})"
+        return rendered
+
     def generate_metal_wave_argument(
         self, source_name, mapped_name, expression, index, is_main=False
     ):
@@ -294,9 +335,11 @@ class MetalSourceOverloadMixin:
         source_name = str(source_name).lstrip(":")
         if source_name.startswith("metal::"):
             source_name = source_name[len("metal::") :]
-        if mapped_name != self.metal_wave_intrinsics.get(
-            source_name
-        ) or index not in self.metal_wave_ushort_arguments.get(source_name, ()):
+        if mapped_name != self.metal_wave_intrinsics.get(source_name):
+            return rendered
+        if index not in self.metal_wave_ushort_arguments.get(source_name, ()):
+            if rendered.lstrip("-").isdecimal():
+                return self.typed_wave_constant(argument, rendered)
             return rendered
         argument_type = self.metal_source_overload_value_type(
             self.expression_metal_type(argument)
@@ -364,8 +407,15 @@ class MetalSourceOverloadMixin:
         if metal_type is None:
             return None
         plain = str(metal_type).strip()
+        # ASCII identifiers follow the same rule as [A-Za-z_] followed by
+        # word characters. Keep the original Unicode word rule otherwise.
+        identifier = (
+            plain.isidentifier()
+            if type(plain) is str and plain.isascii()
+            else _PLAIN_TYPE_NAME.fullmatch(plain)
+        )
         if (
-            _PLAIN_TYPE_NAME.fullmatch(plain)
+            identifier
             and plain not in self.local_type_alias_names
             and plain not in self.type_aliases
             and plain not in self.scalar_alias_names
@@ -399,7 +449,7 @@ class MetalSourceOverloadMixin:
             return None
 
         indirection = 0
-        while True:
+        while text.endswith("]"):
             array_match = re.fullmatch(r"(.+?)\s*\[[^\[\]]*\]", text)
             if array_match is None:
                 break
@@ -435,7 +485,7 @@ class MetalSourceOverloadMixin:
             return None
 
         indirection = 0
-        while True:
+        while text.endswith("]"):
             array_match = re.fullmatch(r"(.+?)\s*\[[^\[\]]*\]", text)
             if array_match is None:
                 break
@@ -604,9 +654,63 @@ class MetalSourceOverloadMixin:
         ]
         return len(set(signatures)) < len(signatures)
 
+    def metal_source_overload_set_differs_in_binding(self, signature_groups):
+        """Whether one overload takes a reference to a changeable number where another one takes a number.
+
+        ``f(2)`` calls ``f(float)`` rather than ``f(thread int&)``, which needs an ``int`` variable ([over.ics.ref]).
+        Other languages choose by the types of the arguments alone.
+        """
+        shapes = {}
+        for declarations in signature_groups.values():
+            parameters = getattr(declarations[0], "params", None) or ()
+            for index, parameter in enumerate(parameters):
+                kind = self.metal_source_overload_type_descriptor(
+                    self.metal_source_overload_parameter_type(parameter)
+                )
+                if kind is not None and kind[0] in {"scalar", "vector"}:
+                    shapes.setdefault((len(parameters), index, kind[0]), set()).add(
+                        self.metal_changeable_reference(parameter)
+                    )
+        return any(len(shape) > 1 for shape in shapes.values())
+
+    def metal_changeable_reference(self, parameter):
+        """Whether ``parameter`` is a reference to something the function can change."""
+        kind = str(self.metal_source_overload_parameter_type(parameter) or "")
+        return kind.endswith("&") and "const" not in {
+            str(qualifier).lower()
+            for qualifier in self.metal_declaration_type_qualifiers(parameter)
+        }
+
+    def metal_reference_can_bind(self, argument, rank, parameter):
+        """Whether ``parameter`` can take ``argument``: a changeable reference needs an object of its type and memory.
+
+        A component of a vector is no object.
+        """
+        if not self.metal_changeable_reference(parameter):
+            return True
+        if isinstance(argument, (ArrayAccessNode, MemberAccessNode)):
+            whole = getattr(argument, "array", None) or getattr(
+                argument, "object", None
+            )
+            kind = self.metal_source_overload_type_descriptor(
+                self.expression_metal_type(whole)
+            )
+            if kind is not None and kind[0] == "vector":
+                return False
+        if not self.designates_an_object(argument) and not (
+            isinstance(argument, UnaryOpNode) and argument.op in {"*", "++", "--"}
+        ):
+            return False
+        return rank == 4 and (
+            self.metal_source_overload_pointer_qualifier_rank(argument, parameter)
+            is not None
+        )
+
     def metal_source_overload_set_requires_transport(self, signature_groups):
         functions = [declarations[0] for declarations in signature_groups.values()]
-        if self.metal_source_overload_set_differs_in_qualifiers(signature_groups):
+        if self.metal_source_overload_set_differs_in_qualifiers(
+            signature_groups
+        ) or self.metal_source_overload_set_differs_in_binding(signature_groups):
             return True
 
         by_arity = {}
@@ -701,6 +805,8 @@ class MetalSourceOverloadMixin:
             self.user_function_overloads_by_name,
         )
         builtin_names |= self.metal_using_declared_library_names
+        self.metal_enum_functions = colliding_enums(self, ast)
+        builtin_names.update(self.metal_enum_functions)
         used_names = set(self.wide_vector_reserved_names)
         used_names.update(
             self.sanitize_identifier(name)

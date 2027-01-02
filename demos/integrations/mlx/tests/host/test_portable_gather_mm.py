@@ -785,3 +785,36 @@ def test_ci_runs_the_gather_mm_route_on_every_quantized_host_platform():
     assert execute["env"]["CROSTL_DIRECTX_FORCE_WARP"] == "1"
     validate = steps[names.index("Validate quantized host contracts")]["run"]
     assert "test_portable_gather_mm.py" in validate
+
+
+def test_metal_offsets_package_requires_the_configured_workgroup(tmp_path):
+    cache = gather_mm_packages.GatherOffsetsPackageCache(
+        tmp_path, tmp_path / "cache", "metal"
+    )
+    entry = "gather_mm_offsets"
+    execution = {"sourceEntryPoints": [entry], "workgroupSize": [1, 1, 1]}
+    assert cache.translated_workgroup_size(entry, {"execution": execution}) == [1, 1, 1]
+    with pytest.raises(ValueError):
+        cache.translated_workgroup_size(entry, {})
+    with pytest.raises(ValueError):
+        cache.translated_workgroup_size(
+            entry, {"execution": {**execution, "sourceEntryPoints": ["other"]}}
+        )
+
+
+def test_metal_offsets_loader_checks_the_packaged_size(tmp_path, monkeypatch):
+    cache = gather_mm_packages.GatherOffsetsPackageCache(
+        tmp_path, tmp_path / "cache", "metal"
+    )
+    config = {"workgroupSize": [1, 1, 1]}
+    descriptor = {"entryPoint": {"executionConfig": config}}
+    monkeypatch.setattr(
+        gather_mm_packages.TranslatedEntryCache,
+        "_load",
+        lambda self, directory, identity: (descriptor, directory / "package"),
+    )
+    assert cache._load(tmp_path, {}) == (descriptor, tmp_path / "package")
+    for incorrect in ({"workgroupSize": [2, 1, 1]}, {}):
+        descriptor["entryPoint"]["executionConfig"] = incorrect
+        with pytest.raises(ValueError, match="workgroup size"):
+            cache._load(tmp_path, {})

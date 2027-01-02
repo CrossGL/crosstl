@@ -111,6 +111,9 @@ HALF_FLOAT_LITERAL_SUFFIX_RE = re.compile(
 )
 
 
+_NV_INTERLOCKS = frozenset({"beginInvocationInterlockNV", "endInvocationInterlockNV"})
+
+
 class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     """Serialize OpenGL backend AST nodes back into CrossGL source."""
 
@@ -297,7 +300,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     BUILTIN_INTERFACE_BLOCK_NAMES = {"gl_PerVertex"}
     DEFAULT_SHADER_TYPE = "vertex"
 
-    def __init__(self, shader_type=None):
+    def __init__(self, shader_type=None, *, tensor_buffers=False):
+        self.tensor_buffers = tensor_buffers
         self.shader_type = shader_type
         self.indent_level = 0
         self.indent_str = "    "
@@ -539,6 +543,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                 "image",
                 "iimage",
                 "uimage",
+                "i64image",
+                "u64image",
             )
         )
 
@@ -926,7 +932,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     def _is_image_resource_type(self, type_name):
         if not type_name:
             return False
-        return str(type_name).startswith(("image", "iimage", "uimage"))
+        return str(type_name).startswith(
+            ("image", "iimage", "uimage", "i64image", "u64image")
+        )
 
     def supports_image_format_metadata(self, type_name):
         return self._is_image_resource_type(type_name)
@@ -2344,7 +2352,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             self.shader_type = previous_shader_type
 
     def generate_shader(self, node):
-        refuse_unsupported_glsl_types(node)
+        refuse_unsupported_glsl_types(node, tensor_buffers=self.tensor_buffers)
         import_cooperative_matrices(self, node)
         import_cooperative_vectors(self, node)
         retype_shadow_textures(node)
@@ -3085,6 +3093,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
         if name == "helperInvocationEXT" and not node.args:
             return "gl_HelperInvocation"
+
+        if name in _NV_INTERLOCKS and not node.args:
+            # OpenGL ES has the functions of GL_ARB_fragment_shader_interlock in GL_NV_fragment_shader_interlock.
+            return f"{name[:-2]}ARB()"
 
         subgroup_call = import_subgroup_call(self, name, node.args)
         if subgroup_call is not None:

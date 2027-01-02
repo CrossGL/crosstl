@@ -10,10 +10,15 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..matrix_shape import crossgl_matrix_function_type, crossgl_matrix_shape
 from ..refusals import WGSLRefusal
 from .builtin_function_names import BUILTIN_FUNCTION_NAMES
 from .declared_types import entry_dropped_function_ids
+from .function_name_collisions import positional_argument_counts, rename_functions
 from .hub_types import (
+    BOOL,
+    VECTOR_RELATION_ARITIES,
+    bitfield_broadcast_type,
     call_name,
     component_result,
     iter_functions,
@@ -27,20 +32,25 @@ from .initializer_shapes import (
     refuse_initializer_shape_mismatches,
 )
 from .lane_reads import type_spelling
+from .scalar_swizzles import _COMPONENT_NAMES, _positions, _swizzle_parts
 from .scoped_walk import parameter_type
 
+_SWIZZLE_LETTERS = frozenset("".join(_COMPONENT_NAMES))
+_CONTROL_STATEMENTS = (A.IfNode, A.ForNode, A.WhileNode, A.DoWhileNode)
 _COMPONENT_OPS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
 _ASSIGNMENTS = {"="} | {op + "=" for op in _COMPONENT_OPS}
 
-# Only the vector operands share a width. The last argument to refract
-# is a scalar ratio even for a vector incident ray and normal.
-_MATCHED_VECTOR_ARITIES = {
+_GEOMETRIC_ARITIES = {
+    "length": 1,
+    "normalize": 1,
     "dot": 2,
     "distance": 2,
-    "cross": 2,
     "reflect": 2,
     "refract": 3,
     "faceforward": 3,
+}
+
+_MATCHED_VECTOR_ARITIES = {
     "min": 2,
     "max": 2,
     "clamp": 3,
@@ -60,32 +70,79 @@ _MATCHED_VECTOR_ARITIES = {
     "mad": 3,
 }
 
+_BITFIELD_ARITIES = {"bitfieldExtract": 3, "bitfieldInsert": 4}
+
+_MATRIX_COUNTS = {
+    "determinant": (1,),
+    "inverse": (1,),
+    "transpose": (1,),
+    "matrixCompMult": (2,),
+    "outerProduct": (2,),
+}
+
 # Only plain calls with known library signatures. The two-argument atan
 # also checks vector widths. Its single-argument form has no second width.
 _MATH_COUNTS = {
+    **_MATRIX_COUNTS,
+    "all": (1,),
+    "any": (1,),
+    **{name: (count,) for name, count in VECTOR_RELATION_ARITIES.items()},
+    **{name: (count,) for name, count in _BITFIELD_ARITIES.items()},
+    "cross": (2,),
+    **{name: (count,) for name, count in _GEOMETRIC_ARITIES.items()},
     **{name: (count,) for name, count in _MATCHED_VECTOR_ARITIES.items()},
     **{
         name: (1,)
         for name in (
             "abs",
             "acos",
+            "acosh",
             "asin",
+            "asinh",
+            "atanh",
+            "bitCount",
+            "bitfieldReverse",
             "ceil",
+            "clz",
             "cos",
+            "cosh",
+            "countbits",
+            "ctz",
+            "degrees",
             "exp",
+            "exp10",
             "exp2",
+            "expm1",
+            "fabs",
+            "findLSB",
+            "findMSB",
+            "firstbithigh",
+            "firstbitlow",
             "floor",
+            "frac",
             "inversesqrt",
-            "length",
+            "isfinite",
+            "isinf",
+            "isnan",
             "log",
+            "log10",
+            "log1p",
             "log2",
-            "normalize",
+            "popcount",
+            "radians",
+            "rcp",
+            "reversebits",
+            "rint",
             "round",
+            "roundEven",
             "rsqrt",
+            "saturate",
             "sign",
             "sin",
+            "sinh",
             "sqrt",
             "tan",
+            "tanh",
             "trunc",
         )
     },
@@ -112,6 +169,46 @@ class InvalidConversionError(TranslationDiagnostic):
             )
         super().__init__(
             f"cannot implicitly convert '{self.source_type}' to '{self.target_type}' {where}",
+            target=target,
+        )
+
+
+class ExtraConstructorArgumentError(TranslationDiagnostic):
+    """A vector is already complete before this argument is evaluated."""
+
+    code = CODE_PREFIX + "crossgl-extra-constructor-argument"
+
+    def __init__(self, call, vector, position, target):
+        self.source_location = getattr(call, "source_location", None)
+        self.vector_width = vector.lanes
+        self.argument_position = position
+        super().__init__(
+            f"cannot use argument {position} of '{_type_name(vector)}' because the "
+            f"preceding arguments already supply all {vector.lanes} components",
+            target=target,
+        )
+
+
+class InvalidSwizzleError(TranslationDiagnostic):
+    """A vector selector names missing lanes or writes one lane twice."""
+
+    code = CODE_PREFIX + "crossgl-invalid-swizzle"
+
+    def __init__(self, node, selector, vector, reason, target):
+        self.source_location = getattr(node, "source_location", None)
+        self.selector = selector
+        self.vector_width = vector.lanes
+        self.swizzle_reason = reason
+        detail = {
+            "out-of-range": f"the vector has only {vector.lanes} components",
+            "mixed-components": (
+                "the component names must come from a single set (xyzw, rgba or stpq)"
+            ),
+            "too-many-components": "a swizzle selects at most four components",
+            "repeated-write": "a write cannot select the same component twice",
+        }[reason]
+        super().__init__(
+            f"invalid swizzle '.{selector}' on '{_type_name(vector)}' because {detail}",
             target=target,
         )
 
@@ -162,8 +259,20 @@ class ArgumentCountError(TranslationDiagnostic):
 
 
 def _argument_count_error(call, name, accepted, target):
-    # Keep the public CUDA and HIP reflection diagnostics even when a call
-    # is rejected before the generator runs.
+    # Keep the public target diagnostics even when a call is rejected
+    # before the generator runs.
+    if target == "wgsl" and name in {
+        "bitCount",
+        "findLSB",
+        "findMSB",
+        "bitfieldExtract",
+        "bitfieldInsert",
+    }:
+        from ..refusals import WGSLRefusal
+
+        return WGSLRefusal.bit_argument_count(
+            name, accepted[0], len(call.arguments or ())
+        )
     if target in {"cuda", "hip"}:
         from ..codegen.vector_arithmetic import reflection_argument_count_reason
 
@@ -222,12 +331,7 @@ def _accepted_counts(overloads):
         if function.generic_params:
             # Specialization checks calls of templates and parameter packs.
             return None
-        params = function.parameters or []
-        counts.add(len(params))
-        for index in reversed(range(len(params))):
-            if getattr(params[index], "default_value", None) is None:
-                break
-            counts.add(index)
+        counts.update(positional_argument_counts(function.parameters))
     return counts
 
 
@@ -236,7 +340,9 @@ class InvalidArgumentError(TranslationDiagnostic):
 
     code = CODE_PREFIX + "crossgl-invalid-argument"
 
-    def __init__(self, call, name, value, position, target, *, expected_lanes=None):
+    def __init__(
+        self, call, name, value, position, target, *, expected_lanes=None, expected=None
+    ):
         self.source_location = getattr(call, "source_location", None)
         self.function_name = name
         self.argument_position = position
@@ -246,6 +352,7 @@ class InvalidArgumentError(TranslationDiagnostic):
             expected = (
                 "a scalar" if expected_lanes == 1 else f"{expected_lanes} components"
             )
+        if expected is not None:
             message += f", expected {expected}"
         super().__init__(message, target=target)
 
@@ -253,6 +360,8 @@ class InvalidArgumentError(TranslationDiagnostic):
 def _type_name(value):
     if isinstance(value, str):
         return value
+    if value.kind == "b" and value.lanes > 1:
+        return f"bvec{value.lanes}"
     return type_spelling(value) or (
         f"{value.kind}{value.bits}"
         if value.lanes == 1
@@ -269,25 +378,77 @@ def check_values(program, report, entry_point=None, *, lowering=False):
     if report.source != "cgl" or report.declared_families:
         refuse_initializer_shape_mismatches(program, report.source, report.target)
     elif isinstance(program, A.ShaderNode):
-        _CheckedValues(program, report.target, entry_point, lowering).run_program()
+        values = _CheckedValues(program, report.target, entry_point, lowering)
+        values.run_program()
+        if (
+            lowering
+            and values.four_lane_products
+            and report.target not in {"opencl", "cgl", "crossgl"}
+        ):
+            _lower_four_lane_cross(values.four_lane_products)
+        names = values.shared_names
+        if lowering and names and report.target not in {"cgl", "crossgl"}:
+            # Separate calls to a user function from library calls that only
+            # match by name. WGSL already maps aliases like lerp to a distinct
+            # built-in (mix), and escapes a shadowing declaration with "_".
+            if report.target == "wgsl":
+                from ..codegen.wgsl_builtin_functions import WGSL_MATH_ALIASES
+
+                rename_functions(
+                    program,
+                    names.difference(WGSL_MATH_ALIASES),
+                    by_arity=True,
+                    suffix="_",
+                )
+            else:
+                rename_functions(program, names, by_arity=True)
+        if values.operator_relations:
+            from ..codegen.relational_builtins import lower_relational_builtins
+
+            lower_relational_builtins(program, selected=values.operator_relations)
+
+
+def _lower_four_lane_cross(products):
+    """OpenCL's four-lane cross ignores w and produces positive zero there.
+
+    Keep the cross in a single constructor so a call or increment in
+    either operand is evaluated just once. The three-lane form is native.
+    """
+    for call, vector in products.items():
+        scalar = A.PrimitiveType(type_spelling(vector.scalar))
+        xyz = [A.MemberAccessNode(arg, "xyz") for arg in call.arguments]
+        inner = A.FunctionCallNode(
+            call.function, xyz, source_location=call.source_location
+        )
+        call.function = call.name = A.IdentifierNode(type_spelling(vector))
+        call.arguments = [inner, A.LiteralNode(0.0, scalar)]
 
 
 class _CheckedValues(ShapeWalker):
     infers_locals = True
+    fixed_vector_calls = _BITFIELD_ARITIES
 
     def __init__(self, program, target, entry_point, lowering):
         super().__init__(program, target)
         self.function = None
         self.lowering = lowering
         self.arithmetic = {}
+        self.four_lane_products = {}
+        self.operator_relations = set()
         self.matrix_results = {}
         self.skip = entry_dropped_function_ids(program, entry_point)
         self.signatures = {}
+        self.shared_names = set()
+        math_overloads = {}
         for function in iter_functions(program):
-            # A user overload can coexist with a library overload that alone
-            # accepts the call, for instance a scalar dot beside vector dot.
-            if function.name not in BUILTIN_FUNCTION_NAMES:
+            if function.name in _MATH_COUNTS:
+                math_overloads.setdefault(function.name, []).append(function)
+            elif function.name not in BUILTIN_FUNCTION_NAMES:
                 self.signatures.setdefault(function.name, []).append(function)
+        self.math_counts = {
+            name: _accepted_counts(functions)
+            for name, functions in math_overloads.items()
+        }
 
     def run(self, function, stage):
         if id(function) not in self.skip:
@@ -300,13 +461,38 @@ class _CheckedValues(ShapeWalker):
                 if result
                 else declared_shape(function.return_type)
             )
-            super().run(function, stage)
+            try:
+                super().run(function, stage)
+            except InvalidSwizzleError:
+                # A malformed stage input can make a valid component look
+                # missing. Report the interface error first, for example a
+                # float2 SV_DomainLocation on a triangular patch.
+                if (
+                    self.target == "slang"
+                    and stage is not None
+                    and stage.entry_point is function
+                    and function.parameters
+                ):
+                    from ..codegen.slang_codegen import SlangCodeGen
+
+                    validator = SlangCodeGen()
+                    validator.validate_slang_stage_parameter_semantics(
+                        validator.get_stage_name(stage.stage),
+                        function.parameters,
+                        function=function,
+                    )
+                raise
 
     def _vector(self, value):
         source = self._operand(value)
         return source if source and source.lanes > 1 else None
 
     def _operand(self, value):
+        if self.four_lane_products and isinstance(value, A.FunctionCallNode):
+            # A nested cross can supply a four-lane operand to its parent.
+            product_type = self.four_lane_products.get(value)
+            if product_type is not None:
+                return product_type
         if isinstance(value, A.BinaryOpNode):
             shape = self.matrix_results.get(value)
             if shape is not None:
@@ -355,6 +541,7 @@ class _CheckedValues(ShapeWalker):
                 self.result, node.value, f"in return from '{self.function.name}'"
             )
         elif isinstance(node, A.AssignmentNode) and node.operator in _ASSIGNMENTS:
+            self._check_swizzle(node.target, writing=True)
             if node.operator in {"*=", "+=", "-=", "/="}:
                 # A compound assignment stores the result of the operation.
                 # For example, v *= m can produce a vector of the original width.
@@ -370,10 +557,69 @@ class _CheckedValues(ShapeWalker):
                 node.value,
                 "in assignment",
             )
+        elif isinstance(node, (A.MemberAccessNode, A.SwizzleNode)):
+            self._check_swizzle(node)
+        elif isinstance(node, A.UnaryOpNode) and node.op in {"++", "--"}:
+            self._check_swizzle(node.operand, writing=True)
         elif isinstance(node, A.BinaryOpNode) and node.operator in _COMPONENT_OPS:
             self._check_arithmetic(node)
+        elif isinstance(node, A.TernaryOpNode):
+            # A scalar may broadcast to the other arm's width. Do not select
+            # a common width for two known, incompatible aggregate values.
+            left = self._known_shape(node.true_expr)
+            if left is not None and left[0] != "scalar":
+                self._conversion(left, node.false_expr, "in conditional expression")
+        elif isinstance(node, A.ConstructorNode):
+            if len(node.arguments or ()) > 1 and not node.named_arguments:
+                self._check_constructor(node, type_from_node(node.constructor_type))
         elif isinstance(node, A.FunctionCallNode):
             self._check_arguments(node)
+        elif isinstance(node, _CONTROL_STATEMENTS):
+            # A branch or loop takes one path. Vector masks are valid in
+            # component-wise selections, or after a reduction such as any().
+            self._conversion(
+                _component_shape(BOOL), node.condition, "as a control-flow condition"
+            )
+
+    def _repeated_write(self, value, positions):
+        # point.xxy.xy writes x twice, but point.xxy.xz writes x and y.
+        # Follow only selectors on vectors. A field named rr can itself
+        # hold a vector whose two components are independent.
+        if len(positions) < 2:
+            return False
+        while len(set(positions)) == len(positions):
+            base, selector = _swizzle_parts(value)
+            inner = _positions(selector)
+            if not inner or max(positions) >= len(inner) or not self._vector(base):
+                return False
+            positions = [inner[p] for p in positions]
+            value = base
+        return True
+
+    def _check_swizzle(self, node, *, writing=False):
+        value, selector = _swizzle_parts(node)
+        if (
+            not isinstance(selector, str)
+            or not selector
+            or not _SWIZZLE_LETTERS.issuperset(selector)
+        ):
+            return
+        positions = _positions(selector)
+        if writing:
+            if not positions or not self._repeated_write(value, positions):
+                return
+            reason = "repeated-write"
+        elif positions is None:
+            reason = "too-many-components" if len(selector) > 4 else "mixed-components"
+        elif max(positions) < 2:
+            return
+        else:
+            reason = "out-of-range"
+        # Struct fields can have any of these names. Only a known vector
+        # width establishes a violation, even for an apparent swizzle.
+        vector = self._vector(value)
+        if vector and (reason != "out-of-range" or max(positions) >= vector.lanes):
+            raise InvalidSwizzleError(node, selector, vector, reason, self.target)
 
     def _check_matrix_operands(self, node):
         # Component inference alone cannot represent a rectangular matrix.
@@ -445,6 +691,121 @@ class _CheckedValues(ShapeWalker):
             and self.target in {"directx", "opengl", "webgl"}
         )
 
+    def _check_cross(self, call):
+        # Unlike a component-wise operation, cross cannot broadcast a scalar.
+        previous = None
+        for position, argument in enumerate(call.arguments, 1):
+            shape = self._known_shape(argument)
+            if shape is None:
+                continue
+            widths = (previous.lanes,) if previous else (3, 4)
+            if shape[0] != "vector" or shape[1] not in widths:
+                raise InvalidArgumentError(
+                    call,
+                    "cross",
+                    shape[-1],
+                    position,
+                    self.target,
+                    expected_lanes=previous.lanes if previous else None,
+                    expected="a vector with 3 or 4 components",
+                )
+            value = shape[-1]
+            if (
+                value == previous
+                and value.lanes == 4
+                and value.kind == "f"
+                and value.bits in (32, 64)
+            ):
+                self.four_lane_products[call] = value
+            previous = value
+
+    def _check_geometric_arguments(self, call, name):
+        # Some targets broadcast scalars in dot, distance and faceforward.
+        # reflect and refract require matching incident and normal shapes.
+        width = None
+        for position, argument in enumerate(call.arguments, 1):
+            shape = self._known_shape(argument)
+            if shape is None:
+                continue
+            if shape[0] == "scalar" and name in {"dot", "distance", "faceforward"}:
+                continue
+            if name == "refract" and position == 3:
+                width = 1
+            if shape[0] == "matrix" or (width is not None and shape[1] != width):
+                raise InvalidArgumentError(
+                    call,
+                    name,
+                    shape[-1],
+                    position,
+                    self.target,
+                    expected_lanes=width,
+                    expected="a scalar or vector",
+                )
+            width = shape[1]
+
+    def _check_relation(self, node, name):
+        left, right = map(self._operand, node.arguments)
+        if not left or not right:
+            return
+        if left.lanes != right.lanes and min(left.lanes, right.lanes) > 1:
+            raise InvalidArgumentError(
+                node, name, right, 2, self.target, expected_lanes=left.lanes
+            )
+        # The named built-ins take matching vectors. The target's binary
+        # operators also handle scalar comparisons and numeric promotions.
+        if (
+            self.lowering
+            and self.target in {"opengl", "webgl", "rust"}
+            and (left.lanes == 1 or left != right)
+        ):
+            self.operator_relations.add(node)
+
+    def _check_bitfield(self, call, name):
+        # A single offset and size apply to every component of the field.
+        operands = len(call.arguments) - 2
+        values = []
+        for position, argument in enumerate(call.arguments, 1):
+            shape = self._known_shape(argument)
+            if position > operands:
+                if shape and shape[0] != "scalar":
+                    raise InvalidArgumentError(
+                        call, name, shape[-1], position, self.target, expected_lanes=1
+                    )
+                continue
+            if shape and shape[0] == "matrix":
+                raise InvalidArgumentError(
+                    call,
+                    name,
+                    shape[-1],
+                    position,
+                    self.target,
+                    expected="a scalar or vector",
+                )
+            values.append(shape[-1] if shape else None)
+        if len(values) != 2 or not all(values):
+            return
+        base, insert = values
+        if min(base.lanes, insert.lanes) > 1 and base.lanes != insert.lanes:
+            raise InvalidArgumentError(
+                call, name, insert, 2, self.target, expected_lanes=base.lanes
+            )
+        if not self.lowering:
+            return
+        vector = bitfield_broadcast_type(base, insert)
+        spelling = type_spelling(vector) if vector else None
+        if spelling is None:
+            return
+        # Casting both operands to the type of a scalar base can silently
+        # discard all but the first field. Convert once per operand.
+        for index, value in enumerate(values):
+            if value != vector:
+                arg = call.arguments[index]
+                call.arguments[index] = A.FunctionCallNode(
+                    A.IdentifierNode(spelling),
+                    [arg],
+                    source_location=arg.source_location,
+                )
+
     def _check_vector_widths(self, call, name):
         # Only constrain known vector widths. Scalar broadcasts and results
         # whose width is selected by the surrounding expression stay implicit.
@@ -454,8 +815,6 @@ class _CheckedValues(ShapeWalker):
             if value is None:
                 continue
             width = previous.lanes if previous is not None else None
-            if name == "refract" and position == 3:
-                width = 1
             if width is not None and width != value.lanes:
                 if previous is not None and self._target_reports_width(
                     name, previous, value
@@ -475,22 +834,106 @@ class _CheckedValues(ShapeWalker):
         component = self._operand(value)
         return _component_shape(component) if component else self._matrix_shape(value)
 
+    def _check_matrix_arguments(self, call, name):
+        # The walker visits children first. A product of rectangular
+        # matrices can be square, including inside another built-in call.
+        shapes = [
+            self.matrix_results.get(arg) or self.value_shape(arg)
+            for arg in call.arguments
+        ]
+        first = shapes[0]
+        for position, shape in enumerate(shapes, 1):
+            if shape is None:
+                continue
+            if name == "outerProduct":
+                # The two vectors determine independent dimensions.
+                if shape[0] == "vector":
+                    continue
+                expected = "a vector"
+            elif name in {"inverse", "determinant"}:
+                if shape[0] == "matrix" and shape[1] == shape[2]:
+                    continue
+                expected = "a square matrix"
+            elif shape[0] != "matrix":
+                expected = "a matrix"
+            elif name == "matrixCompMult" and first and first[:-1] != shape[:-1]:
+                expected = first[-1]
+            else:
+                continue
+            raise InvalidArgumentError(
+                call, name, shape[-1], position, self.target, expected=expected
+            )
+
+        if None in shapes:
+            return
+        if name == "determinant":
+            self.matrix_results[call] = ("scalar", 1, "scalar")
+            return
+        spelling = crossgl_matrix_function_type(name, shapes, lambda shape: shape[-1])
+        if spelling is not None:
+            _, columns, rows = crossgl_matrix_shape(spelling)
+            self.matrix_results[call] = ("matrix", columns, rows, spelling)
+
+    def _check_constructor(self, call, vector):
+        if not vector or vector.lanes < 2:
+            return
+        # The last argument may be a wider vector. Only reject an
+        # argument that cannot contribute even its first component.
+        remaining = vector.lanes
+        for position, argument in enumerate(call.arguments, 1):
+            if remaining <= 0:
+                raise ExtraConstructorArgumentError(call, vector, position, self.target)
+            if position == len(call.arguments):
+                return
+            operand = self._operand(argument)
+            if operand is None:
+                return
+            remaining -= operand.lanes
+
     def _check_arguments(self, call):
         name = call_name(call)
         accepted = _MATH_COUNTS.get(name)
         if accepted:
             if (
-                name not in self.scope.functions
-                and name not in self.scope.structs
+                name not in self.scope.structs
                 and not self.scope.is_declared(name)
                 and not call.generic_args
             ):
                 count = len(call.arguments or ())
+                if name in self.scope.functions:
+                    user = self.math_counts.get(name)
+                    # A template or a user function with this arity may take
+                    # different shapes from the built-in, e.g. scalar dot.
+                    if user is None or count in user:
+                        return
+                    if count not in accepted:
+                        raise ArgumentCountError(
+                            call, name, user.union(accepted), self.target
+                        )
+                    self.shared_names.add(name)
                 if count not in accepted:
                     raise _argument_count_error(call, name, accepted, self.target)
-                if count == _MATCHED_VECTOR_ARITIES.get(name):
+                if name == "cross":
+                    self._check_cross(call)
+                elif name in _BITFIELD_ARITIES:
+                    self._check_bitfield(call, name)
+                elif name in _GEOMETRIC_ARITIES:
+                    self._check_geometric_arguments(call, name)
+                elif count == 2 and name in VECTOR_RELATION_ARITIES:
+                    self._check_relation(call, name)
+                elif count == _MATCHED_VECTOR_ARITIES.get(name):
                     self._check_vector_widths(call, name)
+                elif name in _MATRIX_COUNTS:
+                    self._check_matrix_arguments(call, name)
             return
+        if (
+            len(call.arguments or ()) > 1
+            and not call.generic_args
+            and name not in self.scope.functions
+            and name not in self.scope.structs
+            and not self.scope.is_declared(name)
+        ):
+            self._check_constructor(call, type_from_name(name))
         overloads = self.signatures.get(name)
         if (
             not overloads

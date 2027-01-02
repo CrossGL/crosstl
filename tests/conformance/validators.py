@@ -19,7 +19,14 @@ from .process import CommandResult, require_artifact, run
 from .toolchains import tool
 
 TARGETS = {"metal": ".metal", "hlsl": ".hlsl", "glsl": ".comp", "spirv": ".spvasm"}
-BACKENDS = {"metal": "metal", "hlsl": "directx", "glsl": "opengl", "spirv": "vulkan"}
+BACKENDS = {
+    "metal": "metal",
+    "hlsl": "directx",
+    "glsl": "opengl",
+    "spirv": "vulkan",
+    "wgsl": "wgsl",
+    "opencl": "opencl",
+}
 SOURCE_BACKENDS = {"glsl": "opengl", "hlsl": "directx"}
 BINARIES = {"metal": ".air", "hlsl": ".dxil", "glsl": ".spv", "spirv": ".spv"}
 HLSL_PROFILE = "cs_6_6"
@@ -41,9 +48,9 @@ NATIVE_16_BIT = re.compile(r"\b(?:float16_t|int16_t|uint16_t)(?:[1-4](?:x[1-4])?
 
 
 # A thread-group size the source's host chooses reads three macros that the host defines when it compiles the shader
-# (crosstl/translator/codegen/hlsl_host_workgroup_size.py); the check gives them the size of one invocation, as the
-# GLSL check does (corpus/checks.py).
-HOST_WORKGROUP_SIZE_DEFAULT = "1"
+# (crosstl/translator/codegen/hlsl_host_workgroup_size.py). The check gives them a size of 64 invocations: a kernel can
+# step its loops by the number of its SIMD groups, and DXC finds loops that do not end where that number is 0.
+HOST_WORKGROUP_SIZE_DEFAULTS = ("64", "1", "1")
 # A specialization constant without a default reads its value from a macro the host defines
 # (crosstl/translator/codegen/hlsl_specialization_macros.py) and casts it to the constant's scalar type. The check
 # defines a flag as 0 and a number as 1: with a step or a count of 0, DXC finds loops that do not end.
@@ -59,8 +66,10 @@ def hlsl_arguments(path):
         return []
     arguments = ["-enable-16bit-types"] if NATIVE_16_BIT.search(text) else []
     if any(f"defined({macro})" in text for macro in HOST_WORKGROUP_SIZE_MACROS):
-        for macro in HOST_WORKGROUP_SIZE_MACROS:
-            arguments += ["-D", f"{macro}={HOST_WORKGROUP_SIZE_DEFAULT}"]
+        for macro, size in zip(
+            HOST_WORKGROUP_SIZE_MACROS, HOST_WORKGROUP_SIZE_DEFAULTS
+        ):
+            arguments += ["-D", f"{macro}={size}"]
     types = {
         match["macro"]: match["type"]
         for match in HLSL_SPECIALIZATION_MACRO_RE.finditer(text)
@@ -145,6 +154,10 @@ def _hlsl(path, output, entry, config, profile, *, dxil_barrier=None):
     # before the diagnostic excerpt is shortened.
     if dxil_barrier is not None and dump.status == "accepted":
         reflection["dxilBarrier"] = dxil_barrier(dump.log)
+    if dump.status == "accepted" and "Texture2DMS" in dump.log:
+        from .directx_resources import reflected_sample_query
+
+        reflection["sampleQuery"] = reflected_sample_query(dump.log)
     # Keep the binding before shortening the signed module's resource table.
     cbvs = re.findall(
         r"^;[ \t]+\S+[ \t]+cbuffer[ \t]+(?:\S+[ \t]+){2}CB\d+[ \t]+"
@@ -154,6 +167,10 @@ def _hlsl(path, output, entry, config, profile, *, dxil_barrier=None):
     )
     if cbvs:
         reflection["cbvs"] = cbvs
+    if dump.status == "accepted" and "unbounded" in dump.log:
+        from .directx_texture_table import reflected_slot
+
+        reflection["boundedTextureSlot"] = reflected_slot(dump.log)
     dump = replace(dump, log=dump.log[-6000:])
     if dump.status != "accepted":
         return [

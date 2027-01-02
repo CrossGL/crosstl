@@ -314,6 +314,7 @@ class OpenCLCodeGen(
         self.reference_spaces = {}
         self.inferred_reference_spaces = {}
         self.forwarded_references = {}
+        self.array_copy_inputs = {}
         self.temporaries = {}
         self.uses_mipmaps = False
         self.uses_multisampling = False
@@ -1132,13 +1133,16 @@ class OpenCLCodeGen(
             if t.kind == "array":
                 # A value parameter still decays to a pointer in C. A helper
                 # that writes the array changes its private copy, not this input.
-                argument = f"{cl}_value" if mode == "copy" else cl
+                argument = self.array_copy_inputs.get((name, source), cl)
+                space = self._array_parameter_space(name, source, mode)
                 prefix = (
-                    "const " if (name, source) in self.constant_array_parameters else ""
+                    "const "
+                    if space or (name, source) in self.constant_array_parameters
+                    else ""
                 )
-                texts.append(prefix + declaration(t, argument))
+                texts.append(f"{space} {prefix}{declaration(t, argument)}".lstrip())
             elif mode != "in":
-                space = self.reference_spaces.get((name, source), "")
+                space = self.reference_spaces.get((name, source)) or ""
                 texts.append(f"{space} {spell(t)}* {cl}".lstrip())
             else:
                 texts.append(declaration(t, cl))
@@ -1177,11 +1181,8 @@ class OpenCLCodeGen(
         for resource in self.captures[name]:
             for source, symbol in self.resources[resource].captured_symbols().items():
                 self.declare(source, symbol)
-        copies = []
+        self.forwarded_array_writes = set()
         for source, cl, t, mode in parameters:
-            if mode == "copy":
-                copies.append(f"{_INDENT}{declaration(t, cl)};")
-                copies += copy_lines(cl, f"{cl}_value", t, _INDENT)
             if mode != "in" and t.kind != "array":
                 self.declare(
                     source,
@@ -1193,9 +1194,26 @@ class OpenCLCodeGen(
                     ),
                 )
             else:
-                self.declare(source, Symbol(cl, t, "", "param"))
+                # Writes and further calls in a copy-taking helper use the private copy.
+                kind = "array_input" if mode == "in" and t.kind == "array" else "param"
+                self.declare(source, Symbol(cl, t, "", kind))
         self.temporaries = {}
+        copies = []
         lines = self._body_lines(node, copies)
+        # Calls reveal indirect writes after scopes and argument types are
+        # known. Keep the original mode for address-space checks.
+        for source, cl, t, mode in parameters:
+            if mode == "copy" or source in self.forwarded_array_writes:
+                incoming = f"{cl}_value"
+                while (
+                    self.lookup(incoming) is not None
+                    or incoming in self.functions
+                    or incoming in self.structs
+                ):
+                    incoming += "_"
+                self.array_copy_inputs[name, source] = incoming
+                copies.append(f"{_INDENT}{declaration(t, cl)};")
+                copies += copy_lines(cl, incoming, t, _INDENT)
         copies += self.temporary_lines(_INDENT)
         self.pop_scope()
         self.current_function = None

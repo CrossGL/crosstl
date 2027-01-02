@@ -25,6 +25,7 @@ from .pointer_reinterpret import PointerReinterpretationError
 from .spirv_bfloat16_constants import bfloat16_constant_bits
 from .spirv_constant_folding import spirv_folded_constant
 from .spirv_constant_matrices import constant_matrix_constructor
+from .spirv_module_constants import module_constant_value
 from .spirv_pointer_rebinding import rebind_storage_pointer_alias
 from .spirv_single_evaluation import evaluate_subscript_index, evaluates_in_order
 from .spirv_specialization_conversions import specialization_constituent
@@ -89,6 +90,17 @@ class SpirvAssignmentMixin:
                         missing_capabilities=(
                             "spirv.specialization_array_initializer",
                         ),
+                    )
+                # HLSL's (float[2][3])0 arrives as a one-element list. Its
+                # zero fills the entire array, including the first row.
+                if (
+                    len(expr.elements) == 1
+                    and isinstance(expr.elements[0], LiteralNode)
+                    and expr.elements[0].value == 0
+                    and self.array_type_info_from_type(element_type) is not None
+                ):
+                    return self.process_array_literal(
+                        ArrayLiteralNode([]), array_type, constant
                     )
             constituent_types = self.composite_member_types(array_type)
             if constituent_types and len(expr.elements) > len(constituent_types):
@@ -257,6 +269,9 @@ class SpirvAssignmentMixin:
     ) -> Optional[SpirvId]:
         if isinstance(expr, ArrayLiteralNode):
             return self.process_array_literal(expr, target_type, constant=True)
+        named = module_constant_value(self, expr)
+        if named is not None:
+            return named
 
         vector_list = self.process_vector_list_constructor(expr, constant=True)
         if vector_list is not None:
@@ -301,10 +316,10 @@ class SpirvAssignmentMixin:
             if matrix_constant is not None:
                 return matrix_constant
 
-            vector_type = target_type
-            if vector_type is None and isinstance(callee_name, str):
+            vector_type = None
+            if isinstance(callee_name, str):
                 if self.vector_component_type_and_count(callee_name) is not None:
-                    vector_type = self.map_crossgl_type(callee_name)
+                    vector_type = target_type or self.map_crossgl_type(callee_name)
 
             if vector_type is not None:
                 vector_info = self.vector_type_info_from_type(vector_type)
@@ -666,13 +681,16 @@ class SpirvAssignmentMixin:
         if pointer_name is not None:
             self.readonly_pointer_names[target_pointer.id] = pointer_name
 
-    def create_array_element_access(self, array_expr, index: SpirvId, index_expr=None):
+    def create_array_element_access(
+        self, array_expr, index: SpirvId, index_expr=None, *, array_variable=None
+    ):
         if not self.validate_tessellation_patch_builtin_index(
             array_expr, index, index_expr
         ):
             return None, None
 
-        array_variable = self.variable_pointer_from_expression(array_expr)
+        if array_variable is None:
+            array_variable = self.variable_pointer_from_expression(array_expr)
         if array_variable is None or not array_variable.type.storage_class:
             addressable_array = self.assignable_pointer_from_expression(array_expr)
             if addressable_array is not None:

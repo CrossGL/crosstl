@@ -96,11 +96,14 @@ class CudaInitializerMixin:
             "SCOPE",
         }:
             return None
+        return self.declared_names().is_value(index)
+
+    def declared_names(self):
         if self.names is None:
             self.names = Declarations(
                 [token[1] for token in self.tokens], self.namespace_references
             )
-        return self.names.is_value(index)
+        return self.names
 
     def is_cast_expression(self):
         if self.current_token[0] != "LPAREN":
@@ -123,6 +126,8 @@ class CudaInitializerMixin:
                 pass
             elif self.current_token[0] in self.ELABORATED_TYPE_TOKENS:
                 self.parse_elaborated_type_name()
+            elif self.is_decltype_type_start():
+                self.parse_decltype_type_name()
             else:
                 if self.current_token[0] not in self.TYPE_TOKENS or (
                     self.current_token[0] == "IDENTIFIER"
@@ -209,6 +214,7 @@ class CudaInitializerMixin:
         if (
             operand_index < len(self.tokens)
             and self.tokens[operand_index][0] == "LPAREN"
+            and not saw_declarator_marker
             and not self.is_identifier_type_name(identifier_name)
             and not self.is_probable_identifier_type_name(identifier_name)
         ):

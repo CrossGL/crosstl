@@ -347,7 +347,7 @@ class _Branches:
         ):
             raise _Unreachable
         whole = [*_loop_header(loop), *_statements(loop.body)]
-        computed = _computed(self.facts, whole) | set(_declared(whole))
+        computed = _computed(self.facts, whole)
         counters = {
             node.init.name
             for node in _nodes(loop.body)
@@ -410,9 +410,8 @@ class _Branches:
         ``int kind = n + 1;`` is one of these if ``n`` has one value in the workgroup and ``body`` writes neither. The
         parameters of an inlined function become such variables.
         """
-        declared = [node for node in _nodes(body) if isinstance(node, A.VariableNode)]
-        names = _declared(body)
-        written = _computed(self.facts, body)
+        declared, written = _declarations_and_writes(self.facts, body)
+        names = [node.name for node in declared]
         self.computed, self.settled = written | set(names), set()
         left = [
             node
@@ -560,7 +559,6 @@ class _Branches:
         if (
             not isinstance(counter, A.VariableNode)
             or counter.name in _computed(self.facts, loop.body)
-            or counter.name in _declared(loop.body)
             or not self.values.value(counter.initial_value)
             or not self.values.value(loop.condition)
             or counter.name not in _names(loop.condition)
@@ -652,18 +650,25 @@ def _is_harmless(value):
     )
 
 
-def _declared(body):
-    return [node.name for node in _nodes(body) if isinstance(node, A.VariableNode)]
-
-
 def _computed(facts, body):
-    """The names that ``body`` writes or hands to a function by reference."""
+    """The names ``body`` declares or may write."""
+    declared, written = _declarations_and_writes(facts, body)
+    written.update(node.name for node in declared)
+    return written
+
+
+def _declarations_and_writes(facts, body):
+    """Keep repeated declarations and count both direct writes and writes through aliases."""
+    declared = []
     found = set()
     for node in _nodes(body):
+        if isinstance(node, A.VariableNode):
+            declared.append(node)
         if isinstance(node, A.UnaryOpNode) and node.operator == "&":
             found.add(_root(node.operand))
         elif isinstance(node, A.FunctionCallNode):
             found.update(map(_root, facts.written_arguments(node)))
-        else:
-            found.add(_root(_written(node)))
-    return found - {None}
+        elif (place := _written(node)) is not None:
+            found.add(_root(place))
+    found.discard(None)
+    return declared, found

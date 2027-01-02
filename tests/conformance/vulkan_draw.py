@@ -1,4 +1,4 @@
-"""Vulkan fixtures for graphics stages with no bound resources."""
+"""Vulkan fixtures for validated graphics stages."""
 
 import json
 
@@ -73,6 +73,23 @@ const ivec2 corners[12] = ivec2[12](
 void main() {{
     {local}uv = vec2(corners[gl_VertexIndex]) * vec2(0.5, 1.0);{clip}
     gl_Position = vec4(uv * 2.0 - 1.0, {z}, 1.0){scale};{varying}
+}}
+"""
+
+
+def helper_vertex(location=0):
+    """Cover a three-pixel strip along each axis at the specified UV location."""
+    return f"""#version 450
+layout(location = {location}) out vec2 uv;
+void main() {{
+    // Cover (0, 0..2) and (1..3, 3). The other triangles are degenerate.
+    int i = gl_VertexIndex % 3;
+    vec2 p = vec2(i == 1 ? 0.875 : 0.375, i == 2 ? 4.0 : 0.0);
+    bool flip = gl_VertexIndex >= 3;
+    uv = vec2(flip ? 0.75 : 0.25, p.y - 1.5);
+    if (flip) p = p.yx + vec2(1.0, 3.0);
+    if (gl_VertexIndex >= 6) p = vec2(-1.0);
+    gl_Position = vec4(p * 0.5 - 1.0, 0.375, 1.0);
 }}
 """
 
@@ -186,6 +203,8 @@ def stage(
     capture=None,
     geometry=None,
     evaluation=None,
+    mesh=None,
+    task=None,
     draw_parameters=False,
 ):
     """Stage validated modules. Entry names the probe stage, all fixed stages use main."""
@@ -201,7 +220,9 @@ def stage(
                 runtime=runtime.id,
                 expect=runtime.expect,
                 directory=str(directory),
-                vertex=str(vertex),
+                vertex=str(vertex) if vertex is not None else None,
+                mesh=str(mesh) if mesh is not None else None,
+                task=str(task) if task is not None else None,
                 binary=str(fragment),
                 entry=entry,
                 colors=colors,

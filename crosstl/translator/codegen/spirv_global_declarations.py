@@ -16,8 +16,12 @@ from ..semantics.aliased_buffers import aliased_memory
 from .enum_utils import generic_type_parts
 from .precise_dataflow import declaration_is_precise
 from .spirv_conservative_depth import record_depth_layout
+from .spirv_constant_folding import spirv_computable_initializer
+from .spirv_entry_bindings import entry_buffer_table_bindings
 from .spirv_entry_resources import spirv_entry_scope, spirv_entry_scopes_meet
 from .spirv_hlsl_registers import (
+    is_displaced_argument,
+    place_displaced_arguments,
     reserve_exact_binding,
     reserve_hlsl_descriptor_slots,
 )
@@ -164,13 +168,19 @@ class SpirvGlobalDeclarationMixin:
             storage_class == "Uniform"
             and self.current_struct_members.get(var_type.type.base_type) is not None
         ):
-            var_type = self.storage_layout_type(var_type, "std140")
+            var_type = self.uniform_struct_block_type(var_type)
 
-        initializer = None
+        initializer, computed = None, False
         initial_value = getattr(node, "initial_value", None)
         if storage_class == "Private" and initial_value is not None:
+            written = len(self.code_lines)
             initializer = self.process_constant_expression(initial_value, var_type)
-            if initializer is None:
+            computed = initializer is None and spirv_computable_initializer(
+                self, initial_value
+            )
+            if computed:
+                self.drop_computations(written)
+            elif initializer is None:
                 self.refuse_lowering(
                     f"SPIR-V module-scope variable {node.name} has an initializer "
                     "that is not a constant expression"
@@ -223,6 +233,8 @@ class SpirvGlobalDeclarationMixin:
             var_id = self.create_variable(
                 var_type, storage_class, node.name, initializer
             )
+            if computed:
+                self.computed_initializers.append((var_id, initial_value, node.name))
             if storage_class == "TaskPayloadWorkgroupEXT":
                 self.require_capability("MeshShadingEXT")
                 self.require_extension("SPV_EXT_mesh_shader")
@@ -260,6 +272,35 @@ class SpirvGlobalDeclarationMixin:
         if declaration_is_precise(node):
             self.precise_global_variables.add(node.name)
         return var_id
+
+    def uniform_struct_block_type(self, value_type: SpirvId) -> SpirvId:
+        """The block type of ``ConstantBuffer<T> name``: ``T`` with std140 strides.
+
+        A ``Block`` structure may be neither a member of another one nor an element of an array with a stride, so a
+        ``T`` that other types hold gets a structure of its own.
+        """
+        layout_type = self.storage_layout_type(value_type, "std140")
+        name = value_type.type.base_type
+        # A cbuffer declared earlier already holds the std140 clone of T.
+        # That member cannot share a type decorated as Block.
+        member_names = (name, layout_type.type.base_type)
+        held = any(
+            self.held_struct_name(member_type) in member_names
+            for members in self.current_struct_members.values()
+            for member_type, _member_name in members
+        )
+        if not held and name not in self.array_element_struct_names:
+            return layout_type
+        members = self.current_struct_members[layout_type.type.base_type]
+        return self.register_layout_struct_type(value_type, "std140_block", members)
+
+    def held_struct_name(self, type_id: SpirvId) -> str:
+        """The name of the type that ``type_id``, or the innermost element of an array, is."""
+        array_info = self.array_type_info_from_type(type_id)
+        while array_info is not None:
+            type_id = array_info[0]
+            array_info = self.array_type_info_from_type(type_id)
+        return type_id.type.base_type
 
     def uniform_array_requires_block(self, type_id: SpirvId) -> bool:
         array_info = self.array_type_info_from_type(type_id)
@@ -309,6 +350,7 @@ class SpirvGlobalDeclarationMixin:
             hlsl_slot = self.entry_descriptor_slots.get(getattr(node, "name", None))
         if hlsl_slot is not None:
             self.used_resource_bindings.add(hlsl_slot)
+            self.pipeline_slots.record(hlsl_slot, node)
             return hlsl_slot
         descriptor_set = self.resource_descriptor_set(node)
         explicit_binding = self.explicit_descriptor_binding(node)
@@ -322,7 +364,7 @@ class SpirvGlobalDeclarationMixin:
             scope = spirv_entry_scope(node)
             claims = self.binding_occupants.get(key)
             if claims and not any(
-                spirv_entry_scopes_meet(claimed, scope)
+                spirv_entry_scopes_meet(self, claimed, scope, node)
                 for _half, _id, claimed in claims
             ):
                 # Every other declaration at this slot belongs to entries that never see this one.
@@ -350,8 +392,15 @@ class SpirvGlobalDeclarationMixin:
         if memory in self.aliased_slots:
             self.aliased_buffer_names.add(node.name)
             return self.aliased_slots[memory]
+        slot = self.pipeline_slots.shared(node)
+        if slot is not None and slot not in (
+            self.reserved_resource_bindings | self.used_resource_bindings
+        ):
+            self.used_resource_bindings.add(slot)
+            return slot
         binding = self.next_available_resource_binding(descriptor_set)
         self.used_resource_bindings.add((descriptor_set, binding))
+        self.pipeline_slots.record((descriptor_set, binding), node)
         if memory is not None:
             self.aliased_buffer_names.add(node.name)
             self.aliased_slots[memory] = (descriptor_set, binding)
@@ -370,12 +419,14 @@ class SpirvGlobalDeclarationMixin:
 
     def next_available_resource_binding(self, descriptor_set: int) -> int:
         binding = self.next_resource_bindings.get(descriptor_set, 0)
+        other_stages = self.pipeline_slots.others()
         while any(
             (descriptor_set, binding) in bindings
             for bindings in (
                 self.reserved_resource_bindings,
                 self.used_resource_bindings,
                 self.awaited_entry_bindings,
+                other_stages,
             )
         ):
             binding += 1
@@ -405,18 +456,18 @@ class SpirvGlobalDeclarationMixin:
         self.used_resource_bindings = set(used_resource_bindings)
 
     def reserve_explicit_resource_bindings(self, ast: ShaderNode):
+        displaced, holders = [], {}
         for node in self.global_descriptor_binding_nodes(ast):
             explicit_binding = self.explicit_descriptor_binding(node)
             if explicit_binding is None:
                 continue
 
-            descriptor_set = self.resource_descriptor_set(node)
-            reserve_exact_binding(
-                self,
-                (descriptor_set, explicit_binding),
-                node,
-                getattr(node, "name", "resource"),
-            )
+            key = (self.resource_descriptor_set(node), explicit_binding)
+            if is_displaced_argument(self, holders.get(key, ()), node):
+                displaced.append((key, node))
+                continue
+            holders.setdefault(key, []).append(node)
+            reserve_exact_binding(self, key, node, getattr(node, "name", "resource"))
         stage_of = {
             id(node): str(stage_name)
             for stage_name, stage in (getattr(ast, "stages", None) or {}).items()
@@ -428,6 +479,11 @@ class SpirvGlobalDeclarationMixin:
             skip=lambda node: is_push_constant_block(self, node),
             scope=lambda node: stage_of.get(id(node)),
         )
+        if displaced:
+            awaited = entry_buffer_table_bindings(self, ast)
+            self.hlsl_descriptor_slots.update(
+                place_displaced_arguments(self, displaced, awaited)
+            )
 
     def explicit_descriptor_binding(self, node: VariableNode) -> Optional[int]:
         binding = self.explicit_interface_integer_attribute(node, "binding")
@@ -602,6 +658,10 @@ class SpirvGlobalDeclarationMixin:
         setattr(self, counter_name, max(getattr(self, counter_name), next_location))
 
     def interface_location_scope(self):
+        # Stage-local declarations precede the entry functions. Separate
+        # entries of the same execution model have distinct interfaces.
+        if self.current_stage is not None:
+            return id(self.current_stage)
         return self.current_execution_model or self.current_function_name or "module"
 
     def explicit_location_attribute(self, node: VariableNode) -> Optional[int]:

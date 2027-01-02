@@ -1,1 +1,0 @@
-Slang output keeps `k--` and `k++` inside an index as they are, where `t[k-- - 1]` was written as `t[--k - 1]` and read another element. It also writes a matrix column whose index is computed from integers.

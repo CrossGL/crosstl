@@ -70,16 +70,7 @@ class MetalPrimaryParsingMixin:
                 "LPAREN",
                 "LBRACE",
             }:
-                start_token = self.current_token
-                name = self.parse_scoped_identifier()
-                node = VariableNode("", name)
-                node.globally_qualified = start_token[0] == "SCOPE"
-                if "::" in name:
-                    node.source_location = self.source_span_from_tokens(
-                        start_token,
-                        self.tokens[self.pos - 1],
-                    )
-                return node
+                return self.parse_variable_reference()
             type_name = self.current_token[1]
             self.eat(self.current_token[0])
             if self.current_token[0] == "LPAREN":
@@ -91,19 +82,43 @@ class MetalPrimaryParsingMixin:
                 return node
             raise MetalSyntaxError(f"Unexpected type in expression: {type_name}")
         if self.current_token[0] in {"METAL", "SCOPE"} or self.is_current_name_token():
-            start_token = self.current_token
-            name = self.parse_scoped_identifier()
-            node = VariableNode("", name)
-            node.globally_qualified = start_token[0] == "SCOPE"
-            if "::" in name:
-                node.source_location = self.source_span_from_tokens(
-                    start_token,
-                    self.tokens[self.pos - 1],
-                )
-            return node
+            return self.parse_variable_reference()
         raise MetalSyntaxError(
             f"Unexpected token in expression: {self.current_token[0]}"
         )
+
+    def qualified_variable(self, name, absolute):
+        """Bind a qualified object before a later namespace can hide it."""
+        if "::" not in name:
+            return name if absolute and name in self.qualified_variables else None
+        if name.rpartition("::")[2] not in self.namespace_variable_names:
+            return None
+        target = self.resolve_namespace_target(name, absolute).lstrip(":")
+        return target if target in self.qualified_variables else None
+
+    def parse_variable_reference(self):
+        start_token = self.current_token
+        name = self.parse_scoped_identifier(expand_alias=False)
+        absolute = start_token[0] == "SCOPE"
+        target = (
+            self.qualified_variable(name, absolute)
+            if absolute or "::" in name
+            else None
+        )
+        if target is not None:
+            name = target
+            absolute = True
+            if self.is_known_local_variable_name(name.rpartition("::")[2]):
+                self.shadowed_qualified_variables.add(name)
+        elif self.namespace_aliases:
+            name = self.expand_namespace_alias(name)
+        node = VariableNode("", name)
+        node.globally_qualified = absolute
+        if "::" in name or name in self.namespace_variable_names:
+            node.source_location = self.source_span_from_tokens(
+                start_token, self.tokens[self.pos - 1]
+            )
+        return node
 
     def parse_lambda_expression(self):
         start_token = self.current_token
@@ -240,7 +255,7 @@ class MetalPrimaryParsingMixin:
             raise MetalSyntaxError("Expected designator expression")
         return self.format_generic_type_tokens(parts)
 
-    def parse_scoped_identifier(self):
+    def parse_scoped_identifier(self, *, expand_alias=True):
         parts = []
         if self.current_token[0] == "SCOPE":
             self.eat("SCOPE")
@@ -271,9 +286,16 @@ class MetalPrimaryParsingMixin:
             else:
                 parts.append(self.current_token[1])
                 self.eat(self.current_token[0])
-        if parts and parts[0] in self.namespace_aliases:
-            parts = self.namespace_aliases[parts[0]].split("::") + parts[1:]
-        return "::".join(parts)
+        name = "::".join(parts)
+        if expand_alias and self.namespace_aliases:
+            return self.expand_namespace_alias(name)
+        return name
+
+    def expand_namespace_alias(self, name):
+        head, sep, rest = name.partition("::")
+        if head in self.namespace_aliases:
+            return self.namespace_aliases[head] + sep + rest
+        return name
 
     def parse_vector_constructor(self, type_name):
         start_token = self.current_token

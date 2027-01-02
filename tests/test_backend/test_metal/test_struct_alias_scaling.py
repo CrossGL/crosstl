@@ -12,6 +12,7 @@ from crosstl.backend.Metal import pattern_cache
 from crosstl.backend.Metal.explicit_specialization_aliases import (
     resolve_explicit_specialization_aliases,
 )
+from crosstl.backend.Metal.preprocessing import struct_scoped_aliases
 from crosstl.backend.Metal.preprocessing.support import _MetalTypeAliasBinding
 from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 
@@ -201,3 +202,106 @@ def test_primary_definition_counts_are_local_to_the_module():
     unambiguous = resolve_explicit_specialization_aliases(processor, source)
     assert "short a;" in unambiguous
     assert "half b;" in unambiguous
+
+
+def test_specialized_member_names_keep_their_qualifiers_and_source_order():
+    processor = MetalPreprocessor()
+    declarations = """
+        struct Tag { using sub = int; };
+        template<typename A, typename B> struct PairOf;
+        template<typename T> struct MyChoose { using type = float; };
+        namespace ns {
+            template<typename T> struct Choose;
+            template<> struct Choose<int> { using type = short; };
+            template<> struct Choose<float> { typedef Tag type; };
+        }
+    """
+    first = "typename ::ns::Choose<int>::type"
+    second = "typename ns::\nChoose /* ; < */ <float>::type"
+    untouched = """
+        MyChoose<int>::type another;
+        auto label = "ns::Choose<float>::type";
+        using Nested = ns::Choose<float>::type::sub;
+    """
+    source = f"using Pair = PairOf<{first}, {second}>;"
+    tail = "ns::Choose<int>::type value;"
+    text = declarations + source + untouched + tail
+    expected = (
+        declarations + "using Pair = PairOf<short, Tag>;" + untouched + "short value;"
+    )
+    assert resolve_explicit_specialization_aliases(processor, text) == expected
+
+    # A second specialization in a different namespace disqualifies
+    # Choose<int> alone, even when declared after both uses.
+    other = """
+        namespace other {
+            template<typename T> struct Choose;
+            template<> struct Choose<int> { using type = int; };
+        }
+    """
+    expected = declarations + f"using Pair = PairOf<{first}, Tag>;" + untouched + tail
+    assert (
+        resolve_explicit_specialization_aliases(processor, text + other)
+        == expected + other
+    )
+
+    # A tag declared in a nested scope cannot stand for a file-scope type.
+    nested = declarations.replace(
+        "struct Tag { using sub = int; };",
+        "namespace priv { struct Tag { using sub = int; }; } using namespace priv;",
+    )
+    text = nested + source + untouched + tail
+    expected = (
+        nested + f"using Pair = PairOf<short, {second}>;" + untouched + "short value;"
+    )
+    assert resolve_explicit_specialization_aliases(processor, text) == expected
+
+
+def test_plain_types_skip_owner_patterns_and_keep_normalization(monkeypatch):
+    processor, definitions = _definitions()
+    owner = definitions[0]
+    structs = {s.name: s for s in definitions}
+    seen = []
+    original = struct_scoped_aliases.any_name
+
+    def record(names):
+        seen.append(names)
+        return original(names)
+
+    monkeypatch.setattr(struct_scoped_aliases, "any_name", record)
+    for text in ("float", "thread half4&", "vec<float, 2>", "typename Other"):
+        assert processor._canonicalize_struct_scoped_type(
+            text, owner, structs
+        ) == processor._normalize_template_argument_text(text.removeprefix("typename "))
+    assert not seen
+
+    def resolve(text):
+        return processor._canonicalize_struct_scoped_type(
+            text, owner, structs, excluded_aliases={"index_t"}
+        )
+
+    assert resolve("index_t") == "index_t"
+    assert resolve("Block0::index_t") == "int"
+    assert seen
+
+
+def test_alias_template_search_needs_an_opening_angle(monkeypatch):
+    processor = MetalPreprocessor()
+    (owner,) = processor._find_concrete_struct_definitions(
+        "struct Owner { template<typename T> using Item = T; };"
+    )
+    scans = []
+    original = processor._find_comment_and_literal_spans
+
+    def record(text):
+        scans.append(text)
+        return original(text)
+
+    monkeypatch.setattr(processor, "_find_comment_and_literal_spans", record)
+    resolve = processor._canonicalize_struct_scoped_alias_templates
+    plain = "  Item /* keep the spelling */  "
+    assert resolve(plain, owner, preserve_formatting=True) == plain
+    assert not scans
+    source = "Item<int> /* Item<float> */"
+    assert resolve(source, owner, preserve_formatting=True) == "int /* Item<float> */"
+    assert scans[0] == source

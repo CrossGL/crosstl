@@ -12,7 +12,7 @@ the caller's unresolved-local diagnostic still refuses it.
 """
 
 import re
-from typing import Iterable, Mapping, Optional
+from typing import Mapping, Optional
 
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 _LOCAL_DECLTYPE_RE = re.compile(r"(?<![\w:.])decltype\s*\(\s*([A-Za-z_]\w*)\s*\)")
@@ -66,12 +66,3 @@ def substitute_local_decltypes(argument: str, declared_types: Mapping[str, str])
         return match.group(0) if declared is None else declared
 
     return _LOCAL_DECLTYPE_RE.sub(replace, argument)
-
-
-def substitute_local_decltypes_in(
-    arguments: Iterable[str], declared_types: Mapping[str, str]
-) -> list:
-    """:func:`substitute_local_decltypes` over every template argument, in order."""
-    return [
-        substitute_local_decltypes(argument, declared_types) for argument in arguments
-    ]

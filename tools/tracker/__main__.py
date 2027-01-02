@@ -13,7 +13,15 @@ from pathlib import Path
 
 from tools.coverage.github import GitHubError
 
-from . import coverage_revisions, engine, organise, replay_coverage, roadmap, triage
+from . import (
+    coverage_bundle,
+    coverage_revisions,
+    engine,
+    organise,
+    replay_coverage,
+    roadmap,
+    triage,
+)
 from .client import GitHub
 from .model import Scan
 from .sources import (
@@ -22,6 +30,7 @@ from .sources import (
     coverage,
     demo,
     determinism,
+    fixture_compilers,
     fixture_latency,
     fixture_support,
     fuzz,
@@ -102,6 +111,15 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                     checks += fixture_support.scan(
                         fixture_reports[0], args.repository, commit
                     )
+                if fixture_reports[0] == fixture_reports[1]:
+                    with _read("fixture compilers", args.allow_partial):
+                        checks += fixture_compilers.scan(
+                            folder,
+                            fixture_reports[0],
+                            args.repository,
+                            commit,
+                            checkout=os.environ.get("GITHUB_SHA", ""),
+                        )
             blocked = set() if args.allow_partial else None
             for path in sorted(folder.rglob("results.jsonl")):
                 if path.parent.name not in ("translated", "reference"):
@@ -134,7 +152,15 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
         from tools.coverage import report
 
         with _read("coverage", args.allow_partial):
-            data = report.load(args.coverage)
+            partial = False
+            if args.coverage_inputs:
+                data, partial = coverage_bundle.load(
+                    args.coverage,
+                    args.coverage_inputs,
+                    allow_partial=args.allow_partial,
+                )
+            else:
+                data = report.load(args.coverage)
             revision = os.environ.get("GITHUB_SHA", "")
             replayed = None
             if args.matrix_replay:
@@ -147,7 +173,12 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
             measurements = coverage.scan(
                 data, args.repository, published=True, replayed=replayed
             )
-            found += coverage_revisions.for_checkout(measurements, github, revision)
+            measurements = coverage_revisions.for_checkout(
+                measurements, github, revision
+            )
+            if partial:
+                measurements = coverage_bundle.independent(measurements)
+            found += measurements
     if args.corpus:
         with _read("corpus", args.allow_partial):
             manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
@@ -208,6 +239,25 @@ def _file(args: argparse.Namespace) -> int:
     return 0
 
 
+def _coverage_fixes(args: argparse.Namespace) -> int:
+    from tools.coverage import report
+
+    data = report.load(args.coverage)
+    scans = coverage.scan(data, args.repository, published=True)
+    commit = os.environ.get("GITHUB_SHA", "")
+    count = coverage_revisions.close_fixed(
+        scans,
+        GitHub(args.repository),
+        commit,
+        args.publication,
+        passed=coverage_revisions.verified_results(data, commit),
+        checks=coverage_revisions.verified_checks(data, commit),
+        apply=args.apply,
+    )
+    print(f"{count} verified fixes{'' if args.apply else ' planned'}")
+    return 0
+
+
 def _show(scans: list[Scan], prefix: str) -> int:
     """Print the findings whose key starts with ``prefix``, as the issues they would be."""
     for scan in scans:
@@ -251,6 +301,9 @@ def main(argv: list[str] | None = None) -> int:
     file = commands.add_parser("file", help="file, update and close issues for gaps")
     file.add_argument("--coverage", type=Path, help="a merged coverage.json")
     file.add_argument(
+        "--coverage-inputs", type=Path, help="the collecting run's coverage file hashes"
+    )
+    file.add_argument(
         "--matrix-replay",
         type=Path,
         help="changed shaders from the read-only collector",
@@ -281,9 +334,18 @@ def main(argv: list[str] | None = None) -> int:
     file.add_argument("--show", metavar="KEY", help="print findings instead")
     file.set_defaults(run=_file)
 
+    fixes = commands.add_parser(
+        "coverage-fixes", help="close unclaimed reports confirmed fixed on main"
+    )
+    fixes.add_argument("coverage", type=Path)
+    fixes.add_argument(
+        "--publication", required=True, help="the coverage branch commit"
+    )
+    fixes.set_defaults(run=_coverage_fixes)
+
     place = commands.add_parser("organise", help="apply .github/roadmap.yml")
     place.set_defaults(run=_organise)
-    for command in (file, place):
+    for command in (file, place, fixes):
         command.add_argument(
             "--apply", action="store_true", help="make the changes, not only print them"
         )

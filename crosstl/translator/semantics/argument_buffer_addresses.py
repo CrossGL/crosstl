@@ -49,6 +49,7 @@ from .rewrite import (
     get_child,
     set_child,
 )
+from .scoped_walk import ScopedWalker
 from .type_aliases import resolve_type_aliases
 
 __all__ = ["ArgumentBufferAddressError", "write_argument_buffer_addresses"]
@@ -88,7 +89,11 @@ def write_argument_buffer_addresses(program, target, source) -> int:
         return 0
     structs = {struct.name: struct for struct in program.structs}
     holders = _address_holders(program, structs, target in _TARGETS)
-    if not holders or _has_bindings(program, target):
+    if holders and _has_bindings(program, target):
+        holders = []
+    if target in _TARGETS:
+        holders.extend(_record_views(program, structs, holders))
+    if not holders:
         return 0
     if target in _WITHOUT:
         read = {
@@ -207,6 +212,58 @@ def _address_holders(program, structs, with_heaps):
                     if _pointer_members(struct)
                 )
     return list(found.values())
+
+
+def _untyped_buffer(declared):
+    return (
+        (isinstance(declared, A.PointerType) and declared.address_space == "device")
+        or getattr(declared, "name", None) in ("StructuredBuffer", "RWStructuredBuffer")
+    ) and getattr(element_type_node(declared), "name", None) == "void"
+
+
+def _record_views(program, structs, holders):
+    """A record reached through a void buffer has no typed binding for its pointer members."""
+    if not any(
+        _untyped_buffer(parameter.param_type)
+        for function in iter_functions(program)
+        for parameter in function.parameters or []
+    ):
+        return []
+    views = _RecordViews(program)
+    views.run_program()
+    known = {struct.name for struct in holders}
+    return [
+        struct
+        for name, struct in structs.items()
+        if name in views.records and name not in known and _pointer_members(struct)
+    ]
+
+
+class _RecordViews(ScopedWalker):
+    """Find casts of a device void pointer, possibly stepped in bytes, to a record pointer."""
+
+    def __init__(self, program):
+        super().__init__(program)
+        self.records = set()
+
+    def visit(self, node):
+        if not isinstance(node, A.PointerReinterpretNode):
+            return
+        pointer = node.target_type
+        if not isinstance(pointer, A.PointerType) or pointer.address_space != "device":
+            return
+        base = node.expression
+        if isinstance(base, A.BinaryOpNode) and base.operator == "+":
+            step = base.left
+            if not isinstance(step, A.PointerReinterpretNode) or getattr(
+                element_type_node(step.target_type), "name", None
+            ) not in ("int8", "uint8", "i8", "u8"):
+                return
+            base = step.expression
+        if isinstance(base, A.IdentifierNode) and _untyped_buffer(
+            self.scope.lookup(base.name)
+        ):
+            self.records.add(getattr(pointer.pointee_type, "name", None))
 
 
 def _has_bindings(program, target):

@@ -37,7 +37,14 @@ public:
 // a texture (a cube's array size counts its faces); one more than the allocation that holds the UAV counter of a
 // structured buffer, or 0; and the mip levels of a texture a shader reads (0 counts as 1). A texture's allocation holds
 // its texels with no row padding, one subresource after another in Direct3D's order: every level of the first array
-// slice, then those of the next.
+// slice, then those of the next. Dimensions 8 and 9 are four-sample query-only SRVs. Dimensions 10 and 11 are
+// four-sample SRVs filled by a sample-frequency draw. Dimensions 12 to 15 are their UAV counterparts,
+// subject to the selected device's writable MSAA capability. None uses a backing upload allocation.
+enum TextureDimension : uint32_t {
+    Texture1D = 1, Texture1DArray, Texture2D, Texture2DArray, Texture3D, TextureCube, TextureCubeArray,
+    Texture2DMSQuery, Texture2DMSArrayQuery, Texture2DMSLoad, Texture2DMSArrayLoad,
+    Image2DMSQuery, Image2DMSArrayQuery, Image2DMSLoad, Image2DMSArrayLoad
+};
 struct View {
     uint32_t kind, slot, allocation, stride;
     uint64_t offset, length;
@@ -49,12 +56,15 @@ struct View {
     bool continues() const { return (kind & 16u) != 0; }
     bool sampler() const { return resource_kind() == 3; }
     bool texture() const { return dimension != 0; }
+    bool multisample() const { return dimension >= Texture2DMSQuery && dimension <= Image2DMSArrayLoad; }
+    bool sample_uav() const { return dimension >= Image2DMSQuery && dimension <= Image2DMSArrayLoad; }
+    bool sample_load() const {
+        return dimension == Texture2DMSLoad || dimension == Texture2DMSArrayLoad ||
+               dimension == Image2DMSLoad || dimension == Image2DMSArrayLoad;
+    }
     bool typed() const { return format != 0 && dimension == 0 && !sampler(); }
     uint32_t element_size() const { return raw() ? 4u : typed() ? element_bytes : stride; }
     uint32_t mip_levels() const { return levels ? levels : 1u; }
-};
-enum TextureDimension : uint32_t {
-    Texture1D = 1, Texture1DArray, Texture2D, Texture2DArray, Texture3D, TextureCube, TextureCubeArray
 };
 struct Dispatch {
     std::vector<char> shader;
@@ -189,6 +199,17 @@ View read_view(std::istream& input, const Request& request, const std::vector<Vi
             view.offset || view.length || view.format > 1 || view.element_bytes || view.dimension ||
             view.width || view.height || view.layers || view.counter)
             throw std::runtime_error("invalid sampler");
+    } else if (view.multisample()) {
+        // Only the fixed query and draw fixtures omit the upload. Keep the formats, shapes and access disjoint.
+        bool draws = view.sample_load();
+        bool array = view.dimension == Texture2DMSArrayQuery || view.dimension == Texture2DMSArrayLoad ||
+                     view.dimension == Image2DMSArrayQuery || view.dimension == Image2DMSArrayLoad;
+        auto layers = array ? (draws ? 4u : 2u) : 1u;
+        if (view.kind != (view.sample_uav() ? 10u : 9u) ||
+            view.allocation || view.stride || view.offset || view.length || view.counter ||
+            view.format != (draws ? 10u : 28u) || view.element_bytes != (draws ? 8u : 4u) || view.levels != 1 ||
+            view.width != (draws ? 4u : 7u) || view.height != (draws ? 4u : 3u) || view.layers != layers)
+            throw std::runtime_error("invalid multisample view");
     } else {
         if (view.allocation >= request.allocations.size() || !view.length)
             throw std::runtime_error("invalid buffer view");
@@ -212,7 +233,7 @@ View read_view(std::istream& input, const Request& request, const std::vector<Vi
         if (previous.resource_kind() == view.resource_kind() && previous.slot == view.slot &&
             previous.space == view.space)
             throw std::runtime_error("duplicate register");
-        if (previous.sampler() || view.sampler()) continue;
+        if (previous.sampler() || view.sampler() || previous.multisample() || view.multisample()) continue;
         if ((previous.counter && (previous.counter - 1 == view.allocation || previous.counter == view.counter)) ||
             (view.counter && view.counter - 1 == previous.allocation))
             throw std::runtime_error("a UAV counter shares an allocation");
@@ -272,6 +293,10 @@ Request read_request(std::istream& input) {
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
+#include <d3dcompiler.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "d3dcompiler.lib")
+#endif
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <cstdlib>
@@ -384,7 +409,7 @@ struct Device {
     ComPtr<ID3D12GraphicsCommandList> list;
     HANDLE event = nullptr;
     uint64_t serial = 0;
-    explicit Device(const AdapterIdentity& identity, bool tool_debug) {
+    explicit Device(const AdapterIdentity& identity, bool tool_debug, bool graphics) {
         ComPtr<IDXGIFactory4> factory;
         check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
         ComPtr<IDXGIAdapter1> selected;
@@ -427,7 +452,7 @@ struct Device {
         check(D3D12CreateDevice(selected.Get(), D3D_FEATURE_LEVEL_12_0,
                                IID_PPV_ARGS(&device)), "D3D12CreateDevice");
         D3D12_COMMAND_QUEUE_DESC description = {};
-        description.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+        description.Type = graphics ? D3D12_COMMAND_LIST_TYPE_DIRECT : D3D12_COMMAND_LIST_TYPE_COMPUTE;
         check(device->CreateCommandQueue(&description, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
         check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "CreateFence");
         check(device->CreateCommandAllocator(description.Type, IID_PPV_ARGS(&allocator)), "CreateCommandAllocator");
@@ -554,9 +579,153 @@ Layout describe(const Dispatch& dispatch) {
     return layout;
 }
 
+ComPtr<ID3D12RootSignature> root_signature(ID3D12Device* device, const D3D12_ROOT_SIGNATURE_DESC& description) {
+    ComPtr<ID3DBlob> blob, errors;
+    check(D3D12SerializeRootSignature(&description, D3D_ROOT_SIGNATURE_VERSION_1,
+                                     &blob, &errors), "SerializeRootSignature");
+    ComPtr<ID3D12RootSignature> root;
+    check(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
+                                      IID_PPV_ARGS(&root)), "CreateRootSignature");
+    return root;
+}
+
+struct UnsupportedSampleUAV : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+void require_sample_uav(ID3D12Device* device, const View& view) {
+    // Shader Model 6.7 does not imply support for writable multisample textures.
+    constexpr auto model = static_cast<D3D_SHADER_MODEL>(0x67);
+    D3D12_FEATURE_DATA_SHADER_MODEL shader = {model};
+    auto status = device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader, sizeof(shader));
+    if (status == E_INVALIDARG || (SUCCEEDED(status) && shader.HighestShaderModel < model))
+        throw UnsupportedSampleUAV("requires Shader Model 6.7");
+    check(status, "CheckFeatureSupport shader model");
+
+    // D3D12_FEATURE_D3D12_OPTIONS14 is 43. Older SDK headers predate the three-BOOL
+    // D3D12_FEATURE_DATA_D3D12_OPTIONS14 record, even when the runtime can answer it.
+    struct {
+        BOOL advanced_texture_ops, writeable_msaa_textures, independent_stencil_masks;
+    } options = {};
+    status = device->CheckFeatureSupport(static_cast<D3D12_FEATURE>(43), &options, sizeof(options));
+    if (status == E_INVALIDARG || (SUCCEEDED(status) && !options.writeable_msaa_textures))
+        throw UnsupportedSampleUAV("requires OPTIONS14.WriteableMSAATexturesSupported");
+    check(status, "CheckFeatureSupport OPTIONS14");
+
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT format = {};
+    format.Format = static_cast<DXGI_FORMAT>(view.format);
+    check(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof(format)),
+          "CheckFeatureSupport multisample format");
+    if (!(format.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) ||
+        (view.sample_load() && !(format.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD)))
+        throw UnsupportedSampleUAV("requires typed UAV format support for the requested operation");
+    D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS quality = {};
+    quality.Format = format.Format;
+    quality.SampleCount = 4;
+    check(device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &quality, sizeof(quality)),
+          "CheckFeatureSupport multisample quality");
+    if (!quality.NumQualityLevels) throw UnsupportedSampleUAV("requires a four-sample texture format");
+}
+
+D3D12_RESOURCE_STATES sample_state(const View& view) {
+    return view.sample_uav() ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+}
+
+// A buffer copy cannot initialize a multisampled texture. Draw a covering triangle per slice.
+// SV_SampleIndex forces the pixel shader to run separately at each sample. All four channels
+// are distinct small integers, exact in RGBA16F and after the probe's float4 Load.
+struct SampleRenderer {
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> pipeline;
+    ComPtr<ID3D12DescriptorHeap> targets;
+
+    static ComPtr<ID3DBlob> compile(const char* entry, const char* profile) {
+        static constexpr char source[] = R"hlsl(
+            cbuffer Slice : register(b0) { uint layer; };
+            float4 vertex(uint id : SV_VertexID) : SV_Position {
+                return float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0, 1);
+            }
+            float4 pixel(float4 position : SV_Position, uint index : SV_SampleIndex) : SV_Target {
+                return float4(floor(position.xy) + float2(1, 5), layer + 9, index + 13);
+            }
+        )hlsl";
+        ComPtr<ID3DBlob> shader, errors;
+        auto status = D3DCompile(source, sizeof(source) - 1, "sample-fill", nullptr, nullptr, entry, profile,
+                                 D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
+        if (FAILED(status) && errors)
+            throw std::runtime_error(static_cast<const char*>(errors->GetBufferPointer()));
+        check(status, "D3DCompile multisample fill");
+        return shader;
+    }
+
+    void prepare(ID3D12Device* device) {
+        D3D12_ROOT_PARAMETER slice = {};
+        slice.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        slice.Constants.Num32BitValues = 1;
+        slice.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_ROOT_SIGNATURE_DESC description = {};
+        description.NumParameters = 1;
+        description.pParameters = &slice;
+        root = root_signature(device, description);
+        auto vertex = compile("vertex", "vs_5_0"), pixel = compile("pixel", "ps_5_0");
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC state = {};
+        state.pRootSignature = root.Get();
+        state.VS = {vertex->GetBufferPointer(), vertex->GetBufferSize()};
+        state.PS = {pixel->GetBufferPointer(), pixel->GetBufferSize()};
+        state.BlendState.RenderTarget[0] = {
+            FALSE, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+            D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD, D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL
+        };
+        state.SampleMask = UINT32_MAX;
+        state.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        state.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        state.RasterizerState.DepthClipEnable = TRUE;
+        state.RasterizerState.MultisampleEnable = TRUE;
+        state.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        state.NumRenderTargets = 1;
+        state.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        state.SampleDesc = {4, 0};
+        check(device->CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&pipeline)), "CreateGraphicsPipelineState");
+        D3D12_DESCRIPTOR_HEAP_DESC heap = {};
+        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        heap.NumDescriptors = 4;
+        check(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&targets)), "CreateDescriptorHeap multisample");
+    }
+
+    void fill(Device& runtime, ID3D12Resource* texture, const View& view) {
+        if (!pipeline) prepare(runtime.device.Get());
+        auto list = runtime.list.Get();
+        list->SetPipelineState(pipeline.Get());
+        list->SetGraphicsRootSignature(root.Get());
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        D3D12_VIEWPORT viewport = {0, 0, 4, 4, 0, 1};
+        D3D12_RECT scissor = {0, 0, 4, 4};
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+        auto target = targets->GetCPUDescriptorHandleForHeapStart();
+        for (UINT layer = 0; layer < view.layers; ++layer) {
+            D3D12_RENDER_TARGET_VIEW_DESC rtv = {};
+            rtv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
+            if (view.layers > 1) {
+                rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY;
+                rtv.Texture2DMSArray.FirstArraySlice = layer;
+                rtv.Texture2DMSArray.ArraySize = 1;
+            }
+            runtime.device->CreateRenderTargetView(texture, &rtv, target);
+            list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+            list->SetGraphicsRoot32BitConstant(0, layer, 0);
+            list->DrawInstanced(3, 1, 0, 0);
+            target.ptr += runtime.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        }
+        list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+        runtime.transition(texture, D3D12_RESOURCE_STATE_RENDER_TARGET, sample_state(view));
+    }
+};
+
 // Create the texture of ``view``, fill it from its allocation and leave it in the state its view needs. The upload
 // buffer goes to ``uploads``, which keeps it alive until the commands that read it have run.
-ComPtr<ID3D12Resource> upload_texture(Device& runtime, const View& view, const std::vector<char>& data,
+ComPtr<ID3D12Resource> upload_texture(Device& runtime, SampleRenderer& renderer, const View& view, const std::vector<char>& data,
                                       std::vector<ComPtr<ID3D12Resource>>& uploads) {
     D3D12_RESOURCE_DESC description = {};
     auto dimension = view.dimension;
@@ -575,6 +744,17 @@ ComPtr<ID3D12Resource> upload_texture(Device& runtime, const View& view, const s
     properties.Type = D3D12_HEAP_TYPE_DEFAULT;
     properties.CreationNodeMask = properties.VisibleNodeMask = 1;
     ComPtr<ID3D12Resource> texture;
+    if (view.multisample()) {
+        // Metadata probes use the standard sample pattern and never read the texture's contents.
+        description.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        if (view.sample_uav()) description.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        description.SampleDesc = {4, view.sample_load() ? 0u : UINT32_MAX};
+        auto state = view.sample_load() ? D3D12_RESOURCE_STATE_RENDER_TARGET : sample_state(view);
+        check(runtime.device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &description, state,
+                                                      nullptr, IID_PPV_ARGS(&texture)), "CreateCommittedResource multisample");
+        if (view.sample_load()) renderer.fill(runtime, texture.Get(), view);
+        return texture;
+    }
     check(runtime.device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &description,
                                                   D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                                   IID_PPV_ARGS(&texture)), "CreateCommittedResource texture");
@@ -648,6 +828,15 @@ void create_shader_resource_view(ID3D12Device* device, const View& view, ID3D12R
             descriptor.Texture2DArray.MipLevels = view.mip_levels();
             descriptor.Texture2DArray.ArraySize = view.layers;
             break;
+        case Texture2DMSQuery:
+        case Texture2DMSLoad:
+            descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+            break;
+        case Texture2DMSArrayQuery:
+        case Texture2DMSArrayLoad:
+            descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY;
+            descriptor.Texture2DMSArray.ArraySize = view.layers;
+            break;
         case Texture3D:
             descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
             descriptor.Texture3D.MipLevels = view.mip_levels();
@@ -678,6 +867,12 @@ void create_unordered_access_view(ID3D12Device* device, const View& view, ID3D12
                                   ID3D12Resource* texture, ID3D12Resource* counter,
                                   D3D12_CPU_DESCRIPTOR_HANDLE cpu) {
     D3D12_UNORDERED_ACCESS_VIEW_DESC descriptor = {};
+    if (view.sample_uav()) {
+        // The default UAV inherits the resource's typed format and multisample
+        // dimension and exposes all slices at mip zero (the only level).
+        device->CreateUnorderedAccessView(texture, nullptr, nullptr, cpu);
+        return;
+    }
     if (view.texture()) {
         // read_view admits no cube UAV.
         descriptor.Format = static_cast<DXGI_FORMAT>(view.format);
@@ -733,10 +928,17 @@ void execute(const Request& request, std::ostream& output, const AdapterIdentity
     Progress progress;
     DebugMessages debug(debug_path);
     progress.enter("device-create");
-    Device runtime(identity, tool_debug);
+    bool draw = std::any_of(request.dispatches.begin(), request.dispatches.end(), [](const Dispatch& dispatch) {
+        return std::any_of(dispatch.views.begin(), dispatch.views.end(), [](const View& view) { return view.sample_load(); });
+    });
+    Device runtime(identity, tool_debug, draw);
+    SampleRenderer renderer;
     debug.attach(runtime.device.Get());
     // Inspect this process after device creation, not the Python launcher.
     write_runtime_libraries(runtime_path);
+    for (const auto& dispatch : request.dispatches)
+        for (const auto& view : dispatch.views)
+            if (view.sample_uav()) require_sample_uav(runtime.device.Get(), view);
     progress.enter("allocations");
     // Textures and their upload buffers stay alive until the dispatch that reads them completes.
     std::vector<ComPtr<ID3D12Resource>> buffers, uploads, textures;
@@ -784,12 +986,7 @@ void execute(const Request& request, std::ostream& output, const AdapterIdentity
         root_desc.pParameters = layout.parameters.data();
         root_desc.NumStaticSamplers = static_cast<UINT>(layout.samplers.size());
         root_desc.pStaticSamplers = layout.samplers.data();
-        ComPtr<ID3DBlob> root_blob, errors;
-        check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1,
-                                         &root_blob, &errors), "SerializeRootSignature");
-        ComPtr<ID3D12RootSignature> root;
-        check(runtime.device->CreateRootSignature(0, root_blob->GetBufferPointer(),
-                                                  root_blob->GetBufferSize(), IID_PPV_ARGS(&root)), "CreateRootSignature");
+        auto root = root_signature(runtime.device.Get(), root_desc);
         D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {};
         pipeline_desc.pRootSignature = root.Get();
         pipeline_desc.CS = {dispatch.shader.data(), dispatch.shader.size()};
@@ -799,7 +996,6 @@ void execute(const Request& request, std::ostream& output, const AdapterIdentity
         progress.enter("pipeline-create", dispatch_index);
         check(runtime.device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)), "CreateComputePipelineState");
         progress.enter("descriptors", dispatch_index);
-        runtime.list->SetPipelineState(pipeline.Get());
         runtime.list->SetComputeRootSignature(root.Get());
         ComPtr<ID3D12DescriptorHeap> heap;
         if (!layout.views.empty()) {
@@ -813,7 +1009,7 @@ void execute(const Request& request, std::ostream& output, const AdapterIdentity
             for (const auto* view : layout.views) {
                 ID3D12Resource* texture = nullptr;
                 if (view->texture()) {
-                    textures.push_back(upload_texture(runtime, *view, request.allocations[view->allocation],
+                    textures.push_back(upload_texture(runtime, renderer, *view, request.allocations[view->allocation],
                                                       uploads));
                     texture = textures.back().Get();
                 }
@@ -831,6 +1027,8 @@ void execute(const Request& request, std::ostream& output, const AdapterIdentity
             }
         }
         progress.enter("dispatch-submit", dispatch_index);
+        // The multisample initializer can leave a graphics pipeline bound.
+        runtime.list->SetPipelineState(pipeline.Get());
         runtime.list->Dispatch(dispatch.groups[0], dispatch.groups[1], dispatch.groups[2]);
         runtime.submit();
         std::fill(states.begin(), states.end(), D3D12_RESOURCE_STATE_COMMON);
@@ -921,6 +1119,11 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Direct3D 12 execution requires Windows");
 #endif
         return 0;
+#ifdef _WIN32
+    } catch (const UnsupportedSampleUAV& error) {
+        std::cerr << "unavailable D3D12 multisample UAV: " << error.what() << '\n';
+        return 3;
+#endif
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

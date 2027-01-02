@@ -1,1 +1,0 @@
-Constants of a function serve as `switch` labels and array lengths in every target. SPIR-V output also takes the constants of a Metal file as labels, Slang output takes labels computed from constants of a function, and Rust output converts a label of another integer type.

@@ -1231,7 +1231,7 @@ def _roundtrip_pinned_mlx_unary_through_metal(
             {
                 "name": workload.entry_point,
                 "stage": "compute",
-                "executionConfig": {},
+                "executionConfig": {"workgroupSize": [1, 1, 1]},
             }
         ]
         expected_resources = {

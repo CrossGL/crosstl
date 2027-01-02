@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import re
 
 from .slang_function_values import callable_bounds
@@ -33,7 +34,7 @@ from .slang_type_names import (
     unify,
     vector_parts,
 )
-from .slang_type_queries import TYPE_QUERIES
+from .slang_type_queries import TYPE_QUERIES, mark_sizes_of_parameters
 from .SlangAst import (
     AssignmentNode,
     BlockNode,
@@ -67,6 +68,11 @@ _BUILTIN_INTERFACES = {
 }
 
 
+def _one_component(name):
+    """``vector<float, 1>`` for ``float``; other types stay."""
+    return f"vector<{name}, 1>" if name in _INTEGERS | _FLOATS | {"bool"} else name
+
+
 def split_member(text):
     head, _, member = text.replace("::", ".").rpartition(".")
     return head, member
@@ -84,11 +90,28 @@ def _sized_by_parameters(function):
     return any(sized.search(text) for text in texts(written, set()))
 
 
+def _moves_bytes_of_parameters(function):
+    """Whether a byte-address access has the type of a parameter, as ``Load<T>(i)`` and ``Store(i, v)`` may."""
+    names = "|".join(
+        item.name for item in generic_parameters_of(function) if not item.is_value
+    )
+    if not names:
+        return False
+    moved = re.compile(rf"(?:Load|Store)\w*<.*\b(?:{names})\b.*>|Store")
+    return any(moved.fullmatch(text) for text in texts([function.body], set()))
+
+
 def needs_values(ast, function):
-    """Whether only a copy says what ``function`` means: CrossGL has no enumerations as generic values, no vectors of
-    a generic length and no built-in interfaces in a ``where`` clause or after ``is``.
+    """Whether only a copy says what ``function`` means: CrossGL has no enumerations as generic values, no defaults of
+    values, no vectors of a generic length, no byte-address accesses of a generic type and no built-in interfaces in a
+    ``where`` clause or after ``is``.
     """
-    if _sized_by_parameters(function):
+    if _sized_by_parameters(function) or _moves_bytes_of_parameters(function):
+        return True
+    if any(
+        item.is_value and item.default is not None
+        for item in generic_parameters_of(function)
+    ):
         return True
     enums = {item.name for item in getattr(ast, "enums", None) or []}
     if generic_parameters_of(function) and any(
@@ -307,6 +330,7 @@ class GenericCopies:
     def substituted(self, node, values):
         """A copy of ``node`` with the generic parameters in ``values`` replaced."""
         made = copy.deepcopy(node)
+        mark_sizes_of_parameters(made, values)
         packs = {
             name: value for name, value in values.items() if isinstance(value, tuple)
         }
@@ -408,7 +432,11 @@ class GenericCopies:
             self.function_argument(argument) or self.type_of(argument)
             for argument in arguments
         ]
-        for function in candidates:
+        tried = [types]
+        if receiver is not None or len(self.generic_functions[base]) == len(candidates):
+            # A ``float1`` is read as ``float``, so a parameter ``vector<T, N>`` may take a number as its last choice.
+            tried.append([_one_component(actual) for actual in types])
+        for types, function in itertools.product(tried, candidates):
             values = self.call_values(function, explicit, types)
             if values is not None:
                 made = self.function_copy(function, values, receiver)

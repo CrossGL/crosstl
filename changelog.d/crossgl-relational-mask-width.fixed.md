@@ -1,0 +1,1 @@
+CrossGL comparisons such as `any(lessThan(x, v))` now use every component when `x` is a scalar and `v` is a vector. GLSL and Rust also handle scalar and mixed numeric comparisons. Comparisons between vectors of different widths report the incompatible argument before code generation.

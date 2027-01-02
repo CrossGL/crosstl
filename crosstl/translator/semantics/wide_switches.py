@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from .hub_types import iter_functions
-from .rewrite import call, child_slot_list, get_child, set_child
+from .rewrite import call, get_child, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["lower_wide_switches"]
@@ -31,8 +31,11 @@ def _int(value):
 class _Switches(ScopedWalker):
     infers_locals = True
 
-    def visit(self, node):
-        for field, key in child_slot_list(node):
+    def visit_slots(self, node, slots):
+        # A switch is a statement, never a variable initializer.
+        if isinstance(node, A.VariableNode):
+            return
+        for field, key in slots:
             child = get_child(node, field, key)
             if isinstance(child, A.SwitchNode):
                 selected = self.scope.infer(child.expression)

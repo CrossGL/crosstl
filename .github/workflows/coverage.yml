@@ -205,7 +205,7 @@ jobs:
           version: ${{ env.SLANG_VERSION }}
           sha256: ${{ env.SLANG_SHA256 }}
 
-      # Check buffer bindings, a sine-to-cosine substitution and a reversed subgroup election.
+      # Check buffer bindings, altered operations and a reversed subgroup election.
       - name: Check SPIR-V interfaces and readbacks on lavapipe
         timeout-minutes: 3
         env:
@@ -219,6 +219,7 @@ jobs:
           'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[slang]'
           'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[wgsl]'
           tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result
+          tests/coverage/test_comparison_masks.py::test_hlsl_wrong_operator_requires_a_good_reference
 
       # slangc writes CUDA source for the Slang functions only CUDA has, and nvcc compiles it.
       - name: Install nvcc 13.0
@@ -391,6 +392,7 @@ jobs:
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         timeout-minutes: 5
         env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
           CROSSTL_CONFORMANCE_MESA: host
           CROSSTL_CONFORMANCE_NATIVE: "1"
         run: >-
@@ -398,6 +400,9 @@ jobs:
           tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe
           tests/conformance/test_glsl_resources.py::test_llvmpipe_compares_storage_writes
           tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_every_pixel
+          tests/coverage/test_vulkan_clip.py::test_clip_checks_both_components_and_depth_on_lavapipe
+          tests/coverage/test_vulkan_helper_lane.py::test_slang_helper_call_exposes_each_axis_on_lavapipe
+          tests/coverage/test_vulkan_fragments.py::test_storing_the_clear_color_cannot_pass_as_discard
           tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_point_coordinates
           tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_keeps_each_sample
           tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_routes_both_halves
@@ -406,10 +411,19 @@ jobs:
           tests/coverage/test_vulkan_geometry.py::test_geometry_positions_match_a_verified_reference
           tests/conformance/test_vulkan_patches.py::test_each_patch_has_one_observable_triangle
           tests/coverage/test_vulkan_tessellation.py::test_compare_positions_before_clipping
+          tests/conformance/test_vulkan_patches.py::test_full_input_patch_still_emits_three_points
+          tests/coverage/test_vulkan_control.py::test_native_patch_values_are_the_first_gate
+          tests/conformance/test_vulkan_mesh.py::test_mesh_triangle_observes_only_three_front_pixels
+          tests/coverage/test_vulkan_mesh.py::test_mesh_triangle_requires_verified_pixels
+          tests/coverage/test_vulkan_hit_kind.py::test_hit_kind_checks_both_reports_and_the_masked_miss
           tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes
           tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl
+          tests/coverage/test_hlsl_texels.py::test_vulkan_typed_texels_require_a_valid_native_readback
+          tests/coverage/test_hlsl_buffer_reads.py::test_read_every_typed_texel_on_lavapipe
+          tests/coverage/test_hlsl_byte_reads.py::test_hlsl_byte_loads_follow_the_supplied_address_on_lavapipe
+          tests/coverage/test_hlsl_dimensions.py::test_hlsl_buffer_dimensions_on_lavapipe
           tests/coverage/test_wgsl_output.py::test_specialization_matches_the_wgsl_result_and_detects_a_changed_sum
           tests/coverage/test_wgsl_output.py::test_rust_barrier_rejects_a_wgsl_read_of_the_writers_own_word
           tests/test_translator/test_private_view_writes.py
@@ -441,6 +455,67 @@ jobs:
           tests/test_backend/test_WGSL/test_importer.py
           tests/test_backend/test_WGSL/test_several_entries.py
           tests/test_backend/test_WGSL/test_storage_blocks.py
+
+      - name: Check closest-hit distances and ray vectors on lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 4
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_vulkan_hit_distances.py
+          tests/coverage/test_vulkan_hit_vectors.py
+
+      - name: Check incoming ray flags on lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 2
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_vulkan_hit_flags.py
+
+      - name: Check closest-hit indices on lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 4
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_vulkan_hit_indices.py
+
+      - name: Check ray dispatch coordinates on lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_vulkan_hit_grid.py
+
+      - name: Check triangle hit stages on lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_vulkan_triangle_hits.py
+
+      - name: Check GLSL and SPIR-V triangle stages on lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_vulkan_triangle_io.py
 
   # One leg per language: each compiles four probes per feature, and together they would outlast a job's timeout.
   compute:
@@ -707,6 +782,26 @@ jobs:
       - name: Activate Tint for the matrix
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: *tint-check
+
+      # An indexed viewport pair needs the original ES fragment on llvmpipe
+      # as well as the Rust fragment on lavapipe. Check both before the matrix.
+      - name: Install Mesa llvmpipe for the matrix
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri
+          recommends: "false"
+
+      - name: Check Rust and OpenGL ES viewport readbacks
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_gles_viewport_pairs.py::test_rust_and_es_draw_both_viewports
 
       # The nightly run also measures the translation matrix into this leg's languages (tools/coverage/pairs.py). The
       # rows of the published report define its cells, and the report job reconciles them with this run's rows.
@@ -1149,6 +1244,9 @@ jobs:
             exit 0
           fi
           python -m tools.coverage issues published/coverage.json --repository "$GITHUB_REPOSITORY" | tee changes.txt
+          # The daily tracker may find that main has advanced by the time it sees this measurement.
+          python -m tools.tracker --repository "$GITHUB_REPOSITORY" coverage-fixes published/coverage.json \
+            --publication "$REVISION" --apply | tee -a changes.txt
           {
             echo "### Issue changes"
             echo

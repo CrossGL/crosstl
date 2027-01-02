@@ -13,6 +13,7 @@ import re
 import shlex
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 from .. import text
@@ -31,7 +32,14 @@ _UNCHECKED = {
 }
 _VALIDATED = {"usable", "degraded", "invalid"}
 _CRASHES = {"worker-crash", "translator-error"}
-_SLOW = {"timeout": "timeout"}
+# The checked kernels of a file that is too large to translate whole in the time limit.
+_SAMPLED = "sampled"
+_SLOW = {
+    "timeout": "timeout",
+    _SAMPLED: (
+        "too large to translate whole, so a sample of its kernels is checked, and works"
+    ),
+}
 # A truncated compiler log can end here for entirely unrelated failures.
 _ERROR_LIMIT = re.compile(
     r"too many errors emitted(?:, stopping now)?(?: \[-ferror-limit=\])?"
@@ -39,9 +47,19 @@ _ERROR_LIMIT = re.compile(
 # Seconds after which translating one program is a problem of its own.
 SLOW_SECONDS = 10
 _WEBGL = "essl"
+_DOUBLE_ATOMIC = re.compile(
+    r"metal output cannot write the atomic '(atomic[A-Z][A-Za-z]*)' on a double: "
+    r"Metal has no double type \(Metal Shading Language Specification, section 2\.1\) "
+    r"\(target metal\) \[project\.translate\.metal-double-unsupported\]"
+)
 _HLSL_OVERLAP = re.compile(
     r"Conflicting HLSL resource binding for '([^']+)': register ([btsu]) ([0-9]{1,10}) "
     r"overlaps '([^']+)' register \2 ([0-9]{1,10})-([0-9]{1,10})"
+)
+_DIRECTX_OVERLAP = re.compile(
+    r"Conflicting DirectX resource binding for '([A-Za-z_]\w*)': ([btsu])([0-9]{1,10}) "
+    r"overlaps '([A-Za-z_]\w*)' \2([0-9]{1,10})-\2([0-9]{1,10}) "
+    r"\(\1: @register\(\2\3\) on resource \1; \4: @register\(\2\5\) on resource \4\)"
 )
 _WRONG = {
     "degraded": "loses a construct",
@@ -86,6 +104,21 @@ def read(paths: Iterable[Path]) -> list[dict]:
     return list(cells.values())
 
 
+def _double_atomic(record: dict) -> str:
+    """The software double pass can reject an atomic before Metal checks the buffer."""
+    if (
+        record["language"] == "cuda"
+        and record["target"] == "metal"
+        and record["outcome"] == "refused"
+        and record.get("diagnosticCode") == "project.translate.metal-double-unsupported"
+        and record.get("exception") == "DoubleUnsupportedError"
+        and not record.get("errors")
+        and (match := _DOUBLE_ATOMIC.fullmatch(record.get("message") or ""))
+    ):
+        return match[1]
+    return ""
+
+
 def _said(record: dict) -> str:
     """The line of a cell's diagnostic that says what is wrong. A checker often names the file first."""
     lines = [
@@ -99,22 +132,28 @@ def _said(record: dict) -> str:
     return re.sub(rf"\S*{name}[\w.]*", "probe.out", (errors or lines)[0].strip())
 
 
+def _register_overlap(record: dict, message: str) -> re.Match | None:
+    if record["language"] != "hlsl" or record["outcome"] != "refused":
+        return None
+    code = record.get("diagnosticCode")
+    if record["target"] == "glsl" and code == "project.translate.hlsl-register-overlap":
+        return _HLSL_OVERLAP.fullmatch(message)
+    if record["target"] == "hlsl" and code == "project.translate.directx-refused":
+        # The generic DirectX code covers other failures too. Require both original
+        # resource names and their explicit, unqualified register declarations.
+        return _DIRECTX_OVERLAP.fullmatch(record.get("message") or "")
+    return None
+
+
 def _cause(record: dict) -> tuple[str, ...]:
     if record["target"] == _WEBGL:
         return (_WEBGL, record.get("diagnosticCode") or record["outcome"])
     message = _said(record)
-    if (
-        record["target"] == "glsl"
-        and record["language"] == "hlsl"
-        and record["outcome"] == "refused"
-        and record.get("diagnosticCode") == "project.translate.hlsl-register-overlap"
-        and (conflict := _HLSL_OVERLAP.fullmatch(message))
-    ):
+    if conflict := _register_overlap(record, message):
         from tests.conformance.corpus import checks
 
-        # On these Vulkan stages GLSL reports the array range, while SPIR-V
-        # reports the overlapping register. Preserve the SPIR-V issue key even
-        # if this run measured only GLSL. Unqualified HLSL registers use space 0.
+        # On these Vulkan stages GLSL and HLSL report the array range. Preserve the
+        # SPIR-V key even on a partial run. Unqualified HLSL registers use space 0.
         name, bank, slot, array, start, end = conflict.groups()
         stages = record.get("stages")
         if (
@@ -127,6 +166,10 @@ def _cause(record: dict) -> tuple[str, ...]:
             and int(start) <= int(slot) <= int(end)
         ):
             message = f"HLSL resources '{array}' and '{name}' both claim register {bank}{slot} in space0"
+    # Quoted program names are normally disposable. An atomic names the failed
+    # operation itself. Keep the existing typed key for the published atomicAdd.
+    if (operation := _double_atomic(record)) and operation != "atomicAdd":
+        message = message.replace(f"'{operation}'", operation)
     cause = (record["outcome"], text.pattern(text.message(message)))
     if cause[0] == "invalid" and _ERROR_LIMIT.fullmatch(cause[1]):
         # The first structured error may be absent on an older run. Keep the
@@ -142,6 +185,40 @@ def _diagnostic(record: dict) -> str:
     """
     errors = record.get("errors") or []
     return text.message(errors[0] if errors else _said(record)) or record["outcome"]
+
+
+# check_glsl and check_essl may pass a temporary copy of the artifact to glslang.
+_GLSL_COPY = re.compile(
+    r" -S [a-z]+ (/[^\r\n]*/crosstl-(?:glslang|webgl)-[a-z0-9_]{8}/([^/\r\n]+\.glsl))$"
+)
+
+
+def _display(record: dict, *, shared_title: bool = False) -> tuple[str, str]:
+    """The headline and excerpt for one program. Keep the original evidence for grouping and recovery."""
+    errors = record.get("errors") or []
+    excerpt = "\n".join(errors) or record.get("message") or record["outcome"]
+    said = _diagnostic(record)
+    if record["outcome"] != "invalid":
+        return said, excerpt
+    if record["target"] == "hlsl" and said == "validation errors":
+        # DXC starts unrelated rejections with the same banner. Keep each
+        # program's numbers beside its name when several share one issue.
+        if shared_title:
+            return "DXC validation errors", excerpt
+        for error in errors or re.findall(r"(?m)^error:[ \t]*([^\r\n]+)", excerpt):
+            detail = text.message(error)
+            if detail and detail != said:
+                return detail, excerpt
+    commands = record.get("commands")
+    if record["target"] in {"glsl", _WEBGL} and isinstance(commands, list):
+        for command in commands:
+            if not isinstance(command, str) or not (copy := _GLSL_COPY.search(command)):
+                continue
+            source, name = copy.groups()
+            if said.startswith(source + ":"):
+                said = text.message(said.removeprefix(source))
+            excerpt = excerpt.replace(source, name)
+    return said, excerpt
 
 
 def _projects(manifest: dict) -> dict[str, dict]:
@@ -207,6 +284,51 @@ def previous_items(body: str, items: frozenset[str]) -> frozenset[str]:
     )
 
 
+def _sample_markers(record: dict) -> tuple[str, str]:
+    """Identify a sampler request and, separately, the kernels its checker saw."""
+    sample = record.get("sample")
+    if not isinstance(sample, dict):
+        return "", ""
+    count, source = sample.get("count"), sample.get("sha256")
+    if (
+        type(count) is not int
+        or count <= 0
+        or not isinstance(source, str)
+        or not re.fullmatch("[0-9a-f]{64}", source)
+    ):
+        return "", ""
+    request = f"sample/{text.digest(source, str(count))}/"
+    total, names = record.get("kernels"), sample.get("entries")
+    if (
+        type(total) is not int
+        or total <= count
+        or not isinstance(names, list)
+        or len(names) != count
+        or not all(
+            isinstance(name, str) and name.strip() and "\0" not in name
+            for name in names
+        )
+        or len(set(names)) != count
+    ):
+        return request, ""
+    return request, f"sample/{text.digest(request, str(total), *sorted(names))}/"
+
+
+def _sample_passed(record: dict) -> bool:
+    """A sample is checked one artifact at a time. Require at least one native check per entry."""
+    commands = record.get("commands")
+    return (
+        isinstance(commands, list)
+        and len(commands) >= record["sample"]["count"]
+        and all(isinstance(cmd, str) and cmd.strip() for cmd in commands)
+        and record.get("markers") == 0
+        and not record.get("diagnosticCode")
+        and not record.get("exception")
+        and not record.get("errors")
+        and not re.search(r"\berror\s*:", record.get("message") or "", re.IGNORECASE)
+    )
+
+
 def _members(
     records: list[dict], prefix: str = "", *, cpu: frozenset[str] = frozenset()
 ) -> str:
@@ -215,17 +337,44 @@ def _members(
     def item(record: dict) -> str:
         return "time/cpu/" if record["cell"] in cpu else prefix
 
-    marker = items_marker(item(r) + r["cell"] for r in records)
+    def member(record: dict) -> str:
+        # Time limits remain whole-file obligations. An accepted sample is
+        # itself an outstanding latency issue.
+        scope = ""
+        if record.get("sample") and prefix != "time/":
+            request, checked = _sample_markers(record)
+            scope = checked if prefix == "check/" else request
+        return item(record) + scope + record["cell"]
+
+    marker = items_marker(member(r) for r in records)
     if len(marker) > (48_000 if prefix == "check/" else 25_000):
         marker = items_marker(item(r) + _route(r) for r in records)
     return marker
 
 
-def _finding(records: list[dict], projects: dict[str, dict], repository: str):
+def _finding(
+    records: list[dict],
+    projects: dict[str, dict],
+    repository: str,
+    *,
+    prior_key: str = "",
+):
     records = sorted(records, key=lambda r: (r["slice"], r["unit"], r["target"]))
     first = records[0]
     cause = _cause(first)
-    key = make_key("corpus", text.digest(*cause))
+    key = prior_key or make_key("corpus", text.digest(*cause))
+    previous = defaultdict(list)
+    if not prior_key:
+        for row in records:
+            # Reconstruct the earlier DirectX-only issue only for these repeated
+            # collisions. The planner checks its original body and ownership.
+            if row["target"] == "hlsl" and _register_overlap(row, _said(row)):
+                legacy = make_key(
+                    "corpus",
+                    text.digest(row["outcome"], text.pattern(text.message(_said(row)))),
+                )
+                if legacy != key:
+                    previous[legacy].append(row)
     programs: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for record in records:
         programs[(record["slice"], record["unit"])].append(record)
@@ -236,7 +385,9 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
     targets = sorted({r["target"] for r in records}, key=text.name)
     webgl = first["target"] == _WEBGL
     refused = first["outcome"] == "refused"
-    said = _diagnostic(first)
+    said, excerpt = _display(
+        first, shared_title=len(programs) > 1 and len(targets) == 1
+    )
     subject = f"Real {text.names(text.name(name) for name in ordered)} programs"
     if webgl and refused:
         code = cause[1].rsplit(".", 1)[-1].replace("-", " ")
@@ -266,7 +417,7 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
         line = _program(group[0], projects)
         if len(targets) > 1:
             line += " to " + text.names(text.name(r["target"]) for r in group)
-        detail = _diagnostic(group[0])
+        detail, _ = _display(group[0])
         if webgl or detail != said:
             line += f": {text.code(text.short(detail, 160))}"
         listed.append(line)
@@ -287,13 +438,7 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
             ],
             [
                 intro,
-                [
-                    text.fence(
-                        "\n".join(first.get("errors") or [])
-                        or first.get("message")
-                        or first["outcome"]
-                    )
-                ],
+                [text.fence(excerpt)],
                 ["### Programs", "", *text.bullets(listed)],
                 ["### Reproduce", "", *_command(first, first_targets)],
                 [
@@ -330,6 +475,10 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
         parent=make_key("corpus", "webgl" if webgl else main),
         milestone=MILESTONE,
         weight=len(programs),
+        previous=tuple(
+            _finding(previous[old], projects, repository, prior_key=old)
+            for old in sorted(previous)
+        ),
         previous_cell_key=(
             make_key("corpus", text.digest(*cause[:2])) if len(cause) == 3 else ""
         ),
@@ -340,13 +489,23 @@ def _tracking(source: str, records: list[dict], repository: str) -> Finding:
     key = make_key("corpus", source)
     webgl = source == "webgl"
     column, field = ("From", "language") if webgl else ("To", "target")
-    table = [f"| {column} | Programs | Translate |", "| --- | --- | --- |"]
     groups: dict[str, list[dict]] = defaultdict(list)
     for record in records:
         groups[record[field]].append(record)
+    columns = {"Translate": _GOOD}
+    if any(r["outcome"] == _SAMPLED for r in records):
+        columns["A sample of kernels translates"] = _SAMPLED
+    table = [
+        f"| {column} | Programs | {' | '.join(columns)} |",
+        "| --- | --- |" + " --- |" * len(columns),
+    ]
     for name in sorted(groups, key=text.name):
-        good = sum(r["outcome"] == _GOOD for r in groups[name])
-        table.append(f"| {text.name(name)} | {len(groups[name])} | {good} |")
+        counts = [
+            sum(r["outcome"] == outcome for r in groups[name])
+            for outcome in columns.values()
+        ]
+        cells = " | ".join(map(str, (text.name(name), len(groups[name]), *counts)))
+        table.append(f"| {cells} |")
     subject = (
         "Real programs to WebGL" if webgl else f"Real {text.name(source)} programs"
     )
@@ -670,26 +829,89 @@ def _repeated_costs(
     return repeated, uncertain
 
 
+def _has_commands(record: dict) -> bool:
+    commands = record.get("commands")
+    return (
+        isinstance(commands, list)
+        and bool(commands)
+        and all(isinstance(c, str) and c.strip() for c in commands)
+    )
+
+
+def _checker_errors(record: dict) -> bool:
+    return any(error.strip() for error in record.get("errors", ())) or bool(
+        re.search(r"\berror\s*:", record.get("message") or "", re.IGNORECASE)
+    )
+
+
+def _contradictory_check(record: dict) -> bool:
+    """Older scored results can omit commands. Check explicit histories against the verdict."""
+    outcome = record["outcome"]
+    if (
+        record["feasibility"] != "feasible"
+        or outcome not in _VALIDATED
+        or "commands" not in record
+    ):
+        return False
+    if record.get("diagnosticCode") or record.get("exception"):
+        return True
+
+    message = record.get("message") or ""
+    # check_essl can reject the first artifact before invoking glslang.
+    bad_version = record["target"] == _WEBGL and re.fullmatch(
+        r"(?:entry [^:\r\n]+: )?the WebGL 2 artifact does not begin with #version 300 es",
+        message,
+    )
+    if outcome == "invalid":
+        # Keep older compiler diagnostics even when no command was captured.
+        if record["commands"] == []:
+            return not (bad_version or _checker_errors(record))
+        return not _has_commands(record)
+    return (
+        not _has_commands(record)
+        or _checker_errors(record)
+        or bool(bad_version)
+        or (
+            record["target"] == "hlsl"
+            and message.rpartition("\n")[2] == "unsigned DXIL"
+        )
+        or (outcome == _GOOD and bool(record.get("markers")))
+    )
+
+
 def _checked(record: dict) -> bool:
     """Outside the scored stages require evidence that the emitted shader was checked."""
     outcome = record["outcome"]
     if record["feasibility"] == "feasible":
         return outcome in _VALIDATED
-    commands = record.get("commands")
     if (
-        not isinstance(commands, list)
-        or not commands
-        or not all(isinstance(c, str) and c.strip() for c in commands)
+        not _has_commands(record)
         or record.get("diagnosticCode")
         or record.get("exception")
     ):
         return False
-    errors = any(error.strip() for error in record.get("errors", ())) or bool(
-        re.search(r"\berror\s*:", record.get("message") or "", re.IGNORECASE)
-    )
+    errors = _checker_errors(record)
     if outcome == "invalid":
         return errors
     return outcome == _GOOD and not errors and not record.get("markers")
+
+
+class _CorpusScan(Scan):
+    """A complete success also settles older samples, even if the selection has changed."""
+
+    def pending(self, items: frozenset[str]) -> frozenset[str]:
+        pending = super().pending(items)
+        if not self.observed:
+            return pending
+        return frozenset(
+            item
+            for item in pending
+            if not (
+                (m := re.fullmatch(r"(?:check/)?sample/[0-9a-f]{12}/(.+)", item))
+                and "usable/" + m[1] in self.observed
+                and "check/" + m[1] in self.observed
+            )
+        )
 
 
 def _evidence(
@@ -699,7 +921,35 @@ def _evidence(
     from tests.conformance.corpus.run import TARGETS
 
     observed = set()
+    # Legacy records of a failed worker have no kernel count. A manifest
+    # requesting a sample cannot prove that the whole file was tried.
+    configured = {
+        f"{name}:{unit['path']}|{target}"
+        for name, part in manifest["slices"].items()
+        for unit in part["units"]
+        for target in unit.get("kernelSamples", {})
+    }
     for r in records:
+        if (
+            r.get("sample") is not None
+            or r.get("kernels") is not None
+            or r["outcome"] == _SAMPLED
+            or (
+                "sample" not in r
+                and r["cell"] in configured
+                and r["outcome"] in _CRASHES | {"refused", "timeout"}
+            )
+        ):
+            if r["outcome"] in _SLOW:
+                observed.add("time/" + r["cell"])
+            if r["outcome"] == _SAMPLED:
+                request, checked = _sample_markers(r)
+                if checked and _sample_passed(r):
+                    observed.add(request + r["cell"])
+                    observed.add("check/" + checked + r["cell"])
+            continue
+        if r["outcome"] == _GOOD:
+            observed.add("usable/" + r["cell"])
         # A translation timeout measures the delay, not whether a previous
         # refusal or crash has been fixed. Keep its time evidence below.
         if r["outcome"] not in _UNCHECKED and r["outcome"] not in _SLOW:
@@ -736,6 +986,10 @@ def _evidence(
 def scan(
     records: list[dict], manifest: dict, repository: str, commit: str = ""
 ) -> list[Scan]:
+    original = len(records)
+    records = [r for r in records if not _contradictory_check(r)]
+    if skipped := original - len(records):
+        print(f"::warning::Ignoring {skipped} contradictory corpus checks.")
     projects = _projects(manifest)
     causes: dict[tuple[str, ...], list[dict]] = defaultdict(list)
     slow: dict[str, list[dict]] = defaultdict(list)
@@ -766,7 +1020,25 @@ def scan(
         )
         if outcome not in (_GOOD, *_SLOW):
             causes[_cause(record)].append(record)
-    findings = [_finding(group, projects, repository) for group in causes.values()]
+    findings = []
+    for group in causes.values():
+        finding = _finding(group, projects, repository)
+        if (operation := _double_atomic(group[0])) and all(
+            _double_atomic(r) == operation for r in group
+        ):
+            # The old checker reported the scalar type of the buffer target.
+            # Match its *first* reason, even if other constructs were listed.
+            # The planner requires an identical set of unit and target markers.
+            previous = (
+                "refused",
+                f"buffer atomic: {operation} requires a supported scalar device/threadgroup target, got double",
+            )
+            if previous not in causes:
+                finding = replace(
+                    finding,
+                    previous_cell_key=make_key("corpus", text.digest(*previous)),
+                )
+        findings.append(finding)
     findings += [
         _tracking(source, group, repository)
         for source, group in sorted(sources.items())
@@ -783,7 +1055,7 @@ def scan(
     ]
     observed, unmeasured = _evidence(records, manifest, uncertain)
     return [
-        Scan(
+        _CorpusScan(
             "corpus",
             findings,
             ("corpus/", "latency/", "corpus-check/") if records else (),

@@ -51,8 +51,8 @@ class MetalAliasParsingMixin:
         if self.current_token[0] == "NAMESPACE":
             self.eat("NAMESPACE")
             target_name = None
-            if self.current_token[0] in {"IDENTIFIER", "METAL"}:
-                target_name = self.parse_scoped_identifier()
+            if self.current_token[0] in {"IDENTIFIER", "METAL", "SCOPE"}:
+                target_name = self.parse_namespace_target()
             self.eat("SEMICOLON")
             if target_name:
                 self.using_namespace_directives.append(
@@ -120,9 +120,23 @@ class MetalAliasParsingMixin:
         )
 
     def parse_using_declaration(self):
-        target_name = self.parse_scoped_identifier()
+        start_token = self.current_token
+        absolute = start_token[0] == "SCOPE"
+        spelling = self.parse_scoped_identifier(expand_alias=False)
+        target = self.resolve_namespace_target(spelling, absolute)
         self.eat("SEMICOLON")
-        return target_name
+        self.located_using_declarations.append(
+            {
+                "namespace": self.current_namespace(),
+                "target": target.lstrip(":"),
+                "source_location": self.source_span_from_tokens(
+                    start_token, self.tokens[self.pos - 1]
+                ),
+            }
+        )
+        # Existing alias and library lookups use the spelling with the
+        # initial namespace alias expanded, as in parse_scoped_identifier.
+        return self.expand_namespace_alias(spelling)
 
     def is_union_alias_start(self):
         return self.current_token == ("IDENTIFIER", "union")

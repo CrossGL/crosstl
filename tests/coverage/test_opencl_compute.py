@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 from dataclasses import replace
 
 import numpy as np
@@ -117,6 +119,58 @@ def test_pocl_high_bit_tie_detects_an_exclusive_comparison(monkeypatch):
     from .test_comparison_readbacks import _check_high_bit_tie
 
     _check_high_bit_tie(monkeypatch, "opencl", host)
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PyOpenCL and PoCL"
+)
+def test_pocl_vector_comparison_detects_swapped_components(monkeypatch):
+    from .test_comparison_readbacks import _check_vector_comparison
+
+    _check_vector_comparison(monkeypatch, "opencl", host)
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PyOpenCL and PoCL"
+)
+def test_pocl_vector_conversion_checks_the_entire_unsigned_result(monkeypatch):
+    from .test_comparison_readbacks import _check_vector_conversion
+
+    _check_vector_conversion(monkeypatch, "opencl", host)
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PyOpenCL and PoCL"
+)
+def test_pocl_vector_truncation_detects_changes_hidden_by_the_sum(monkeypatch):
+    from .test_comparison_readbacks import _check_vector_truncation
+
+    _check_vector_truncation(monkeypatch, "opencl", host)
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PyOpenCL and PoCL"
+)
+def test_direct_worker_does_not_load_the_full_execution_engine(tmp_path):
+    request = tmp_path / "jobs.json"
+    answers = tmp_path / "answers.jsonl"
+    request.write_text(json.dumps([[0, "integer-arithmetic", "", [SOURCE, SOURCE]]]))
+    # A fresh worker can check both kernels without importing the graphics hosts.
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tools.coverage import opencl_compute\n"
+        "opencl_compute._serve(Path(sys.argv[1]), Path(sys.argv[2]))\n"
+        "assert 'tools.coverage.execution' not in sys.modules\n"
+    )
+    subprocess.run(
+        [sys.executable, "-c", script, request, answers], check=True, timeout=35
+    )
+    assert [json.loads(line) for line in answers.read_text().splitlines()] == [
+        [0, {"unrun": "native probe interrupted"}],
+        [0, {"started": True}],
+        [0, {"matched": True}],
+    ]
 
 
 @pytest.mark.skipif(

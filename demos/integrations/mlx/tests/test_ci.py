@@ -121,6 +121,9 @@ def test_every_pinned_directx_tools_step_runs_the_one_checked_installer():
         ),
     ):
         assert archive in script
+        request = next(line for line in script.splitlines() if archive in line)
+        assert "-MaximumRetryCount 3 " in request
+        assert "-RetryIntervalSec 5 " in request
         # Each archive is checked before anything is expanded from it.
         assert script.index(archive) < script.index(digest)
         assert script.index(digest) < script.index(
@@ -1089,6 +1092,8 @@ def test_project_demo_has_no_parent_cancellation_or_serialization():
 
 
 def test_project_demo_queues_each_job_and_matrix_leg_independently():
+    # A push and the scheduled sweep share refs/heads/main. Their waiting
+    # legs must have separate groups even with cancel-in-progress disabled.
     workflow = _workflow_texts()["demo-project-testing.yml"]
     jobs = workflow_text.workflow_job_names(workflow)
     assert len(jobs) == 49
@@ -1096,7 +1101,9 @@ def test_project_demo_queues_each_job_and_matrix_leg_independently():
     for name in jobs:
         job = _workflow_job_section(workflow, name)
         section = workflow_text.nested_yaml_section(job, "concurrency", 4)
-        expected = "${{ github.workflow }}-${{ github.ref }}-" + name
+        expected = (
+            "${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-" + name
+        )
         if workflow_text.nested_yaml_section(job, "matrix", 6):
             expected += "-${{ strategy.job-index }}"
         assert section == [

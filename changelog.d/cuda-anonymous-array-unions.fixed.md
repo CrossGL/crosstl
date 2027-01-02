@@ -1,1 +1,0 @@
-Preserve shared storage for CUDA structures with an anonymous union of array views. The importer now nests a named union and redirects field accesses, including indexed and pointer writes. Existing layout checks still apply to each target.

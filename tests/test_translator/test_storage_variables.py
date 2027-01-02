@@ -14,7 +14,11 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import StorageVariableUnsupportedError
+from crosstl.translator import parse
+from crosstl.translator.semantics import (
+    StorageVariableUnsupportedError,
+    storage_variables,
+)
 
 MODULE = """
 @group(0) @binding(0) var<storage, read_write> gbuf: array<f32, 16>;
@@ -76,6 +80,23 @@ fn k(@group(0) @binding(1) var<storage, read_write> out: array<f32>) {
     out[i] = table[i];
 }
 """
+
+
+def test_parent_links_are_built_once_and_only_for_storage_references(monkeypatch):
+    program = parse(MODULE)
+    ordinary = parse("shader K { int twice(int x) { return x * 2; } }")
+    index = storage_variables._parents
+    scans = []
+
+    def record(root):
+        scans.append(root)
+        return index(root)
+
+    monkeypatch.setattr(storage_variables, "_parents", record)
+    storage_variables.lower_storage_variables(ordinary, "vulkan")
+    assert not scans
+    storage_variables.lower_storage_variables(program, "vulkan")
+    assert scans == [program]
 
 
 def _translate(tmp_path, source, backend, suffix="cgl"):

@@ -13,7 +13,12 @@ import re
 from functools import lru_cache
 from typing import Any, Iterable
 
-__all__ = ["any_name"]
+__all__ = ["TYPEDEF_PREFIX", "USING_PREFIX", "any_name", "identifier_branches"]
+
+# A leading boundary makes re test each offset of a large source. Start with
+# the literal so it can skip to the keyword, then check where the word began.
+TYPEDEF_PREFIX = r"typedef(?<=\btypedef)"
+USING_PREFIX = r"using(?<=\busing)"
 
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 # The regular expression compiler recurses into nested groups, so a deeper branch lists the rest of its names.
@@ -34,6 +39,21 @@ def any_name(names: Iterable[str]) -> str:
 
 @lru_cache(maxsize=128)
 def _prefix_tree(names: tuple[str, ...]) -> str:
+    return _expression(_tree(names), 0)
+
+
+def identifier_branches(names: Iterable[str]) -> str:
+    """Alternatives for whole identifiers. The caller supplies nonempty names made of word characters."""
+    # A literal at the start of *each* branch lets re skip to the next
+    # possible initial. Check the left boundary one character back after
+    # consuming that initial, even on a scan that starts inside a word.
+    return "|".join(
+        rf"{initial}(?<=\b.){_expression(tail, 1)}\b"
+        for initial, tail in _tree(names).items()
+    )
+
+
+def _tree(names: Iterable[str]) -> dict[str, Any]:
     root: dict[str, Any] = {}
     for name in names:
         node = root
@@ -41,7 +61,7 @@ def _prefix_tree(names: tuple[str, ...]) -> str:
             node = node.setdefault(character, {})
         # The empty key says that a name ends here.
         node[""] = None
-    return _expression(root, 0)
+    return root
 
 
 def _expression(node: dict[str, Any], depth: int) -> str:

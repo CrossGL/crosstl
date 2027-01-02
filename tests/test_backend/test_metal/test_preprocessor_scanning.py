@@ -278,3 +278,139 @@ def test_masked_spans_keep_every_offset_and_newline(hidden):
         MetalPreprocessor()._mask_comments_and_literals(prefix + hidden)
         == prefix + expected
     )
+
+
+def test_delimiter_setup_depends_on_scan_rules_instead_of_source_count(monkeypatch):
+    import re
+    from unittest.mock import Mock
+
+    from crosstl.backend.Metal.preprocessing import source_text
+
+    expressions = Mock(wraps=re)
+    monkeypatch.setattr(source_text, "re", expressions)
+    scanner = MetalPreprocessor()
+    for i in range(64):
+        code = f"arg_{i}(x[0], /* ) */ y); <T; U> = value;"
+        start = code.index("(")
+        assert scanner._find_matching_delimiter(code, start, "(", ")") == code.index(
+            ");"
+        )
+        assert scanner._find_next_top_level_char(code, 0, ";") == code.index(";")
+        offset = code.index("<")
+        search = scanner._find_next_top_level_char
+        assert search(code, offset, ";") == code.rindex(";")
+        assert search(code, offset, ";", stop_at="=") is None
+        assert search(code, offset, ";", track_angles=False) == code.index(";", offset)
+
+    assert expressions.escape.call_count <= 4
+
+
+@pytest.mark.parametrize("first", ["namespace", "lexical"])
+def test_namespace_and_ordinary_braces_share_the_literal_scan(monkeypatch, first):
+    processor = MetalPreprocessor()
+    source = (
+        'namespace outer { const char *s = "} namespace fake {"; '
+        "namespace /* } */ inner::detail { void f() { } } }"
+    )
+    calls = []
+    read_string = processor._read_string
+
+    def counted(text, start):
+        calls.append(start)
+        return read_string(text, start)
+
+    monkeypatch.setattr(processor, "_read_string", counted)
+    if first == "namespace":
+        processor._find_namespace_spans(source)
+    else:
+        processor._find_lexical_brace_scopes(source)
+
+    inner = source.index("void f()") - 1, source.rindex("} }")
+    outer = source.index("{") + 1, len(source) - 1
+    assert processor._find_namespace_spans(source) == [
+        (*inner, "outer::inner::detail"),
+        (*outer, "outer"),
+    ]
+    assert processor._find_lexical_brace_scopes(source) == [
+        (0, len(source)),
+        (source.index("f() {") + len("f() {"), source.index("} }")),
+        inner,
+        outer,
+    ]
+    assert calls == [source.index('"')]
+
+
+def test_function_scan_reuses_complete_namespace_and_body_scopes(monkeypatch):
+    source = """
+    namespace outer {
+      // ignore }
+      namespace /* } */ inner {
+        void helper() { const char *s = "} {"; if (true) {} }
+        kernel void apply() { /* } */ helper(); }
+      }
+    }
+    """
+    processor = MetalPreprocessor()
+
+    def unexpected(*args):
+        pytest.fail("matched a body whose closing brace was already known")
+
+    monkeypatch.setattr(processor, "_find_matching_brace", unexpected)
+    functions = processor._find_non_template_function_definitions(source, [])
+    assert [(fn.name, fn.is_entry) for fn in functions] == [
+        ("helper", False),
+        ("apply", True),
+    ]
+    assert [source[slice(*fn.body_span)].strip() for fn in functions] == [
+        'const char *s = "} {"; if (true) {}',
+        "/* } */ helper();",
+    ]
+    for fn in functions:
+        assert source[fn.span[1] - 1] == "}"
+    start, end = functions[0].body_span
+    remaining = processor._find_non_template_function_definitions(
+        source, [(start - 1, end + 1)]
+    )
+    assert [fn.name for fn in remaining] == ["apply"]
+
+
+def test_function_scan_keeps_the_stop_at_an_unclosed_body():
+    processor = MetalPreprocessor()
+    complete = "void before() {}"
+    broken = complete + " namespace A { namespace B { void hidden() {} }"
+    assert processor._find_lexical_brace_scopes(broken)
+    assert [
+        f.name for f in processor._find_non_template_function_definitions(broken, [])
+    ] == ["before"]
+    # A later scan on the same processor must use the new source's offsets.
+    repaired = broken + " }"
+    assert [
+        f.name for f in processor._find_non_template_function_definitions(repaired, [])
+    ] == ["before", "hidden"]
+
+
+@pytest.mark.parametrize("prefix", ("x", "1", "_", "μ"))
+def test_operator_suffix_inside_a_name_keeps_the_template_angle(prefix):
+    source = prefix + "operator<Cell{1}> item {2};"
+    find = MetalPreprocessor()._find_next_top_level_char
+    assert find(source, 1, "{") == source.rindex("{")
+    declared = "operator /* { */ <(Cell other) { return 0; }"
+    assert find(declared, 0, "{") == declared.rindex("{")
+
+
+def test_complete_nested_namespaces_keep_offsets_under_an_unclosed_parent():
+    processor = MetalPreprocessor()
+    source = (
+        "xnamespace wrong {} namespace先 wrong {} // namespace wrong {\n"
+        "namespace A { namespace { namespace B { int x; } } namespace C {}"
+    )
+    first = source.index(" int x;")
+    anonymous = source.index(" namespace B")
+    assert processor._find_namespace_spans(source) == [
+        (first, source.index("}", first), "A::B"),
+        (anonymous, source.index("} namespace C"), "A"),
+        (len(source) - 1, len(source) - 1, "A::C"),
+    ]
+    assert processor._source_analysis(source).anonymous_namespace_spans == [
+        (anonymous, source.index("} namespace C"))
+    ]

@@ -16,7 +16,7 @@ such as ``VECTOR0``. The direction and placement markers other importers write b
 
 import re
 
-from ..semantics.blend_sources import BLEND_SOURCE
+from ..semantics.blend_sources import BLEND_SOURCE, SHARED_BLEND_SOURCE
 from ..semantics.builtin_input_reads import stage_entries
 from ..semantics.builtin_values import BuiltinValueUnsupportedError
 from ..semantics.hub_types import iter_functions, iter_structs
@@ -94,6 +94,11 @@ def hlsl_vk_location_prefix(codegen, node, indent=""):
     if blend_source is not None:
         location, source = blend_source
         return f"#ifdef __spirv__\n{indent}[[vk::location({location}), vk::index({source})]]\n#endif\n"
+    if hasattr(node, "get_annotation") and node.get_annotation(SHARED_BLEND_SOURCE):
+        return (
+            f"#ifdef __spirv__\n#error \"'{node.name}' is a second blend source or colour attachment 1, which have "
+            'one place in Direct3D only"\n#endif\n'
+        )
     # DXC allocates SPIR-V locations in declaration order, even for
     # TEXCOORDn. A SPIR-V input may declare location 3 before location 0.
     index = (

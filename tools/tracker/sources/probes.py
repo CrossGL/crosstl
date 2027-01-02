@@ -10,9 +10,10 @@ from __future__ import annotations
 import math
 import re
 import shlex
+from array import array
 from collections import defaultdict
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from tools.coverage import (
     execution,
@@ -20,20 +21,30 @@ from tools.coverage import (
     gles_counters,
     gles_feedback,
     gles_fences,
+    gles_fragment_textures,
     gles_fragments,
     gles_image_functions,
     gles_images,
+    gles_opencl_buffers,
+    gles_opencl_calls,
+    gles_opencl_shared,
     gles_qualifiers,
     gles_samplers,
     gles_shared,
     glsl_fences,
+    hlsl_texels,
     ir,
     linking,
+    optix,
     pairs,
+    rounded_sums,
     rust_matrices,
     scalar_operators,
+    storage_probes,
     storage_writes,
     validators,
+    vulkan_derivatives,
+    webgl_es_functions,
     webgl_math,
     webgl_vectors,
 )
@@ -45,9 +56,22 @@ from tools.coverage.report import (
     successful_executions,
     timed_out,
 )
+from tools.coverage.rustgpu import MESH_POINTS_LINES, MESH_PROFILES
+from tools.coverage.vulkan_draws import supports as supports_vulkan_draw
 
 from .. import coverage_revisions, text
-from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
+from ..model import (
+    LABEL,
+    LIMITATION,
+    MARKER,
+    Finding,
+    Issue,
+    Scan,
+    items_marker,
+    items_of,
+    key_of,
+    make_key,
+)
 
 _RUNTIME = re.compile(r"on ([a-z][a-z0-9-]*), (.+)")
 _MISSING = re.compile(r"([\w.+-]+(?: or [\w.+-]+)*) is not installed\b")
@@ -110,6 +134,131 @@ def _reference_check(reason: str, *, output_only: bool = False) -> bool:
     )
 
 
+def _slang_source(language: str, category: str, name: str) -> bool:
+    # OptiX also uses nvcc, but checks a PTX program under a different contract.
+    return (
+        language == "slang"
+        and category in ("function", "graphics")
+        and not optix.is_query(name)
+    )
+
+
+def validator_commands(
+    language: str, row_feature: dict | None = None
+) -> tuple[str, ...]:
+    """Commands guaranteed to have passed when the primary checker accepts a shader."""
+    # The SPIR-V validator always receives the assembler's output. Other
+    # chains can skip a tool, e.g. WGSL extensions validated by Naga alone.
+    if language == "spirv":
+        return validators.toolchain(language)
+    if row_feature and _slang_source(
+        language, row_feature["category"], row_feature["name"]
+    ):
+        target = row_feature.get("validation_target")
+        if isinstance(target, str) and target in validators.SLANG_SOURCE_TARGETS:
+            return validators.toolchain(language, target)
+    tool = validators.TOOLS.get(language)
+    return (tool,) if tool else ()
+
+
+def _preview_probe(language: str, category: str) -> bool:
+    return language == "hlsl" and category in ("function", "method")
+
+
+def _preview_checker(language: str, feature: dict) -> str:
+    if (
+        _preview_probe(language, feature["category"])
+        and feature.get("validation_target") == validators.HLSL_PREVIEW
+    ):
+        return "dxc-preview"
+    return ""
+
+
+def _rust_validator(profile: object) -> str:
+    if isinstance(profile, str) and "spirv-val" in validators.toolchain(
+        "rust", profile
+    ):
+        return f"spirv-val:{profile}"
+    return ""
+
+
+# The ordinary function probe has passed before the varying fragment draw
+# needs its Rust profile. A missing validator interrupts that second check.
+_RUST_DRAW = "derivative draw: profiled Rust probes require spirv-val"
+_NATIVE_DRAW = f"invalid native {_RUST_DRAW}"
+
+
+def _derivative_profile(source: str, target: str, feature: dict) -> str:
+    if "rust" not in (source, target) or feature.get("category") != "function":
+        return ""
+    name = feature["name"]
+    partner = vulkan_derivatives.counterpart(source, name, target)
+    if not partner:
+        return ""
+    return vulkan_derivatives.profile("rust", name if source == "rust" else partner)
+
+
+def missing_derivative_validator(entry: dict, feature: dict) -> str:
+    """Recognize only the setup failure from the corresponding Rust draw."""
+    target = entry.get("target") or entry.get("language")
+    source = entry.get("source", target)
+    if source == "rust":
+        if (
+            feature.get("outcome") != "supported"
+            or feature.get("unrun") != [_NATIVE_DRAW]
+            or feature.get("detail")
+        ):
+            return ""
+    elif (
+        target != "rust"
+        or feature.get("outcome") != "wrong"
+        or feature.get("detail") != _RUST_DRAW
+        or feature.get("unrun")
+    ):
+        return ""
+    if feature.get("validator", entry.get("validator")) != validators.TOOLS.get(
+        target
+    ) or any(
+        feature.get(k)
+        for k in (
+            "validation_timeout",
+            "reference_compiler",
+            "rejected",
+            "linked",
+            "runtime",
+            "runtime_failures",
+            "withheld",
+        )
+    ):
+        return ""
+    return _derivative_profile(source, target, feature)
+
+
+def validator_items(
+    language: str, item: str, feature: dict, *, source: str
+) -> tuple[str, ...]:
+    """List compiler evidence for this program, including earlier checker identities."""
+    commands = validator_commands(language, None if source else feature)
+    if language == "wgsl" and feature.get("validation_target") == "tint":
+        commands += ("tint",)
+    profile = feature.get("rust_profile")
+    reasons = feature.get("unrun")
+    blocked = isinstance(reasons, list) and _NATIVE_DRAW in reasons
+    if not blocked and (checker := _rust_validator(profile)):
+        if language == "rust":
+            commands += ("spirv-val", checker)
+        elif source == "rust" and profile == _derivative_profile(
+            source, language, feature
+        ):
+            # A Rust source also validates its own fragment before translation.
+            commands += (checker,)
+    # DXC was the family marker for all earlier HLSL timeouts. A named
+    # preview outage additionally needs proof of the actual executable.
+    if not source and (preview := _preview_checker(language, feature)):
+        commands += (preview,)
+    return tuple(f"validator/{command}/{item}" for command in commands)
+
+
 @dataclass(frozen=True)
 class _Probe:
     language: str
@@ -121,9 +270,13 @@ class _Probe:
     source: str = ""
     check: str = ""
     group: str = ""
-    shared_operator: bool = False
+    shared_reference: bool = False
+    companion: bool = False
+    pocl_zero_sign: bool = False
+    mesh_profile: bool = False
     reference_compiler: str = ""
     validation_target: str = ""
+    validation_tool: str = ""
 
     def uniform_failure(self) -> bool:
         """This reference uses uniform arrays instead of the input row's storage buffers."""
@@ -149,6 +302,101 @@ class _Probe:
             and reason.startswith(
                 f"on {pairs.device(self.language)}, its native probe "
             )
+        )
+
+    def opencl_zero_mismatch(self) -> bool:
+        """The PoCL fract reference returns both the fraction and the integral part."""
+        pair = execution.gles_from_opencl
+        if (
+            not pair.supports(self.source, self.language)
+            or self.runtime != pair.RUNTIME
+            or (self.category, self.name) != ("function", "fract")
+            or not _reference_check(self.reason, output_only=True)
+        ):
+            return False
+        # fractional_parts uploads +0 and -0 first. Each input produces
+        # two zeros with its sign. Require the actual PoCL word diagnostic
+        # so a target failure or a different host check keeps its own key.
+        match = re.fullmatch(
+            r"Word ([0-3]): expected 0x([08]0{7}), got 0x([08]0{7})\. "
+            r"OpenCL [0-9]+\.[0-9]+ PoCL [A-Za-z0-9_+-]+: cpu-[A-Za-z0-9_+.-]+\.",
+            self.reason.partition("\n")[2],
+        )
+        return bool(
+            match
+            and match[2] == ("00000000" if int(match[1]) < 2 else "80000000")
+            and match[2] != match[3]
+        )
+
+    def webgl_component_mismatch(self) -> bool:
+        """Check the exact component of the original draw against the host expectation."""
+        webgl = execution.webgl
+        browser = self.webgl_reference(self.reason)
+        stages = execution.webgl_from_gles
+        native_es = (
+            self.source == "gles"
+            and self.language == "webgl"
+            and self.runtime == stages.RUNTIME
+        )
+        detail = self.reason.partition("\n")[2]
+        vulkan = execution.webgl_from_vulkan
+        if self.runtime == vulkan.RUNTIME:
+            return (
+                self.language == "webgl"
+                and _reference_check(self.reason, output_only=True)
+                and vulkan.native_mismatch(
+                    self.source, self.category, self.name, detail
+                )
+            )
+        if native_es and self.category == "function":
+            # The same component may be zero on an unmodified draw and
+            # nonzero on the projection. Require the exact name and pass.
+            draw = re.fullmatch(
+                rf"(.{{1,120}}) {re.escape(self.name)} (original|projected|gradient|offset) draw\.",
+                detail,
+            )
+            if not draw:
+                return False
+            detail = draw[1]
+            expected = webgl_es_functions.expected(self.name, draw[2])
+        elif not browser and not (
+            native_es
+            and self.name in stages.NAMES
+            and execution.webgl_pairs.ORIGINALS[self.name] == self.category
+        ):
+            return False
+        elif self.name in execution.webgl_pairs.VERTICES:
+            expected = list(webgl._positions(self.name))
+        elif self.name in execution.webgl_pairs.FRAGMENTS:
+            # Include the other color attachment, backgrounds and depth tests.
+            expected = list(webgl._pixels(self.name))
+        elif self.category in webgl._SCALARS:
+            expected = webgl.scalar_results(self.category).get(self.name)
+        else:
+            return False
+        if not expected or not _reference_check(self.reason, output_only=True):
+            return False
+        match = re.fullmatch(
+            r"Component (0|[1-9][0-9]{0,2}) is (\S{1,32}), expected (\S{1,32})\.",
+            detail,
+        )
+        if not match:
+            return False
+        slot = int(match[1])
+        if slot >= len(expected) or match[3] != str(expected[slot]):
+            return False
+        try:
+            actual = float(match[2])
+        except ValueError:
+            return False
+        # The browser serializes integral components as JSON integers.
+        return (
+            math.isfinite(actual)
+            and (
+                str(actual) == match[2] or (browser and str(actual) == match[2] + ".0")
+            )
+            and array("f", [actual])[0] == actual
+            and actual != expected[slot]
         )
 
     def webgl_host_mismatch(self, reason: str) -> bool:
@@ -206,7 +454,28 @@ class _Probe:
 
     @property
     def checker(self) -> str:
-        if self.shared_operator:
+        if self.shared_reference:
+            return self.source
+        if (
+            {self.source, self.language} == {"gles", "glsl"}
+            and (self.category, self.name) == ("function", gles_fences.COUNTER)
+            and self.runtime == execution.opengl_pairs.device(
+                self.source, self.language
+            )
+            and _reference_check(self.reason)
+        ):
+            return self.source
+        if (
+            self.source == hlsl_texels.LOAD.language
+            and self.language == "wgsl"
+            and self.category == hlsl_texels.LOAD.category
+            and (
+                self.name == hlsl_texels.LOAD.name
+                or self.name in storage_probes.WGSL_DIMENSIONS
+            )
+            and self.runtime == "vulkan-lavapipe"
+            and _reference_check(self.reason)
+        ):
             return self.source
         # These Vulkan checks verify the native output independently of the
         # target. Each target still needs its own comparison to recover.
@@ -222,6 +491,16 @@ class _Probe:
                     and self.category == "function"
                     and self.name in rust_matrices.CHECKED
                 )
+            )
+            and _reference_check(self.reason, output_only=True)
+        ):
+            return self.source
+        # A mixed graphics comparison requires two different APIs. A failed
+        # source draw is evidence against that source alone.
+        if (
+            self.runtime
+            and self.runtime == execution.gles_vulkan_pairs.runtime(
+                self.source, self.language, self.name, self.category
             )
             and _reference_check(self.reason, output_only=True)
         ):
@@ -251,22 +530,69 @@ class _Probe:
             else f"{self.language}/{self.direction}"
         )
         device = f"{self.check}/{self.runtime}/" if self.runtime else ""
-        if self.check == "timeout":
+        if self.validation_tool:
+            device = f"validator/{self.validation_tool}/"
+        elif self.check == "timeout":
             device = f"validator/{validators.TOOLS[self.language]}/"
         return f"{device}{route}/{self.category}/{self.name}"
 
-    def observe(self, entry: dict, feature: dict, observed: set[str]) -> None:
+    def possible_validators(self) -> tuple[str, ...]:
+        # A missing secondary compiler leaves no successful validation_target.
+        commands = validator_commands(self.language)
+        if self.language == "wgsl":
+            return validators.toolchain("wgsl")
+        if self.language == "rust":
+            return (*commands, "spirv-val")
+        if not self.source and _preview_probe(self.language, self.category):
+            return (*commands, "dxc-preview")
+        if not self.source and _slang_source(self.language, self.category, self.name):
+            return (*commands, *validators.SLANG_SOURCE_TARGETS.values())
+        return commands
+
+    def validation_gap(self, feature: dict) -> _Probe:
+        # Source uniform checks and optional dependencies have a different contract.
+        for tool in self.possible_validators():
+            if self.reason == f"{tool} is not installed":
+                if self.language == "rust" and tool == "spirv-val":
+                    tool = _rust_validator(feature.get("rust_profile")) or tool
+                return replace(self, validation_tool=tool)
+        return self
+
+    def missing_draw(self, profile: str) -> _Probe:
+        return replace(
+            self,
+            reason=(
+                _NATIVE_DRAW if not self.source or self.source == "rust" else _RUST_DRAW
+            ),
+            validation_tool=f"spirv-val:{profile}",
+        )
+
+    def observe_validator(
+        self,
+        entry: dict,
+        feature: dict,
+        observed: set[str],
+        seen: dict[str, tuple[str, ...]],
+    ) -> None:
+        # An ambiguous program cannot prove either profile, even when only
+        # one result mentions a secondary compiler.
         item = self.item
-        observed.add(item)
-        # A translator refusal or compiler fallback can preempt the checker that timed out.
+        if item in seen:
+            observed.difference_update(seen[item])
+            return
         tool = validators.TOOLS.get(self.language)
-        if (
-            tool
-            and feature["outcome"] == "supported"
+        passed = (
+            feature["outcome"] == "supported"
             and feature.get("validator", entry.get("validator")) == tool
             and not feature.get("validation_timeout")
-        ):
-            observed.add(f"validator/{tool}/{item}")
+            and not feature.get("rejected")
+        )
+        seen[item] = (
+            validator_items(self.language, item, feature, source=self.source)
+            if passed
+            else ()
+        )
+        observed.update(seen[item])
 
     def command(self, *, prefix: str = "", others: tuple[str, ...] = ()) -> str:
         route = (
@@ -296,6 +622,9 @@ class _Probe:
     @property
     def diagnostic(self) -> tuple[str, ...]:
         """A target probe and a matrix translation can fail with the same checker diagnostic."""
+        if self.companion:
+            # Equal exception text does not identify the same generated shader on different routes.
+            return (self.item,)
         header, _, detail = self.reason.partition("\n")
         # Native results in a direct matrix comparison come from the source.
         # A stand-in uses the target's own reference instead.
@@ -312,6 +641,38 @@ class _Probe:
             and execution.runs_pair(self.source, self.language)
         ):
             language = self.source
+        if (
+            language == "hlsl"
+            and self.category == "method"
+            and (
+                (
+                    self.name in hlsl_texels.TARGETS
+                    and _reference_check(self.reason, output_only=True)
+                )
+                or (
+                    self.name in storage_probes.WGSL_DIMENSIONS
+                    and _reference_check(self.reason)
+                )
+            )
+        ):
+            # Distinct launch payloads can expose an identical first wrong word.
+            # Only an attested original shader can share a direct-row diagnosis.
+            if self.source and not _buffer_reference(self):
+                return language, self.category, self.name, header, detail, self.language
+            return language, self.category, self.name, header, detail
+        if (
+            self.source
+            and self.runtime == "vulkan-lavapipe"
+            and self.name in execution.vulkan_draws.DEPTH_DRAWS
+            and detail.startswith("depth pixel ")
+            and not _fragment_reference(self)
+        ):
+            # A pixel location alone cannot identify the same native draw.
+            return (self.item,)
+        if language == "rust" and "(mesh reference " in detail:
+            # The receipt and the profile must agree even across publications.
+            profile = MESH_POINTS_LINES if self.mesh_profile else self.direction
+            return language, self.category, self.name, header, detail, profile
         return (
             language,
             self.category,
@@ -378,8 +739,8 @@ def _finding(
 
 
 def _direction_commands(probes: list[_Probe]) -> list[str]:
-    """Replay a shared pipeline diagnostic without requesting unaffected checks in either row."""
-    if not 10 < len(probes) <= 20 or any(
+    """Replay a shared diagnostic without requesting unaffected checks in either row."""
+    if len(probes) > 20 or any(
         p.source
         or p.category != "function"
         or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", p.name)
@@ -398,12 +759,43 @@ def _direction_commands(probes: list[_Probe]) -> list[str]:
     return commands
 
 
+def _webgl_math_control(names: list[str]) -> tuple[str, str]:
+    """Replay just the original WebGL input route, apart from the target device."""
+    limits = []
+    for name in names:
+        numerator, denominator = webgl_math.native_relative_tolerance(
+            name
+        ).as_integer_ratio()
+        limits.append(f"{text.code(name)} ({numerator}/{denominator})")
+    explanation = (
+        f"The relative error limits for the first three channels are {', '.join(limits)}. "
+        "The fourth channel must match exactly. "
+        "The WebGL input command checks these functions in Chromium on SwiftShader alone."
+    )
+    control = _Probe(
+        "webgl",
+        "input",
+        names[0],
+        "function",
+        "",
+        runtime=execution.webgl.RUNTIME,
+        check="runtime",
+    )
+    return explanation, control.command(prefix="browser-", others=tuple(names[1:]))
+
+
+def _listed_names(names: list[str], *, full: bool = False) -> str:
+    if full or len(names) <= 10:
+        return ", ".join(names)
+    return f"{', '.join(names[:10])} and {len(names) - 10} more"
+
+
 def _report(
     key: str,
     probes: list[_Probe],
     repository: str,
     missing_ir: set[str],
-    observed: set[str],
+    observed: set[str] | frozenset[str],
 ) -> Finding:
     probes.sort(key=lambda p: p.item)
     items = {p.item for p in probes}
@@ -412,8 +804,18 @@ def _report(
     matrix = bool(first.source)
     timeouts = any(p.check == "timeout" for p in probes)
     pipelines = [p for p in probes if p.reason == _METAL_PIPELINE]
-    replay = _direction_commands(probes) if len(pipelines) == len(probes) else []
-    if first.check == "uniform":
+    replay = []
+    if 10 < len(pipelines) == len(probes) or all(p.companion for p in probes):
+        replay = _direction_commands(probes)
+    pocl = next((p for p in probes if p.pocl_zero_sign), None)
+    if pocl:
+        other_failure = next((p for p in probes if not p.pocl_zero_sign), None)
+        title = (
+            f"Check OpenCL C fract zero signs on {first.runtime}"
+            if other_failure is None
+            else f"Restore OpenCL C to GLSL ES comparisons on {first.runtime}"
+        )
+    elif first.check == "uniform":
         title = f"Check {text.name(first.source)} reference probes for {text.name(first.language)} translations"
     elif matrix and first.runtime:
         title = (
@@ -422,7 +824,10 @@ def _report(
     elif matrix and timeouts:
         title = f"Check unfinished {key.rsplit('/', 1)[-1]} matrix validations"
     elif matrix:
-        tool = first.reason.partition(" is not installed")[0]
+        tool = (
+            first.validation_tool.partition(":")[0]
+            or first.reason.partition(" is not installed")[0]
+        )
         title = f"Provide {tool} for translation matrix checks"
     elif timeouts:
         title = f"Check unfinished {text.name(first.language)} probe validations"
@@ -439,23 +844,39 @@ def _report(
     groups: dict[str, list[str]] = defaultdict(list)
     for probe in probes:
         lines = probe.reason.splitlines()
-        detail = (matrix and first.runtime) or _reference_check(probe.reason)
+        detail = (
+            probe.companion
+            or (matrix and first.runtime)
+            or _reference_check(probe.reason)
+        )
         cause = " ".join(lines[:2]) if detail else lines[0]
         if probe.runtime and probe.validation_target:
             compiler = validators.SLANG_SOURCE_TARGETS[probe.validation_target]
             cause += f" (slangc output checked as {probe.validation_target.upper()} by {compiler})"
+        if probe.check == "timeout" and probe.validation_tool == "dxc-preview":
+            cause = "DXC Preview for Shader Model 6.10 reported " + cause
+        elif probe.check == "timeout" and probe.validation_tool == "tint":
+            cause = "Tint check timed out. " + cause
+        if probe.reason in (_NATIVE_DRAW, _RUST_DRAW):
+            role = "native" if probe.reason == _NATIVE_DRAW else "translated"
+            cause = f"Missing spirv-val for the {role} Rust derivative draw"
         groups[cause].append(probe.description())
     listed = []
     for reason, names in sorted(
         groups.items(), key=lambda entry: (-len(entry[1]), entry[0])
     ):
-        shown = ", ".join(names if replay else names[:10])
-        more = f" and {len(names) - 10} more" if not replay and len(names) > 10 else ""
-        listed.append(f"{text.code(text.short(reason, 260))} — {shown}{more}")
+        shown = _listed_names(names, full=bool(replay))
+        listed.append(f"{text.code(text.short(reason, 260))} — {shown}")
     intro = [
         f"The coverage workflow could not verify {text.count(len(probes), 'probe')}. "
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
     ]
+    if any(probe.companion for probe in probes):
+        intro.append(
+            "The original probe passed validation. A required companion shader could not be prepared, "
+            "so its comparison has no result. Check the companion translation and glslangValidator log "
+            "before investigating the driver."
+        )
     construction = sum(bool(_PARAMETER.fullmatch(probe.reason)) for probe in probes)
     if timeouts:
         intro.append(
@@ -482,10 +903,34 @@ def _report(
         )
     invalid = [probe for probe in probes if probe.invalid_reference()]
     host_checks = sorted({p.name for p in probes if p.webgl_host_mismatch(p.reason)})
+    browser_checks = sorted(
+        {p.name for p in probes if p.source == "webgl" and p.shared_reference}
+    )
     extra = []
+    if browser_checks:
+        names = set(browser_checks)
+        draws = execution.webgl_pairs
+        components = []
+        if names.intersection(draws.VERTICES):
+            components.append("vertex feedback")
+        if names.intersection(draws.FRAGMENTS):
+            components.append("fragment pixels")
+        if components:
+            if names.difference(draws.ORIGINALS):
+                components.append("scalar results")
+            what = " and ".join(components)
+            problem = f"WebGL {what} in Chromium differed from the expected components."
+        else:
+            problem = (
+                "A WebGL scalar probe in Chromium differed from its expected component."
+            )
+        intro.append(
+            f"{problem} Check the original shader and the host calculation. The translation remains unmeasured."
+        )
     if host_checks:
         intro.append(
-            "The unchanged WebGL shader passed its Chromium check. On the target's Mesa context "
+            ("For the math checks, the" if browser_checks else "The")
+            + " unchanged WebGL shader passed its Chromium check. On the target's Mesa context "
             "it differed from host arithmetic by more than the native reference bound. "
             "The comparison with the translation remains unmeasured."
         )
@@ -504,7 +949,43 @@ def _report(
             first = next(p for p in probes if not p.invalid_reference())
             extra = [invalid[0].command(prefix="reference-")]
             intro.append("The second command isolates the rejected native reference.")
-    elif any(_reference_check(probe.reason) for probe in probes):
+    elif pocl:
+        intro.append(
+            "The original OpenCL C `fract` kernel on PoCL returned a zero with a different sign "
+            "from the host expectation. Check both the fraction and the integral output. "
+            "The comparison with the GLSL ES translation remains unmeasured."
+        )
+        if other_failure is not None:
+            first = other_failure
+            extra = [pocl.command(prefix="reference-")]
+            intro.append("The second command isolates the OpenCL C reference check.")
+    elif (
+        first.source == "gles" and first.language == "webgl" and first.shared_reference
+    ):
+        names = {p.name for p in probes if p.shared_reference}
+        stages = execution.webgl_from_gles
+        if names & stages.VERTICES:
+            outputs = "vertex feedback"
+            if names & (stages.FRAGMENTS | webgl_es_functions.NAMES):
+                outputs += " and fragment pixels"
+            problem = (
+                f"GLSL ES {outputs} on llvmpipe differed from the expected values."
+            )
+        else:
+            problem = "A GLSL ES fragment on llvmpipe differed from its expected pixel."
+        intro.append(
+            f"{problem} Check the original shader and the host calculation. "
+            "The WebGL translation remains unmeasured."
+        )
+    elif (
+        first.shared_reference and first.runtime == execution.webgl_from_vulkan.RUNTIME
+    ):
+        intro.append(
+            "The original Vulkan fragment on lavapipe differed from the expected RGBA32F "
+            "pixel. Check the fragment, attachment and host expectation. "
+            "The WebGL translation remains unmeasured."
+        )
+    elif not browser_checks and any(_reference_check(probe.reason) for probe in probes):
         intro.append(
             "A native reference shader ran and failed a value or buffer check. Verify the input data, "
             "expected output and buffer bindings before comparing the translation."
@@ -516,7 +997,11 @@ def _report(
             "WebGPU runs a WGSL reference in place of the source shader. Check that it writes each "
             "expected output and leaves the final guard word intact before comparing the translation."
         )
-    elif matrix and first.runtime and not host_checks:
+    elif (
+        matrix
+        and first.runtime
+        and not (host_checks or browser_checks or first.companion)
+    ):
         intro.append(
             "The reference compiled, but the checker could not compare the translated shader. "
             "Validate the emitted program with the same compiler and target environment."
@@ -526,7 +1011,13 @@ def _report(
             "This outage covers too many probes to list individually. Recovery requires a complete rerun "
             "of the same probe inventory for each affected route."
         )
-    others = tuple(name for name in host_checks if name != first.name)
+    if host_checks:
+        explanation, control = _webgl_math_control(host_checks)
+        intro.append(explanation)
+        extra.append(control)
+    others = tuple(
+        name for name in (*host_checks, *browser_checks) if name != first.name
+    )
     languages = {p.language for p in probes} | {p.source for p in probes if p.source}
     if any(
         p.direction == "output" and f"{p.language}/{p.name}" in missing_ir
@@ -571,6 +1062,7 @@ def _report(
                     "```",
                     "",
                     text.fence(first.reason),
+                    *([text.fence(pocl.reason)] if pocl and extra else []),
                 ],
                 ["### Affected checks", "", *text.bullets(listed, 6)],
                 [
@@ -833,7 +1325,13 @@ def _readback_failure(
         if scalar and message == scalar.MISMATCH:
             return probe.category == "function"
         exact = opencl_compute.exact_words(probe.name, probe.group)
-        if exact and message == exact.MISMATCH:
+        if exact and message == opencl_compute.native_mismatch(exact, probe.name):
+            if exact is gles_opencl_calls:
+                return probe.category == exact.category(probe.name)
+            if exact is gles_opencl_shared:
+                return probe.category == "compute"
+            if exact is gles_opencl_buffers:
+                return probe.category == "resource"
             return probe.category == "function"
         if message == "native atomic update did not produce the expected changes":
             from tools.coverage import opencl_atomics
@@ -860,7 +1358,70 @@ def _readback_failure(
     return message == partial
 
 
+def _companion_device(probe: _Probe, reason: str) -> str:
+    """A failed companion never reaches the runner that normally supplies the device label."""
+    header = reason.partition("\n")[0]
+    if not probe.source and probe.direction not in {"input", "output"}:
+        return ""
+    source, target = probe.source, probe.language
+    browser = execution.webgl_pairs
+    if (
+        header in {
+            "projected fragment did not translate",
+            "translated projection failed validation",
+        }
+        and browser.supports(source, target)
+        and probe.name not in browser.ORIGINALS
+        and browser.measured_name(probe.category, probe.name)
+    ):
+        return browser.device(target)
+    if probe.category != "function":
+        return ""
+    devices = execution.opengl_pairs.DEVICES
+    if (
+        {source, target} == {"gles", "glsl"}
+        and probe.name == gles_fences.COUNTER
+        and header in {
+            "the fence exchange did not translate",
+            "the translated fence exchange failed validation",
+        }
+    ):
+        return execution.opengl_pairs.device(source, target)
+    if (
+        header == "the fence exchange did not translate"
+        and not source
+        and target == "gles"
+        and probe.group == glsl_fences.GROUP
+        and probe.name in gles_fences.PROBES
+    ):
+        return devices[target]
+    if (
+        header in {
+            "the gradient probe did not translate",
+            "the translated gradient failed validation",
+        }
+        and probe.name in gles_fragment_textures.SIGNATURES
+    ):
+        if not source and target == "glsl" and probe.group == "texture-functions":
+            return devices[target]
+        if {source, target} == {"glsl", "gles"}:
+            return f"{devices[source]}-to-{devices[target]}"
+    return ""
+
+
+def _failed_companion(probe: _Probe) -> bool:
+    """Only unexpected exceptions and explicit compiler failures merit a report."""
+    header, _, detail = probe.reason.partition("\n")
+    if header.endswith(" failed validation"):
+        return bool(detail.strip())
+    # Typed diagnostic refusals use the same header as unexpected exceptions.
+    if probe.direction == "output":
+        detail = detail.removeprefix("CrossGL probe check failed: ")
+    return bool(text.exception_name(detail))
+
+
 def _missing_checks(
+    entry: dict,
     feature: dict,
     probe: _Probe,
     *,
@@ -887,11 +1448,45 @@ def _missing_checks(
     for reason in sorted({_stable(reason) for reason in reasons}):
         match = _RUNTIME.match(reason)
         if not match:
+            if observed is None or not (device := _companion_device(probe, reason)):
+                continue
+            failure = replace(
+                probe, reason=reason, runtime=device, check="runtime", companion=True
+            )
+            # A contradictory runtime cannot prove recovery. The original may still link.
+            observed.discard(failure.item)
+            if (
+                feature["outcome"] == "supported"
+                and feature.get("validator", entry.get("validator"))
+                == "glslangValidator"
+                and not feature.get("validation_timeout")
+                and not feature.get("rejected")
+                and not feature.get("withheld")
+                and not devices["runtime"]
+                and not blocked
+                and len(set(reasons)) == 1
+                and _failed_companion(failure)
+            ):
+                yield failure
             continue
         device, message = match.groups()
         detail = reason.partition("\n")[2].strip()
         if observed is not None and (
             _reference_check(reason)
+            or (
+                message == hlsl_texels.PARTIAL
+                and device == "vulkan-lavapipe"
+                and detail
+                and probe.category == "method"
+                and probe.name in hlsl_texels.TARGETS
+                and (
+                    (not probe.source and probe.language == "hlsl")
+                    or (
+                        probe.source == "hlsl"
+                        and probe.language in hlsl_texels.TARGETS[probe.name]
+                    )
+                )
+            )
             or _readback_failure(probe, device, message, detail, observed)
             or (metal_running and reasons == [_METAL_PIPELINE])
         ):
@@ -942,7 +1537,152 @@ def _missing_checks(
         ):
             missing.setdefault((field, device), reason)
     for (field, device), reason in missing.items():
-        yield replace(probe, reason=reason, runtime=device, check=field)
+        # Only an unambiguous native diagnostic can identify the original shader.
+        failure = replace(probe, reason=reason, runtime=device, check=field)
+        if (
+            device in (
+                execution.webgl_from_gles.RUNTIME,
+                execution.webgl_from_vulkan.RUNTIME,
+            )
+            or (
+                probe.language == "webgl"
+                and (
+                    probe.source == "gles"
+                    or (
+                        probe.source in execution.webgl_from_vulkan.LANGUAGES
+                        and probe.name in execution.webgl_from_vulkan.NAMES
+                    )
+                )
+            )
+        ) and _reference_check(reason):
+            if (
+                feature.get("validator", entry.get("validator")) == "glslangValidator"
+                and not feature.get("validation_timeout")
+                and not feature.get("withheld")
+                and not feature.get("rejected")
+                and not devices["runtime"]
+                and not blocked
+                and len(set(reasons)) == 1
+                and failure.webgl_component_mismatch()
+            ):
+                yield replace(failure, shared_reference=True)
+            continue
+        if (probe.mesh_profile or probe.source in {"webgl", "opencl"}) and any(
+            _stable(other) != reason and other.startswith(f"on {device},")
+            for other in reasons
+        ):
+            failure = replace(failure, mesh_profile=False)
+        elif (
+            probe.source == "webgl"
+            and not feature.get("validation_timeout")
+            and failure.webgl_component_mismatch()
+        ):
+            failure = replace(failure, shared_reference=True)
+        elif not feature.get("validation_timeout") and failure.opencl_zero_mismatch():
+            # Keep the existing target/device issue. Otherwise the original marker
+            # can appear twice while another probe on the target is still blocked.
+            failure = replace(failure, pocl_zero_sign=True)
+        yield failure
+
+
+def _abbreviated_checks(
+    language: str, checks: list[str], items: frozenset[str]
+) -> dict[str, str]:
+    """Match one abbreviated list only when the complete inventory reproduces it."""
+    abbreviated = [line for line in checks if line.endswith(" more")]
+    if len(abbreviated) != 1:
+        return {}
+    (short,) = abbreviated
+    names = {}
+    for item in sorted(items):
+        route = item.split("/", 2)[-1] if item.startswith("validator/") else item
+        parts = route.split("/", 3)
+        if (
+            len(parts) != 4
+            or parts[0] != language
+            or parts[1] not in ("input", "output")
+        ):
+            return {}
+        language, direction, category, name = parts
+        label = _Probe(language, direction, name, category, "").description()
+        if label in names:
+            return {}
+        names[label] = item
+    for line in checks:
+        if line != short:
+            for label in line.partition(" — ")[2].split(", "):
+                if names.pop(label, None) is None:
+                    return {}
+    reason, _, shown = short.partition(" — ")
+    if shown != _listed_names(list(names)):
+        return {}
+    return dict.fromkeys(names.values(), reason)
+
+
+def previous_validator_items(
+    key: str, body: str, items: frozenset[str]
+) -> frozenset[str]:
+    """An earlier missing-checker report recorded just the program, without the tool."""
+    # Secondary checks used plain markers even alongside a tool-specific
+    # outage. Only upgrade those when the listed secondary tool agrees.
+    mixed = any(item.startswith("validator/") for item in items)
+    secondary = {
+        "probe/slang/validator": tuple(validators.SLANG_SOURCE_TARGETS.values()),
+        "probe/rust/validator": ("spirv-val",),
+        "probe/hlsl/validator": ("dxc-preview",),
+        "probe/wgsl/validator": ("tint",),
+        "pair-check/tint": ("tint",),
+        "pair-check/spirv-val": ("spirv-val",),
+    }
+    if mixed and key not in secondary:
+        return items
+    body = body.replace("\r\n", "\n")
+    checks = (
+        body.partition("### Affected checks\n\n")[2].partition("\n\n")[0].splitlines()
+    )
+
+    remainder = (
+        _abbreviated_checks(key.split("/")[1], checks, items)
+        if key in secondary and key.startswith("probe/")
+        else {}
+    )
+
+    def previous(item: str) -> str:
+        route = item.split("/", 3)
+        if len(route) != 4:
+            return item
+        first, second, category, name = route
+        row = key == make_key("probe", first, "validator")
+        target = first if row else second
+        probe = _Probe(
+            target,
+            second if row else "pair",
+            name,
+            category,
+            "",
+            source="" if row else first,
+        )
+        # In a mixed report require an explicit entry or a unique reconstructed list.
+        for tool in probe.possible_validators():
+            if mixed and tool not in secondary[key]:
+                continue
+            if key == "pair-check/spirv-val" and mixed and target != "rust":
+                continue
+            if not row and key != make_key("pair-check", tool):
+                continue
+            reason = f"- `{tool} is not installed`"
+            if remainder.get(item) == reason or any(
+                line.startswith(reason + " — ")
+                and (
+                    (len(checks) == 1 and (not mixed or key == "pair-check/spirv-val"))
+                    or probe.description() in line
+                )
+                for line in checks
+            ):
+                return replace(probe, validation_tool=tool).item
+        return item
+
+    return frozenset(map(previous, items))
 
 
 def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
@@ -952,12 +1692,103 @@ def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
     )
 
 
+def _rejected_probes(issue: Issue, language: str) -> frozenset[str]:
+    """Only a closed list of native rejections can coexist with a new tool outage."""
+    if (
+        issue.state != "closed"
+        or issue.reason != "not_planned"
+        or LIMITATION not in issue.labels
+        or LABEL not in issue.labels
+        or issue.title != f"Check unmeasured native {text.name(language)} probes"
+        or key_of(issue.body) != issue.key
+    ):
+        return frozenset()
+    body = issue.body.replace("\r\n", "\n")
+    checks = (
+        body.partition("### Affected checks\n\n")[2].partition("\n\n")[0].splitlines()
+    )
+    # The report shows at most six reasons but stores every program in its marker.
+    if len(checks) == 7 and re.fullmatch(r"- and [1-9]\d* more", checks[-1]):
+        checks.pop()
+    if not checks or not all(
+        line.startswith("- `the probe itself is rejected:") for line in checks
+    ):
+        return frozenset()
+    items = items_of(body)
+    inventory = f"{items_marker(items)}\nThe coverage workflow could not verify {text.count(len(items), 'probe')}."
+    if inventory not in body or not all(
+        re.fullmatch(rf"{re.escape(language)}/(?:input|output)/[^/]+/.+", item)
+        for item in items
+    ):
+        return frozenset()
+    return items
+
+
+@dataclass(frozen=True)
+class _NativeChecks(Scan):
+    repository: str = field(kw_only=True)
+    outages: dict[str, list[_Probe]] = field(kw_only=True)
+
+    def findings_for(self, managed: dict[str, Issue]) -> list[Finding]:
+        """Do not fold a new compiler outage into a settled language limitation."""
+        results = []
+        for finding in self.findings:
+            previous = managed.get(finding.key)
+            probes = self.outages.get(finding.key)
+            if previous and probes:
+                try:
+                    outage = self._outage(previous, probes, managed)
+                except ValueError:
+                    # An unreadable inventory cannot prove that a failure is new.
+                    outage = None
+                if outage:
+                    # Preserve any historical measurement notice from for_checkout.
+                    note = finding.body.partition(MARKER.format(finding.key))[0]
+                    finding = replace(outage, body=note + outage.body)
+            results.append(finding)
+        return results
+
+    def _outage(
+        self, previous: Issue, probes: list[_Probe], managed: dict[str, Issue]
+    ) -> Finding | None:
+        language = probes[0].language
+        rejected = _rejected_probes(previous, language)
+        if not rejected:
+            return None
+        key = make_key("probe", language, "toolchain")
+        covered = set()
+        for other in managed.values():
+            if other.key == key or not other.key.startswith(("probe/", "pair-check/")):
+                continue
+            if (
+                other.state == "open"
+                or other.reason == "not_planned"
+                or LIMITATION in other.labels
+            ):
+                covered.update(items_of(other.body))
+        distinct = [
+            p
+            for p in probes
+            if p.item.split("/", 2)[2] not in rejected
+            and p.item not in covered
+            and text.digest(p.item) not in covered
+        ]
+        if not distinct:
+            return None
+        report = _report(
+            key, distinct, self.repository, set(), self.observed or frozenset()
+        )
+        return replace(report, title=f"Restore {text.name(language)} probe validation")
+
+
 def rows(
     report: dict, repository: str, *, diagnosed: set[tuple[str, ...]] | None = None
 ) -> Scan:
     """One issue per language for native probe validation and one per language and runtime for missing verdicts."""
+    outages: dict[str, list[_Probe]] = defaultdict(list)
     groups: dict[str, list[_Probe]] = defaultdict(list)
     observed = set()
+    seen = {}
     missing_ir = set()
     for row in report["backends"]:
         language, direction = row["language"], row["direction"]
@@ -1006,6 +1837,7 @@ def rows(
                 feature["category"],
                 detail,
                 group=feature.get("group", ""),
+                mesh_profile=feature.get("rust_profile") == MESH_POINTS_LINES,
                 validation_target=(
                     target
                     if language == "slang"
@@ -1016,35 +1848,57 @@ def rows(
                     else ""
                 ),
             )
-            if timed_out(row, feature):
-                groups[make_key("probe", language, "validator")].append(
-                    replace(probe, check="timeout")
+            probe.observe_validator(row, feature, observed, seen)
+            if profile := missing_derivative_validator(row, feature):
+                gap = probe.missing_draw(profile)
+            elif tool := timed_out(row, feature):
+                gap = replace(
+                    probe,
+                    check="timeout",
+                    reason=(
+                        _stable(feature["unrun"][0])
+                        if feature["outcome"] == "supported"
+                        else detail
+                    ),
+                    validation_tool=_preview_checker(language, feature) or tool,
                 )
-                continue
-            if feature["outcome"] == "untested":
+            elif feature["outcome"] == "untested" and (
+                detail.startswith(
+                    ("the probe itself is rejected:", "needs the OptiX SDK headers")
+                )
+                or _MISSING.match(detail)
+                or _PARAMETER.fullmatch(detail)
+                or (
+                    language in ("glsl", "gles")
+                    and feature["category"] == "function"
+                    and feature.get("group") == glsl_fences.GROUP
+                    and name in glsl_fences.NAMES
+                    and detail.startswith(glsl_fences.UNKNOWN + " ")
+                )
+            ):
+                gap = probe.validation_gap(feature)
+            else:
+                gap = None
+            if gap:
+                key = make_key("probe", language, "validator")
+                groups[key].append(gap)
                 if (
-                    detail.startswith(
-                        ("the probe itself is rejected:", "needs the OptiX SDK headers")
-                    )
-                    or _MISSING.match(detail)
-                    or _PARAMETER.fullmatch(detail)
-                    or (
-                        language in ("glsl", "gles")
-                        and feature["category"] == "function"
-                        and feature.get("group") == glsl_fences.GROUP
-                        and name in glsl_fences.NAMES
-                        and detail.startswith(glsl_fences.UNKNOWN + " ")
-                    )
+                    (gap.check == "timeout" or gap.validation_tool)
+                    and feature.get("validator", row.get("validator"))
+                    == validators.TOOLS.get(language)
+                    and not feature.get("rejected")
+                    and not feature.get("runtime")
                 ):
-                    groups[make_key("probe", language, "validator")].append(probe)
+                    outages[key].append(gap)
                 continue
             if feature["outcome"] in _MEASURED:
-                probe.observe(row, feature, observed)
+                observed.add(probe.item)
                 if (
                     feature["outcome"] == "supported"
                     or (feature["category"], name) in other_device
                 ) and feature.get("unrun"):
                     for missing in _missing_checks(
+                        row,
                         feature,
                         probe,
                         observed=observed if executing else None,
@@ -1056,7 +1910,7 @@ def rows(
                         groups[key].append(missing)
                         if diagnosed is not None and missing.check == "runtime":
                             diagnosed.add(missing.diagnostic)
-    return Scan(
+    return _NativeChecks(
         "native probe checks",
         [
             _finding(key, probes, repository, missing_ir, observed)
@@ -1064,16 +1918,53 @@ def rows(
         ],
         ("probe/",),
         "Every affected native probe now has a verdict from its checker.",
+        repository=repository,
+        outages=outages,
         commit=report.get("commit") or "",
         observed=observations(observed),
     )
 
 
 _OPERATOR_REFERENCES = {
+    "array-of-arrays": "nested-array elements",
+    "vector-dynamic-index": "dynamically indexed components",
+    "matrix-vector-product": "matrix-vector products",
+    "array-copy": "array copies",
+    "diagonal-matrix": "diagonal matrix sums",
+    "vector-compound-assignment": "vector compound assignments",
+    "matrix-array": "matrix array elements",
+    "matrix-from-vectors": "matrix columns",
+    "matrix-indexing": "indexed matrix columns",
+    "non-square-matrix": "rectangular matrix products",
+    "bool-vector-conversion": "boolean vector conversions",
+    "bool-vector-logic": "boolean vector logic",
+    "vector-comparison": "floating vector comparisons",
+    "vector-conversion": "numeric vector conversions",
+    "vector-truncation": "truncated vector components",
+    "swizzle": "swizzled vector components",
+    "matrix-resize": "resized matrix components",
+    "matrix-negation": "negated matrix components",
+    "vector-scalar-arithmetic": "vector-scalar arithmetic",
+    "vector-array": "vector array components",
+    "vector-unary-operators": "vector unary components",
+    "vector-scalar-product": "vector-scalar products",
+    "matrix-compound-assignment": "compound matrix assignments",
+    "matrix-product": "matrix products",
+    "vector-matrix-product": "vector-matrix products",
+    "vector-conditional": "selected vector components",
+    "integer-vector-comparison": "integer vector comparisons",
+    "vector-shift": "shifted vector components",
+    "vector-bitwise": "bitwise vector components",
+    "unsigned-vector-arithmetic": "unsigned vector arithmetic",
+    "integer-literal-limits": "integer literal boundaries",
+    "chained-assignment": "chained assignments",
     "float-comparison": "comparison mask",
     "bitwise-logic": "bitwise intermediates",
+    "unsigned-negation": "unsigned negations",
+    "unsigned-float-conversion": "float and unsigned conversions",
     "integer-to-float": "signed and unsigned integer conversions",
     "signed-comparison": "comparison mask",
+    "signed-to-unsigned": "signed and unsigned integer casts",
     "unsigned-comparison": "comparison mask",
     "unsigned-division": "unsigned quotient and remainder",
     "unsigned-shift": "unsigned shifts",
@@ -1086,7 +1977,9 @@ def _operator_reference(probe: _Probe) -> bool:
     rule = _OPERATOR_REFERENCES.get(probe.name)
     if (
         probe.runtime != "vulkan-lavapipe"
-        or probe.category != "operator"
+        or probe.category != rounded_sums.CATEGORIES.get(
+            probe.name, scalar_operators.category(probe.name)
+        )
         or not rule
         or not execution.runs_pair(probe.source, probe.language)
         or not _reference_check(probe.reason, output_only=True)
@@ -1094,21 +1987,107 @@ def _operator_reference(probe: _Probe) -> bool:
         return False
     match = re.fullmatch(
         rf"the native {re.escape(probe.name)} wrote (0x[0-9a-f]{{8}}) at word ([0-9]{{1,3}}), "
-        rf"expected (0x[0-9a-f]{{8}}) \({rule}, reference [0-9a-f]{{64}}\)",
+        rf"expected (0x[0-9a-f]{{8}})(?: or (0x[0-9a-f]{{8}}))? \({rule}, reference [0-9a-f]{{64}}\)",
         probe.reason.partition("\n")[2],
     )
-    words = 4 if probe.name in scalar_operators.FOUR_BLOCKS else 1
-    return bool(
-        match and match[1] != match[3] and int(match[2]) < words * execution.THREADS
+    if (
+        probe.name in scalar_operators.NAMED_VECTOR_GROUPS
+        and not scalar_operators.named_source(probe.name, probe.source)
+    ):
+        return False
+    words = (
+        4
+        if probe.name in scalar_operators.FOUR_BLOCKS or probe.name == "swizzle"
+        else 1
     )
+    if not match or match[1] == match[3] or int(match[2]) >= words * execution.THREADS:
+        return False
+    return match[4] is None or (
+        probe.name in rounded_sums.INPUTS and match[4] not in (match[1], match[3])
+    )
+
+
+def _buffer_reference(probe: _Probe) -> bool:
+    """Only the same HLSL shader, module, upload and expected words can explain both failures."""
+    dimensions = (
+        probe.name in storage_probes.WGSL_DIMENSIONS and probe.language == "wgsl"
+    )
+    if not (
+        probe.runtime == "vulkan-lavapipe"
+        and probe.source == "hlsl"
+        and probe.category == "method"
+        and (dimensions or probe.language in hlsl_texels.TARGETS.get(probe.name, ()))
+        and _reference_check(probe.reason, output_only=True)
+    ):
+        return False
+    check = storage_probes.DIMENSION_CHECK if dimensions else hlsl_texels.CHECK
+    match = re.fullmatch(
+        rf"the native {re.escape(probe.name)} wrote (0x[0-9a-f]{{8}}) at word (0|[1-9][0-9]{{0,3}}), "
+        rf"expected (0x[0-9a-f]{{8}}) \({re.escape(check)}, reference [0-9a-f]{{64}}\)",
+        probe.reason.partition("\n")[2],
+    )
+    if not match or match[1] == match[3]:
+        return False
+    word = int(match[2])
+    if dimensions:
+        return (word, int(match[3], 16)) in {(0, 7), (0, 13), (1, 4)}
+    padding = word >= hlsl_texels.BufferLoad.out_count
+    return word < execution.THREADS * execution.WORDS and padding == (
+        int(match[3], 16) == execution._UNWRITTEN
+    )
+
+
+def _fragment_reference(probe: _Probe) -> bool:
+    """A shared depth failure needs the complete native draw and its fixed vertex shader."""
+    return (
+        probe.runtime == "vulkan-lavapipe"
+        and execution.runs_pair(probe.source, probe.language)
+        and _reference_check(probe.reason, output_only=True)
+        and execution.vulkan_draws.fragment_reference(
+            probe.source,
+            probe.language,
+            probe.category,
+            probe.name,
+            probe.reason.partition("\n")[2],
+        )
+    )
+
+
+def _mesh_reference(probe: _Probe) -> bool:
+    """Require the native Rust draw and its complete point or line receipt."""
+    if not (
+        probe.mesh_profile
+        and probe.source == "rust"
+        and probe.category == "graphics"
+        and probe.runtime == "vulkan-lavapipe"
+        and MESH_PROFILES.get(probe.name) == MESH_POINTS_LINES
+        and execution.runs_pair(probe.source, probe.language)
+        and supports_vulkan_draw(
+            Feature(probe.language, probe.category, probe.name, None, stage="mesh")
+        )
+        and _reference_check(probe.reason, output_only=True)
+    ):
+        return False
+    match = re.fullmatch(
+        r"color 0 pixel \([0-3], [0-3]\) component [0-3]: "
+        r"expected (0x[0-9a-f]{8}), observed (0x[0-9a-f]{8}) "
+        r"\(mesh reference [0-9a-f]{64}\)",
+        probe.reason.partition("\n")[2],
+    )
+    return bool(match and match[1] != match[2])
 
 
 def _matrix_references(failures: list[_Probe]):
     """Keep a target marker for each blocked pair, even as other targets recover."""
     candidates = defaultdict(list)
     for probe in failures:
-        if _operator_reference(probe):
-            candidates[probe.source, probe.name].append(probe)
+        if (
+            _operator_reference(probe)
+            or _fragment_reference(probe)
+            or _mesh_reference(probe)
+            or _buffer_reference(probe)
+        ):
+            candidates[probe.source, probe.category, probe.name].append(probe)
         else:
             yield probe
 
@@ -1117,7 +2096,62 @@ def _matrix_references(failures: list[_Probe]):
         # leaves the conflicting diagnoses with their individual targets.
         same = all(probe.reason == matched[0].reason for probe in matched)
         for probe in matched:
-            yield replace(probe, shared_operator=True) if same else probe
+            yield replace(probe, shared_reference=True) if same else probe
+
+
+def _mesh_recovery(report: dict, rows: list[_Probe]) -> str:
+    """Which revision verified both direct draws on the exact compiler profile and device?"""
+    stamps = dict(coverage_revisions.sections(report, published=True))
+    commit = stamps.get("backends")
+    if not commit or not stamps.get("pairs") or commit == stamps["pairs"]:
+        return ""
+    rust = [row for row in report.get("backends", ()) if row["language"] == "rust"]
+    if len(rust) != 2 or not all(row.get("offered") is True for row in rust):
+        return ""
+    # Keep each entire row so its per-device totals and unique program names can be checked.
+    checks = coverage_revisions.verified_checks(
+        {"commit": commit, "backends": rust}, commit
+    )
+    verified = checks.get("probe/", frozenset())
+    profile = _rust_validator(MESH_POINTS_LINES)
+    if profile and all(
+        row.item in verified and replace(row, validation_tool=profile).item in verified
+        for row in rows
+    ):
+        return commit
+    return ""
+
+
+@dataclass(frozen=True)
+class _MatrixChecks(Scan):
+    direct_reports: dict[str, Finding] = field(kw_only=True)
+    recovered_at: dict[str, str] = field(kw_only=True)
+
+    def findings_for(self, managed: dict[str, Issue]) -> list[Finding]:
+        """An older matrix may still carry a failure fixed in the newer rows."""
+        if not self.create_only:
+            return self.findings
+        results = []
+        for finding in self.findings:
+            direct = self.direct_reports.get(finding.key)
+            if direct and (issue := managed.get(direct.key)):
+                # A completed report alone cannot tell us whether this matrix predates the fix.
+                recovered = (
+                    issue.state == "closed"
+                    and issue.reason == "completed"
+                    and LIMITATION not in issue.labels
+                    and self.historical_checkout
+                    and self.recovered_at.get(finding.key) == self.historical_checkout
+                )
+                if (
+                    (issue.state == "open" or recovered)
+                    and LABEL in issue.labels
+                    and issue.title == direct.title
+                    and issue.body.replace("\r\n", "\n").strip() == direct.body.strip()
+                ):
+                    continue
+            results.append(finding)
+        return results
 
 
 def matrix(
@@ -1127,6 +2161,7 @@ def matrix(
     groups: dict[str, list[_Probe]] = defaultdict(list)
     blocked = []
     observed = set()
+    seen = {}
     for cell in report.get("pairs", ()):
         source, target = cell["source"], cell["target"]
         for feature, device in execution_verdicts(cell):
@@ -1155,14 +2190,21 @@ def matrix(
                 reason,
                 source=cell["source"],
                 reference_compiler=feature.get("reference_compiler", ""),
+                mesh_profile=feature.get("rust_profile") == MESH_POINTS_LINES,
             )
+            probe.observe_validator(cell, feature, observed, seen)
+            if profile := missing_derivative_validator(cell, feature):
+                groups[make_key("pair-check", "spirv-val")].append(
+                    probe.missing_draw(profile)
+                )
+                continue
             if tool := timed_out(cell, feature):
                 groups[make_key("pair-check", tool)].append(
-                    replace(probe, check="timeout")
+                    replace(probe, check="timeout", validation_tool=tool)
                 )
                 continue
             if feature["outcome"] in _MEASURED:
-                probe.observe(cell, feature, observed)
+                observed.add(probe.item)
                 if (
                     executing
                     and feature.get("unrun")
@@ -1171,7 +2213,9 @@ def matrix(
                         or (feature["category"], feature["name"]) in other_device
                     )
                 ):
-                    for failure in _missing_checks(feature, probe, observed=observed):
+                    for failure in _missing_checks(
+                        cell, feature, probe, observed=observed
+                    ):
                         if diagnosed and failure.diagnostic in diagnosed:
                             # Do not open another report or infer a matrix recovery from a row.
                             continue
@@ -1179,7 +2223,9 @@ def matrix(
             elif feature["outcome"] == "untested" and (
                 missing := _MISSING.match(reason)
             ):
-                groups[make_key("pair-check", missing[1])].append(probe)
+                groups[make_key("pair-check", missing[1])].append(
+                    probe.validation_gap(feature)
+                )
             elif feature["outcome"] == "untested" and probe.uniform_failure():
                 groups[make_key("pair-check", source, "uniform")].append(
                     replace(probe, check="uniform")
@@ -1187,14 +2233,58 @@ def matrix(
     for failure in _matrix_references(blocked):
         key = make_key("pair-check", failure.checker, "runtime", failure.runtime)
         groups[key].append(failure)
-    return Scan(
+    findings = []
+    direct_reports = {}
+    recovered_at = {}
+    for key, group in sorted(groups.items()):
+        finding = _finding(key, group, repository, set(), observed)
+        # A receipt identifies the exact draw. Reconstruct both direct
+        # directions only when they explain every failure in this group.
+        first = group[0]
+        if all(
+            p.shared_reference
+            and _mesh_reference(p)
+            and p.diagnostic == first.diagnostic
+            for p in group
+        ):
+            rows = [
+                replace(
+                    first,
+                    language=first.source,
+                    source="",
+                    direction=direction,
+                    shared_reference=False,
+                )
+                for direction in ("input", "output")
+            ]
+            direct = make_key("probe", first.source, "runtime", first.runtime)
+            direct_reports[key] = _report(direct, rows, repository, set(), set())
+            if revision := _mesh_recovery(report, rows):
+                recovered_at[key] = revision
+        # The old key belongs to the target. Adopt an untouched report
+        # only if its exact browser failures recur and the target needs
+        # no separate report. Historical scans can omit compiler failures.
+        prior = [
+            replace(p, shared_reference=False)
+            for p in group
+            if p.source == "webgl" and p.shared_reference
+        ]
+        if prior:
+            old = make_key("pair-check", prior[0].language, "runtime", prior[0].runtime)
+            if old not in groups:
+                previous = (_report(old, prior, repository, set(), observed),)
+                independent = finding.independent
+                if independent:
+                    independent = replace(independent, previous=previous)
+                finding = replace(finding, previous=previous, independent=independent)
+        findings.append(finding)
+    return _MatrixChecks(
         "matrix probe checks",
-        [
-            _finding(key, probes, repository, set(), observed)
-            for key, probes in sorted(groups.items())
-        ],
+        findings,
         ("pair-check/",),
         "Every affected language pair now has a verdict for these probes.",
+        direct_reports=direct_reports,
+        recovered_at=recovered_at,
         commit=(report.get("matrix", report) or {}).get("commit") or "",
         observed=observations(observed),
     )

@@ -1,4 +1,0 @@
-- CUDA to Metal: two kernels can give the same name to a buffer that one writes and the other only reads. Before, the write was refused as one into read-only memory.
-- HIP to Metal: functions that hand out `__shared__` arrays through `int**` parameters translate, as CUDA's do.
-- Metal output takes the address of a vector's component through the vector, `(device float*)&v + 2`, since Metal has no `&v.z`.
-- Metal output gives `min(a + b, c)` of a signed and an unsigned operand one type. Metal refused the call as ambiguous.

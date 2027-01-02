@@ -68,18 +68,19 @@ def test_vulkan_graphics_pipeline_rejection_is_a_driver_failure(tmp_path, monkey
         )
 
 
-def _module(root, name, source):
+def _module(root, name, source, *, environment="vulkan1.1", entry="main"):
     path = root / name
     path.write_text(source)
     binary = root / (name + ".spv")
+    flags = ["--source-entrypoint", "main", "-e", entry] if entry != "main" else []
     for tool, args in (
-        ("glslangValidator", ["-V", path, "-o", binary]),
+        ("glslangValidator", ["-V", *flags, path, "-o", binary]),
         ("spirv-val", [binary]),
     ):
         compiler = toolchains.tool(tool)
         if not compiler.available:
             pytest.skip(compiler.reason)
-        result = process.run([*compiler.command, "--target-env", "vulkan1.1", *args])
+        result = process.run([*compiler.command, "--target-env", environment, *args])
         assert result.status == "accepted", result.log
     return binary
 
@@ -270,6 +271,32 @@ def test_point_draw_requires_one_color_and_no_depth(colors, depth, point):
         native.execute_vulkan_draw({"colors": colors, "depth": depth, "point": point})
 
 
+def test_missing_helper_query_feature_does_not_fall_back_to_a_plain_draw(
+    tmp_path, monkeypatch
+):
+    def unsupported(command, **kwargs):
+        assert command[1] == "--draw-helper"
+        return process.CommandResult(
+            tuple(command),
+            "rejected",
+            3,
+            "unavailable the device cannot query fragment helper invocations through Vulkan 1.3",
+        )
+
+    monkeypatch.setattr(native, "run", unsupported)
+    with pytest.raises(native.RuntimeUnavailable, match="helper invocations"):
+        native.execute_vulkan_draw(
+            dict(
+                directory=tmp_path,
+                vertex="v.spv",
+                binary="f.spv",
+                entry="main",
+                colors=1,
+                route="helper-invocation",
+            )
+        )
+
+
 def test_unsupported_point_size_cannot_fall_back_to_a_triangle(tmp_path, monkeypatch):
     def unsupported(command, **kwargs):
         assert command[1] == "--draw-point"
@@ -441,7 +468,8 @@ void main() {{
     ],
 )
 @pytest.mark.parametrize(
-    "route", ["layer", "viewport-index", "view-index", "stencil-export"]
+    "route",
+    ["layer", "viewport-index", "view-index", "stencil-export", "helper-invocation"],
 )
 def test_unsupported_routing_combinations_never_reach_the_device(changes, route):
     with pytest.raises(ValueError, match="layer or viewport"):

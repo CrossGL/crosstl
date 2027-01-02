@@ -21,6 +21,7 @@ from ..ast import (
 from ..refusals import MetalRefusal
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..semantics.declared_types import declared_type_names
+from ..semantics.host_found_functions import HOST_FUNCTION_ATTRIBUTES
 from ..semantics.narrowing_constructors import select_narrowing_constructor_components
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
@@ -31,7 +32,7 @@ from ..validation import (
     collect_cbuffer_member_global_conflicts,
     collect_duplicate_cbuffer_names,
 )
-from .array_utils import format_c_style_array_declaration, split_array_type_suffix
+from .array_utils import format_c_style_array_declaration
 from .barrier_peephole import merge_adjacent_metal_barriers
 from .call_graph import validate_recursion_free
 from .entry_selection import entry_function_names, entry_type_references
@@ -57,6 +58,7 @@ from .metal_fragment_interlock import (
     lower_metal_fragment_interlocks,
 )
 from .metal_geometry_stages import lower_metal_geometry
+from .metal_hlsl_functions import MetalHlslFunctionMixin
 from .metal_interpolation_qualifiers import metal_interpolation_qualifier
 from .metal_invariant_position import metal_invariant_attribute_suffix
 from .metal_keyword_identifiers import (
@@ -65,6 +67,8 @@ from .metal_keyword_identifiers import (
 )
 from .metal_library_functions import rename_msl_library_functions
 from .metal_namespace_names import rename_metal_namespace_names
+from .metal_narrow_color_outputs import widen_metal_color_outputs
+from .metal_narrow_vectors import NARROW_COMPONENTS
 from .metal_post_tessellation import lower_metal_post_tessellation
 from .metal_ray_pipeline import is_native_ray_struct, lower_metal_ray_pipeline
 from .metal_reported_hits import lower_metal_reported_hits
@@ -106,6 +110,24 @@ from .written_function_names import (
     refuse_written_foreign_calls,
 )
 from .written_type_names import refuse_written_foreign_types
+
+_TYPE_WORD = re.compile(r"[A-Za-z0-9_]+")
+
+
+def _structs_in_types(type_texts, struct_names):
+    """Find ordinary names together and preserve full spellings such as A::B."""
+    if not type_texts:
+        return set()
+    # Digits belong to the word even at its start. Keep the same ASCII
+    # boundaries for compound declarations and names outside that alphabet.
+    referenced = {word for text in type_texts for word in _TYPE_WORD.findall(text)}
+    referenced.intersection_update(struct_names)
+    for name in struct_names:
+        if not _TYPE_WORD.fullmatch(name):
+            pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+            if any(pattern.search(text) for text in type_texts):
+                referenced.add(name)
+    return referenced
 
 
 def _variant_paths(declaration):
@@ -292,6 +314,7 @@ class MetalProgramEntryMixin:
 
     def entry_struct_references(self, root, struct_names, enum_owners):
         references = set()
+        type_texts = set()
         type_attributes = (
             "return_type",
             "param_type",
@@ -319,20 +342,10 @@ class MetalProgramEntryMixin:
                     type_text = self.type_name_string(type_value)
                 except (AttributeError, TypeError, ValueError):
                     type_text = str(type_value)
-                for name in struct_names:
-                    if re.search(
-                        rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])",
-                        str(type_text),
-                    ):
-                        references.add(name)
+                type_texts.add(str(type_text))
             for inherited in getattr(node, "inheritance", []) or []:
-                inherited_text = str(inherited)
-                for name in struct_names:
-                    if re.search(
-                        rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])",
-                        inherited_text,
-                    ):
-                        references.add(name)
+                type_texts.add(str(inherited))
+        references.update(_structs_in_types(type_texts, struct_names))
         return references
 
     def entry_ast_nodes(self, root):
@@ -416,6 +429,7 @@ class MetalProgramEntryMixin:
 
     def render_checked_program(self, ast, target_stage=None):
         """Render the program and refuse the types the Metal language does not have."""
+        source = ast
         ast = assign_generic_pointer_spaces(
             ast, self.refuse_lowering, typed_pointers=True
         )
@@ -423,7 +437,10 @@ class MetalProgramEntryMixin:
         self.written_foreign_type_names = set()
         self.metal_safe_math = metal_safe_math_requested(ast)
         try:
-            output = self.render_program(ast, target_stage)
+            if ast is source:
+                output = self.render_program(ast, target_stage)
+            else:
+                output = self._render_pointer_copy(ast, target_stage)
             refuse_written_foreign_types(
                 output, self.written_foreign_type_names, "Metal"
             )
@@ -445,7 +462,25 @@ class MetalProgramEntryMixin:
         self.refusals.record(reason)
         return fallback
 
-    def rewrite_rendered_program(self, ast, target_stage):
+    def _rename_metal_identifiers(self, program):
+        rename = self.rename_metal_reserved_program_identifiers
+        # A custom rewrite may replace functions without replacing the root.
+        builtin = (
+            getattr(rename, "__func__", None)
+            is MetalHlslFunctionMixin.rename_metal_reserved_program_identifiers
+        )
+        functions = [] if builtin else None
+        ast = rename_metal_keyword_members(program, functions=functions)
+        original = rename(ast)
+        ast = rename_msl_library_functions(original)
+        ast = rename_metal_namespace_names(ast, in_place=ast is not original)
+        # The member search can stop early on a keyword. Only an unchanged
+        # tree has the complete list of its original functions.
+        return rename_metal_keyword_parameters(
+            ast, functions=functions if ast is program else None
+        )
+
+    def rewrite_rendered_program(self, ast, target_stage, *, private_copy=None):
         """The program ``render_program`` renders, with the Metal rewrites applied, and its stage."""
         target_stage = requested_stage_name(target_stage)
         ast = lower_metal_ray_pipeline(ast, self)
@@ -466,17 +501,18 @@ class MetalProgramEntryMixin:
         ast, target_stage = lower_metal_geometry(ast, self, target_stage)
         self.validate_supported_stage_types(ast, target_stage)
         ast = lower_metal_fragment_interlocks(ast)
-        ast = rename_metal_keyword_members(ast)
-        ast = self.rename_metal_reserved_program_identifiers(ast)
-        original = ast
-        ast = rename_msl_library_functions(ast)
-        ast = rename_metal_namespace_names(ast, in_place=ast is not original)
-        ast = rename_metal_keyword_parameters(ast)
+        ast = self._rename_metal_identifiers(ast)
         ast = lower_metal_post_tessellation(ast, self)
-        ast = assign_metal_argument_tables(ast, self)
-        ast = rename_metal_shadowing_declarations(ast, self)
+        # Intermediate rewrites can replace the root and share parts of the input.
+        # Only reuse the exact pointer copy or a fresh copy made for the tables.
+        original = ast
+        ast = assign_metal_argument_tables(ast, self, in_place=ast is private_copy)
+        ast = rename_metal_shadowing_declarations(
+            ast, self, in_place=ast is private_copy or ast is not original
+        )
         refuse_unbound_metal_vertex_inputs(ast, self)
         ast = split_metal_stage_input_builtins(ast, self)
+        ast = widen_metal_color_outputs(ast)
         ast = lower_metal_helper_invocation_reads(ast, self.refuse_lowering)
         ast = offset_metal_draw_base_indices(ast, self)
         ast = lower_metal_reported_hits(ast, self.refuse_lowering)
@@ -627,7 +663,6 @@ class MetalProgramEntryMixin:
                         name,
                         specialization_id,
                         value_code,
-                        self.metal_native_narrow_bitcast_storage_type(const_type),
                     )
                     continue
                 self.refuse_lowering(refusal)
@@ -661,9 +696,7 @@ class MetalProgramEntryMixin:
             var_type = getattr(node, "var_type", getattr(node, "vtype", "float"))
             self.validate_metal_function_constant_type(node, var_type)
             # The host gives the constant a value of the declared type, which Metal compares with this one.
-            mapped_type = self.metal_native_narrow_bitcast_storage_type(
-                var_type
-            ) or self.map_type(var_type)
+            mapped_type = self.map_type(var_type)
             initial_value = getattr(node, "initial_value", None)
             if initial_value is not None:
                 self.refuse_lowering(
@@ -806,6 +839,7 @@ class MetalProgramEntryMixin:
             "uint64_t",
             "float",
             "half",
+            *NARROW_COMPONENTS,
         }
         if mapped_type in scalar_types:
             return True
@@ -830,6 +864,19 @@ class MetalProgramEntryMixin:
             "static",
             "volatile",
         }
+
+    def metal_plain_function_head(self, func, return_type, name, parameters):
+        """``func``, which is no shader stage, up to its body or semicolon.
+
+        ``[[visible]]`` and ``[[stitchable]]`` let the host find the function (Metal Shading Language, sections 5.1.4
+        and 5.1.5). They stand before the return type.
+        """
+        semantic = self.semantic_from_node(func)
+        if str(semantic) in HOST_FUNCTION_ATTRIBUTES:
+            return f"[[{semantic}]] {return_type} {name}({parameters})"
+        attribute = self.map_non_stage_function_semantic(semantic)
+        prefix = self.metal_function_linkage_prefix(func)
+        return f"{prefix}{return_type} {name}({parameters}){attribute}"
 
     def metal_function_linkage_prefix(self, func):
         qualifiers = set(getattr(func, "qualifiers", ()) or ())
@@ -1111,10 +1158,12 @@ class MetalProgramEntryMixin:
         return self.METAL_INTERPOLATION_ATTRIBUTES.get(normalized)
 
     def metal_interpolation_attribute_suffix(self, node):
-        # The stage-value attributes that follow the semantic: interpolation, then invariance.
-        return self.metal_interpolation_only_suffix(
-            node
-        ) + metal_invariant_attribute_suffix(self, node)
+        # The attributes that follow a member's semantic: interpolation, invariance and the constant it is there with.
+        return (
+            self.metal_interpolation_only_suffix(node)
+            + metal_invariant_attribute_suffix(self, node)
+            + self.metal_conditional_resource_attribute(node)
+        )
 
     def metal_interpolation_only_suffix(self, node):
         # The mode and sampling attributes combine into one Metal attribute (metal_interpolation_qualifiers.py).
@@ -1386,19 +1435,13 @@ class MetalProgramEntryMixin:
         code = f"struct {name} {{\n"
         dependencies = set()
         for field_name, field_type in fields:
-            mapped_type = self.metal_struct_storage_type(field_type)
+            mapped_type = self.map_type(field_type)
             declaration = format_c_style_array_declaration(mapped_type, field_name)
             code += f"    {declaration};\n"
             dependencies.update(self.metal_struct_type_dependencies(mapped_type))
         code += "};\n\n"
         dependencies.discard(name)
         return {"name": name, "dependencies": dependencies, "code": code}
-
-    def metal_struct_storage_type(self, value_type):
-        """Keep declared integer widths in aggregate storage, not arithmetic."""
-        base, suffix = split_array_type_suffix(self.type_name_string(value_type))
-        native = self.metal_native_narrow_bitcast_storage_type(base)
-        return native + suffix if native is not None else self.map_type(value_type)
 
     METAL_CONVERSION_RECEIVER_RE = re.compile(
         r"(?P<struct>[A-Za-z_][A-Za-z0-9_]*?)__operator_bool"

@@ -332,6 +332,7 @@ def _run_reduction(tmp_path, value_type, *, observe_width):
             words,
             expected,
             value_type=value_type,
+            observe_input=True,
             workgroup_size=(GROUP_SIZE, 1, 1),
             workgroup_count=(GROUPS, 1, 1),
             module_compiler=lambda *_args, **_kwargs: (artifact, module),

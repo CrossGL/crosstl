@@ -1,1 +1,0 @@
-- GLSL output: a function of a stage that changes the texels of an image it is given (`imageAtomicMax(q, p, 7u)` on a parameter `q`) translates, as do functions whose names start with underscores and image parameters that share a name with another image of the program.

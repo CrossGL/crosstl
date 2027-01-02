@@ -21,12 +21,13 @@ the name into their output.
 from __future__ import annotations
 
 from collections import deque
+from typing import NamedTuple
 
 from .. import ast as A
 from .builtin_stages import _KNOWN_STAGES, _stage_name, _where, builtin_stage_rule
 from .builtin_values import _INPUT, _OUTPUT, BuiltinValueUnsupportedError, _stages
 from .hub_types import call_name
-from .rewrite import child_slot_list, get_child
+from .rewrite import child_values
 
 __all__ = ["refuse_misplaced_builtin_identifiers"]
 
@@ -46,44 +47,40 @@ def _named_rule(name, rule):
 
 
 def _walk(node, seen):
-    """Every node under ``node`` not in ``seen``, each once, parents first and children in order.
-
-    The walk keeps the slots still to visit on a stack and reads each when it reaches it, as a recursive walk does;
-    a recursive generator would pass every node through one frame per level of nesting.
-    """
-    if not isinstance(node, A.ASTNode) or id(node) in seen:
-        return
-    seen.add(id(node))
-    yield node
-    pending = [(node, field, key) for field, key in child_slot_list(node)]
-    pending.reverse()
-    pop = pending.pop
-    extend = pending.extend
-    node_type = A.ASTNode
-    while pending:
-        parent, field, key = pop()
-        child = get_child(parent, field, key)
-        if not isinstance(child, node_type) or id(child) in seen:
+    """Read a function body in source order so the first diagnostic stays stable."""
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, A.ASTNode) or id(node) in seen:
             continue
-        seen.add(id(child))
-        yield child
-        slots = child_slot_list(child)
-        if slots:
-            children = [(child, slot_field, slot_key) for slot_field, slot_key in slots]
-            children.reverse()
-            extend(children)
+        seen.add(id(node))
+        yield node
+        stack.extend(reversed(child_values(node)))
 
 
-def _nodes(function):
-    return list(_walk(getattr(function, "body", None), set()))
+class _FunctionUses(NamedTuple):
+    calls: list[str]
+    identifiers: list[str]
 
 
-def _declared(function, nodes):
-    names = {
+def _function_uses(function):
+    """Collect calls and candidate built-ins once, before resolving either against a stage."""
+    declared = {
         getattr(p, "name", None) for p in getattr(function, "parameters", None) or []
     }
-    names.update(node.name for node in nodes if isinstance(node, A.VariableNode))
-    return names
+    calls = []
+    identifiers = []
+    for node in _walk(getattr(function, "body", None), set()):
+        if isinstance(node, A.FunctionCallNode):
+            name = call_name(node)
+            if name:
+                calls.append(name)
+        elif isinstance(node, A.VariableNode):
+            declared.add(node.name)
+        elif isinstance(node, A.IdentifierNode):
+            if str(node.name or "").lower().startswith("gl_"):
+                identifiers.append(node.name)
+    return _FunctionUses(calls, [name for name in identifiers if name not in declared])
 
 
 def _program_names(program, stages):
@@ -93,8 +90,10 @@ def _program_names(program, stages):
     return names
 
 
-def _stage_functions(stage, program_functions):
+def _stage_functions(stage, program_functions, uses=None):
     """The stage's entry point and local functions, then the program functions they reach through calls."""
+    if uses is None:
+        uses = {}
     entry = getattr(stage, "entry_point", None)
     local = [f for f in getattr(stage, "local_functions", None) or [] if f is not entry]
     functions = ([entry] if entry is not None else []) + local
@@ -103,12 +102,11 @@ def _stage_functions(stage, program_functions):
     visited = {id(f) for f in functions}
     while queue:
         function = queue.popleft()
+        if id(function) not in uses:
+            uses[id(function)] = _function_uses(function)
         reached.append(function)
-        for node in _nodes(function):
-            if not isinstance(node, A.FunctionCallNode):
-                continue
-            name = call_name(node)
-            if not name or name in local_names:
+        for name in uses[id(function)].calls:
+            if name in local_names:
                 continue
             for callee in program_functions.get(name, ()):
                 if id(callee) not in visited:
@@ -117,7 +115,7 @@ def _stage_functions(stage, program_functions):
     return reached
 
 
-def refuse_misplaced_builtin_identifiers(program, target) -> int:
+def refuse_misplaced_builtin_identifiers(program, target, *, _uses=None) -> int:
     """Refuse built-in variables named in a stage GLSL does not declare them in; returns how many were checked.
 
     Raises :class:`~.builtin_values.BuiltinValueUnsupportedError` for the first misplaced built-in.
@@ -131,27 +129,27 @@ def refuse_misplaced_builtin_identifiers(program, target) -> int:
         program_functions.setdefault(getattr(function, "name", None), []).append(
             function
         )
+    # A helper can be reached by many entry points. Keep only its stage-independent facts.
+    uses = {} if _uses is None else _uses
     checked = 0
     for stage in stages:
         stage_name = _stage_name(getattr(stage, "stage", None))
         if stage_name not in _KNOWN_STAGES:
             continue
-        for function in _stage_functions(stage, program_functions):
-            nodes = _nodes(function)
-            declared = program_names | _declared(function, nodes)
-            for node in nodes:
-                if not isinstance(node, A.IdentifierNode) or node.name in declared:
+        for function in _stage_functions(stage, program_functions, uses):
+            for name in uses[id(function)].identifiers:
+                if name in program_names:
                     continue
-                rule = builtin_stage_rule(node.name)
-                if rule is None or not node.name.lower().startswith("gl_"):
+                rule = builtin_stage_rule(name)
+                if rule is None:
                     continue
-                rule = _named_rule(node.name, rule)
+                rule = _named_rule(name, rule)
                 checked += 1
                 if stage_name in rule[_INPUT] or stage_name in rule[_OUTPUT]:
                     continue
                 raise BuiltinValueUnsupportedError(
-                    f"{node.name} in '{getattr(function, 'name', '')}' of the {stage_name} stage is not "
-                    f"a {stage_name} built-in in GLSL; {_where(node.name, rule)} (GLSL 4.60 section 7.1)",
+                    f"{name} in '{getattr(function, 'name', '')}' of the {stage_name} stage is not "
+                    f"a {stage_name} built-in in GLSL; {_where(name, rule)} (GLSL 4.60 section 7.1)",
                     str(target or ""),
                 )
     return checked

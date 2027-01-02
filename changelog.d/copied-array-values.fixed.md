@@ -1,2 +1,0 @@
-- Metal, CUDA and HIP output copy an array out of a function's result, `a = f(x).cells`, and through an index with effects, `rows[i++].cells = a`. OpenCL C output evaluated such an index once for each element.
-- Metal output accepts a texture bias or level read through a pointer, `bias(*(p + 2))`.

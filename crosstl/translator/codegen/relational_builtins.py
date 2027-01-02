@@ -5,7 +5,7 @@ CrossGL's relational and equality operators are componentwise on vectors (ADR 00
 accepts GLSL 4.60 section 8.7's ``lessThan``, ``lessThanEqual``, ``greaterThan``, ``greaterThanEqual``, ``equal``,
 ``notEqual`` and ``not``.  Those names exist only in GLSL; every other emitter calls :func:`lower_relational_builtins`
 first, which rewrites them into the operators they are defined as.  A user function of the same name is left alone,
-and so is a call with the wrong number of arguments, which the emitter then refuses as an unknown call.
+as is a call with the wrong number of arguments. CrossGL checks argument counts before lowering.
 
 The GLSL emitter goes the other way: :func:`glsl_vector_logical_not` spells a componentwise ``!`` as ``not``.  MSL
 and WGSL take ``!`` only on bool operands, so :func:`metal_logical_not_operand` and :func:`wgsl_logical_not_operand`
@@ -32,8 +32,12 @@ RELATIONAL_BUILTIN_OPERATORS = {
 LOGICAL_NOT_BUILTIN = "not"
 
 
-def lower_relational_builtins(program):
-    """Rewrite GLSL relational built-in calls in ``program`` into CrossGL operators, in place; return the count."""
+def lower_relational_builtins(program, *, selected=None):
+    """Rewrite relational calls as operators and return the number replaced.
+
+    The CrossGL checker can select individual calls that cannot use a
+    target's vector-only overloads. Other calls keep their original spelling.
+    """
     if program is None:
         return 0
     user_functions = {
@@ -46,12 +50,13 @@ def lower_relational_builtins(program):
     }
     if not lowered:
         return 0
-    return _RelationalBuiltinLowering(lowered).visit_children(program)
+    return _RelationalBuiltinLowering(lowered, selected).visit_children(program)
 
 
 class _RelationalBuiltinLowering:
-    def __init__(self, names):
+    def __init__(self, names, selected):
         self.names = names
+        self.selected = selected
         self.visited = set()
 
     def visit_children(self, node):
@@ -70,6 +75,8 @@ class _RelationalBuiltinLowering:
 
     def rewrite(self, node):
         if not isinstance(node, A.FunctionCallNode):
+            return node
+        if self.selected is not None and node not in self.selected:
             return node
         name = call_name(node)
         if name not in self.names or getattr(node, "generic_args", None):

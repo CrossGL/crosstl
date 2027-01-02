@@ -13,7 +13,9 @@ these scans treat strings exactly as the scans they replaced did.
 import re
 from bisect import bisect_left
 from functools import lru_cache
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Sequence, Set, Tuple
+
+from .name_patterns import identifier_branches
 
 ReadString = Callable[[str, int], Tuple[str, int]]
 
@@ -383,37 +385,71 @@ def brace_block_spans(source: str, read_string: ReadString) -> List[Tuple[int, i
     return spans
 
 
-# ``<type> [const|volatile]... [*&] <name>`` before a declarator delimiter. ``type`` is a whole identifier, so a
-# declaration of one type name can never start inside a declaration of another (the name that ends a match is
-# followed by a delimiter, not by the identifier a declaration needs): one scan finds what a scan per type name
-# finds.
-_NAMED_TYPE_DECLARATION = re.compile(
-    r"\b(?P<type>[A-Za-z_]\w*)\b"
+def declaration_matches(
+    pattern: "re.Pattern[str]", code: str, excluded_spans: Sequence[Tuple[int, int]]
+) -> Iterator["re.Match[str]"]:
+    """Skip the interiors of excluded braced bodies when scanning declarations.
+
+    The patterns used here cannot consume a brace. Keep the opening brace
+    visible to a lookahead, as in ``float x{0}``, and scan in the original
+    string so offsets and lookbehinds after the closing brace stay intact.
+    Other exclusions still need the caller's check on each match position.
+    """
+    start = 0
+    for left, right in sorted(excluded_spans):
+        if (
+            0 < left < right < len(code)
+            and code[left - 1] == "{"
+            and code[right] == "}"
+        ):
+            if start < left:
+                yield from pattern.finditer(code, start, left)
+            start = max(start, right)
+    yield from pattern.finditer(code, start)
+
+
+# A declarator ends at punctuation, so its variable name cannot in turn
+# start a declaration. Only "const" or "volatile" can intervene as words
+# between the type and the variable name.
+_DECLARATOR = (
     r"(?:\s+(?:const|volatile)\b)*\s*"
     r"(?P<indirection>[*&]+)?\s*"
     r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
     r"(?=[;,)=\[{(])"
 )
+_NAMED_TYPE_DECLARATION = re.compile(r"\b(?P<type>[A-Za-z_]\w*)\b" + _DECLARATOR)
 _PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
 def _named_type_declaration_pattern(type_name: str) -> "re.Pattern[str]":
-    return re.compile(
-        rf"\b{re.escape(type_name)}\b"
-        r"(?:\s+(?:const|volatile)\b)*\s*"
-        r"(?P<indirection>[*&]+)?\s*"
-        r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
-        r"(?=[;,)=\[{(])"
-    )
+    return re.compile(rf"\b{re.escape(type_name)}\b" + _DECLARATOR)
+
+
+def _declarations_of(code: str, names: Set[str]) -> "re.Pattern[str]":
+    # A small set with a few initials lets the regex engine skip most
+    # of a large source before it needs to try the declarator pattern.
+    # Keep the first match of the general scan when a requested name
+    # could be a qualifier in an unrelated declaration.
+    if (
+        len(code) < 65_536
+        or len(names) > 64
+        or len({name[0] for name in names}) > 16
+        or "const" in names
+        or "volatile" in names
+        or sum(map(len, names)) > 1024
+    ):
+        return _NAMED_TYPE_DECLARATION
+    return re.compile(rf"(?P<type>{identifier_branches(sorted(names))})" + _DECLARATOR)
 
 
 def find_named_type_declarations(
-    code: str, type_names
+    code: str, type_names, excluded_spans=()
 ) -> List[Tuple[str, "re.Match[str]"]]:
     """Return ``(type name, match)`` for each declaration of a variable of one of ``type_names``, by position.
 
     A match has the groups ``indirection`` (``*``/``&`` characters, or ``None``) and ``name``. Each type name
-    is matched as a whole word; the result is what a separate scan per type name, merged by position, gives.
+    is matched as a whole word. The caller may supply spans it will discard, so whole bodies can be
+    skipped here. It still checks every match against all exclusions, including partial declarations.
     """
     names = set(type_names)
     if not names:
@@ -421,7 +457,9 @@ def find_named_type_declarations(
     if all(_PLAIN_IDENTIFIER.fullmatch(name) for name in names):
         return [
             (match.group("type"), match)
-            for match in _NAMED_TYPE_DECLARATION.finditer(code)
+            for match in declaration_matches(
+                _declarations_of(code, names), code, excluded_spans
+            )
             if match.group("type") in names
         ]
     found = [

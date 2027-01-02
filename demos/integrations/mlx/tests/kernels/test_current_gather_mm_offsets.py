@@ -397,13 +397,13 @@ def test_current_mlx_gather_mm_offsets_native_parity(
             check_generated_artifact(
                 artifact, sha256=record["sha256"], size_bytes=record["sizeBytes"]
             )
-            execution = artifact.get("execution")
-            if target == "metal":
-                # Metal selects the threadgroup size when the kernel is dispatched.
-                assert execution is None
-            else:
-                assert execution["workgroupSize"] == list(WORKGROUP_SIZE)
-                assert execution["sourceEntryPoints"] == [ENTRY]
+            execution = artifact["execution"]
+            assert execution["workgroupSize"] == list(WORKGROUP_SIZE)
+            assert execution["sourceEntryPoints"] == [ENTRY]
+            assert execution["provenance"] == {
+                "kind": "project-config",
+                "path": "project.workgroup_size",
+            }
             generated = root / artifact["path"]
             text = generated.read_text(encoding="utf-8")
             assert "unsupported" not in text
@@ -412,6 +412,10 @@ def test_current_mlx_gather_mm_offsets_native_parity(
             else:
                 _validate_generated_artifact(generated, work, target)
             descriptor, package = _prepare_native_package(translation, work)
+            if target == "metal":
+                assert descriptor["entryPoint"]["executionConfig"] == {
+                    "workgroupSize": list(WORKGROUP_SIZE)
+                }
             executor = _executor(target)
             evidence = []
             try:

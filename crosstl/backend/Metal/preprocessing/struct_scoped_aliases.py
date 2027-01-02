@@ -13,10 +13,10 @@ from typing import (
 )
 
 from ..aggregate_layouts import without_functions
-from ..name_patterns import any_name
+from ..name_patterns import TYPEDEF_PREFIX, USING_PREFIX, any_name
 from ..pattern_cache import pattern as _cached_pattern
 from ..qualified_alias_rules import QualifiedAliasRules
-from ..source_analysis_cache import memoized
+from ..source_analysis_cache import FRAGMENT_LENGTH_LIMIT, memoized
 from ..struct_head_specifiers import (
     alignment_is_natural,
     skip_struct_head_specifiers,
@@ -57,6 +57,17 @@ class MetalStructScopedAliasMixin:
             lambda: tuple(self._scan_concrete_struct_definitions(code)),
         )
 
+    def _previous_structs(
+        self, code: str
+    ) -> Tuple[str, Dict[int, _MetalStructDefinition]]:
+        """Index one already cached translation unit while materializing the next."""
+        if len(code) >= FRAGMENT_LENGTH_LIMIT:
+            for source, analysis in self._source_analysis_cache.recent_sources():
+                definitions = analysis.values.get("concrete_struct_definitions")
+                if definitions:
+                    return source, {item.span[0]: item for item in definitions}
+        return "", {}
+
     def _scan_concrete_struct_definitions(
         self, code: str
     ) -> List[_MetalStructDefinition]:
@@ -71,6 +82,7 @@ class MetalStructScopedAliasMixin:
         namespace_spans = self._find_namespace_spans(code)
         definitions: List[_MetalStructDefinition] = []
         enclosing: List[_MetalStructDefinition] = []
+        previous, by_start = self._previous_structs(code)
         for match in re.finditer(r"\b(?P<aggregate_kind>struct|class|union)\s+", code):
             start = match.start()
             if self._containing_span(start, template_spans) is not None:
@@ -108,7 +120,6 @@ class MetalStructScopedAliasMixin:
             if trailing != -1 and code[body_end_after:trailing].strip() == "":
                 span_end = trailing + 1
 
-            body = code[body_start + 1 : body_end_after - 1]
             # Declarations arrive in source order. A scope that has closed
             # cannot enclose this definition or any of the following ones.
             enclosing = [owner for owner in enclosing if start < owner.span[1]]
@@ -123,6 +134,20 @@ class MetalStructScopedAliasMixin:
                 if parent is not None and parent.qualified_name
                 else f"{namespace}::{name}" if namespace else name
             )
+            # Members carry absolute positions. Reuse them only when both
+            # the entire declaration and its enclosing name still match.
+            prior = by_start.get(start)
+            if (
+                prior is not None
+                and prior.span[1] == span_end
+                and prior.qualified_name == qualified_name
+                and code.startswith(previous[start:span_end], start)
+            ):
+                definitions.append(prior)
+                enclosing.append(prior)
+                continue
+
+            body = code[body_start + 1 : body_end_after - 1]
             member_prototype_names: Set[str] = set()
             (
                 data_member_names,
@@ -347,7 +372,7 @@ class MetalStructScopedAliasMixin:
             if preserve_formatting
             else self._normalize_template_argument_text(type_text)
         )
-        if not text or not templates:
+        if not templates or "<" not in text:
             return text
 
         owner_names = {struct.qualified_name or struct.name}
@@ -455,12 +480,16 @@ class MetalStructScopedAliasMixin:
             aliases = any_name(sorted(struct.type_aliases, key=len, reverse=True))
             pattern = re.compile(rf"(?<![A-Za-z0-9_:.])(?P<alias>{aliases})(?=\s*::)")
             members = [*struct.methods, *struct.template_methods, *struct.constructors]
-            constants = self._resolved_static_data_member_initializers(struct)
+            constants = None
             for member in members:
                 if member.span is None:
                     continue
                 start, end = member.span
+                if code.find("::", start, end) < 0:
+                    continue
                 body = code[start:end]
+                if pattern.search(body) is None:
+                    continue
                 ignored = self._find_comment_and_literal_spans(body)
                 local_aliases = self._local_type_alias_shadow_scopes(body)
                 local_bindings = self._collect_local_type_alias_bindings(
@@ -489,6 +518,11 @@ class MetalStructScopedAliasMixin:
                     target = self._canonicalize_struct_scoped_type(
                         target, struct, structs_by_name, excluded_aliases=shadowed
                     )
+                    # Only a resolved alias can depend on constants of this owner.
+                    if constants is None:
+                        constants = self._resolved_static_data_member_initializers(
+                            struct
+                        )
                     target = self._substitute_template_argument_static_constants(
                         target, constants
                     )
@@ -562,16 +596,20 @@ class MetalStructScopedAliasMixin:
             text,
             known_structs.values(),
         )
+        if not text or not struct.type_aliases:
+            return text
+        text = re.sub(r"\btypename\s+", "", text)
+        text = re.sub(r"::template\s+", "::", text)
+        # Every local substitution needs a spelled alias. A qualified name
+        # can still expose another owner's alias template in the final pass.
+        if "::" not in text and not any(alias in text for alias in struct.type_aliases):
+            return self._normalize_template_argument_text(text)
         all_type_aliases = dict(struct.type_aliases)
         type_aliases = {
             alias: target
             for alias, target in all_type_aliases.items()
             if alias not in (excluded_aliases or set())
         }
-        if not text or not all_type_aliases:
-            return text
-        text = re.sub(r"\btypename\s+", "", text)
-        text = re.sub(r"::template\s+", "::", text)
         owner_names = {struct.name}
         materialized_owner = self._materialized_struct_specializations.get(struct.name)
         if materialized_owner is not None:
@@ -702,11 +740,13 @@ class MetalStructScopedAliasMixin:
         for keyword, pattern in (
             (
                 "using",
-                r"\busing\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*(?P<target>[^;{}]+?)\s*;",
+                USING_PREFIX
+                + r"\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*(?P<target>[^;{}]+?)\s*;",
             ),
             (
                 "typedef",
-                r"\btypedef\s+(?P<target>[^;{}]+?)\s+(?P<alias>[A-Za-z_]\w*)\s*;",
+                TYPEDEF_PREFIX
+                + r"\s+(?P<target>[^;{}]+?)\s+(?P<alias>[A-Za-z_]\w*)\s*;",
             ),
         ):
             if keyword in code:

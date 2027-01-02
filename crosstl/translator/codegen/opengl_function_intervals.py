@@ -650,6 +650,8 @@ class OpenGLFunctionIntervalMixin:
                     )
                 )
 
+        entry_ids = {id(function) for _stage, function, _execution in entries}
+
         def scan_function(func, aliases):
             # A resource-specialized caller may have inherited plans when its
             # source function was deep-copied.  Only plans proved while scanning
@@ -666,6 +668,8 @@ class OpenGLFunctionIntervalMixin:
             self.glsl_scalar_array_view_locals(func, lexical=lexical_bindings)
             self.annotate_glsl_control_flow_intervals(func, lexical=lexical_bindings)
             aliases = self.glsl_function_resource_pointer_aliases(func, aliases)
+            if id(func) in entry_ids:
+                aliases = {**aliases, **self.glsl_entry_image_aliases(func)}
             self.prepare_glsl_storage_pointer_array_aliases(func, aliases)
             self.prepare_glsl_deferred_storage_pointer_aliases(func, aliases)
             specialized_workgroup_parameters = set(

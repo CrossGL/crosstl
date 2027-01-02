@@ -25,15 +25,16 @@ from ..forwarding_reference_accessors import (
 from ..function_parameter_lists import parameter_list_start
 from ..library_arrays import names_subscripted_storage
 from ..method_arity import named_parameter_arguments
+from ..name_patterns import TYPEDEF_PREFIX, USING_PREFIX
 from ..receiver_visibility import is_product, parameter_scope_end
 from ..reference_alias_arguments import call_argument_designates
+from ..subscript_operators import written_method_name
 from ..text_scanners import call_name_start, declares_function
 from .support import (
     IDENTIFIER_RE,
     LEXICAL_SCOPE_CACHE_LIMIT,
     METAL_COMMENT_LITERAL_RE,
     METAL_RECEIVER_DECLARATION_RE,
-    METAL_SCOPE_DELIMITER_RE,
     MetalStructMethodError,
     _MetalLexicalScopeLookup,
     _MetalReceiverContract,
@@ -154,7 +155,7 @@ class MetalReferenceAliasMixin:
                     working,
                     receiver_parts[0],
                     binding.start(),
-                    set(structs_by_name),
+                    structs_by_name.keys(),
                     type_aliases,
                 )
                 if receiver_declaration is None:
@@ -864,7 +865,11 @@ class MetalReferenceAliasMixin:
         )
 
     def _enclosing_function_returns_reference(self, code: str, position: int) -> bool:
-        """Whether the free function around ``position`` returns a reference; ``True`` when there is none."""
+        """Whether the function around ``position`` returns a reference; ``True`` when there is none."""
+        if self._call_argument_rewriters:
+            source, _rewrite, returned = self._call_argument_rewriters[-1]
+            if returned is not None and source is code:
+                return returned.rstrip().endswith("&")
         for function in self._find_non_template_function_definitions(
             code, self._find_template_declaration_spans(code)
         ):
@@ -1055,12 +1060,14 @@ class MetalReferenceAliasMixin:
         if source_location is None and source_location_factory is not None:
             source_location = source_location_factory()
         owner = getattr(struct, "name", None) or str(struct)
+        written = written_method_name(method.name)
+        signature = signature.replace(f"::{method.name}(", f"::{written}(")
         raise MetalStructMethodError(
             "Cannot lower reference-returning struct method "
-            f"'{owner}::{method.name}' without preserving the returned lvalue "
+            f"'{owner}::{written}' without preserving the returned lvalue "
             f"identity. Requested call: {signature}.",
             struct_name=owner,
-            method_name=method.name,
+            method_name=written,
             requested_signature=signature,
             suggested_action=(
                 "rewrite the accessor as a direct operation on the underlying "
@@ -1096,7 +1103,7 @@ class MetalReferenceAliasMixin:
             [*skip_spans, *self._find_comment_and_literal_spans(code)]
         )
         for match in re.finditer(
-            r"\busing\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*" r"(?P<target>[^;{}]+?)\s*;",
+            USING_PREFIX + r"\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*(?P<target>[^;{}]+?)\s*;",
             code,
             re.DOTALL,
         ):
@@ -1107,7 +1114,7 @@ class MetalReferenceAliasMixin:
                 (match.start(), alias, self._normalize_template_argument_text(target))
             )
         for match in re.finditer(
-            r"\btypedef\s+([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*;", code
+            TYPEDEF_PREFIX + r"\s+([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*;", code
         ):
             if self._containing_span(match.start(), ignored_spans) is not None:
                 continue
@@ -1348,34 +1355,19 @@ class MetalReferenceAliasMixin:
 
     def _scan_lexical_brace_scopes(self, code: str) -> List[Tuple[int, int]]:
         scopes: List[Tuple[int, int]] = [(0, len(code))]
-        brace_stack: List[int] = []
-        i = 0
-        while i < len(code):
-            match = METAL_SCOPE_DELIMITER_RE.search(code, i)
-            if match is None:
-                break
-            i = match.start()
-            if code[i] in "\"'":
-                _literal, consumed = self._read_string(code, i)
-                i += consumed
-                continue
-            if code.startswith("//", i):
-                newline = code.find("\n", i + 2)
-                if newline == -1:
-                    break
-                i = newline + 1
-                continue
-            if code.startswith("/*", i):
-                comment_end = code.find("*/", i + 2)
-                if comment_end == -1:
-                    break
-                i = comment_end + 2
-                continue
-            if code[i] == "{":
-                brace_stack.append(i)
-            elif code[i] == "}" and brace_stack:
-                scopes.append((brace_stack.pop() + 1, i))
-            i += 1
+        # The mask keeps original offsets. Advance the two brace searches
+        # independently so neither rescans the text between distant braces.
+        masked = self._mask_comments_and_literals(code)
+        starts: List[int] = []
+        opening = masked.find("{")
+        closing = masked.find("}")
+        while closing != -1:
+            while 0 <= opening < closing:
+                starts.append(opening + 1)
+                opening = masked.find("{", opening + 1)
+            if starts:
+                scopes.append((starts.pop(), closing))
+            closing = masked.find("}", closing + 1)
         return scopes
 
     def _innermost_lexical_scope(

@@ -929,9 +929,18 @@ def _fold_declarations(declarations, evaluator):
     for node in declarations or []:
         if isinstance(node, A.ConstantNode) and node.value is not None:
             folded += _fold(node, "value", None, evaluator)
-        elif _is_compile_time_variable(node):
+        elif _is_compile_time_variable(node) or _is_initialized_uniform(node):
             folded += _fold(node, "initial_value", None, evaluator)
     return folded
+
+
+def _is_initialized_uniform(node):
+    """A ``uniform`` with a value, such as a ``__constant__`` table of CUDA: the value is constant until a host sets it."""
+    return (
+        isinstance(node, A.VariableNode)
+        and node.initial_value is not None
+        and "uniform" in _qualifiers(node)
+    )
 
 
 def program_evaluators(program):

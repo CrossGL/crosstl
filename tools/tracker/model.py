@@ -71,6 +71,10 @@ class Finding:
     direct_evidence: bool = field(default=False, kw_only=True)
     # A corroborated failure can sort first among equal findings of its own workflow.
     order_prefix: str = field(default="", kw_only=True)
+    # Optional display names for earlier items. The planner still matches their original markers.
+    pending_names: tuple[tuple[str, str], ...] = field(
+        default=(), kw_only=True, compare=False
+    )
     # Exact reports of individual jobs that failed again in this group, including the same step.
     previous: tuple[Finding, ...] = ()
     # An older key shared by unrelated failures can still identify this exact cell.
@@ -100,6 +104,12 @@ class Scan:
     observed: frozenset[str] | None = None
     # Historical failures may identify new work, but never decide the state of an existing report.
     create_only: bool = False
+    # A verified descendant of the historical measurement, when checked against a checkout.
+    historical_checkout: str = field(default="", kw_only=True)
+
+    def findings_for(self, managed: dict[str, Issue]) -> list[Finding]:
+        """Choose reports after the planner has resolved existing issue keys."""
+        return self.findings
 
     def owns(self, key: str) -> bool:
         return not self.create_only and any(

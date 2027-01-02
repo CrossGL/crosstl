@@ -32,8 +32,8 @@ macro, as Metal's PyTorch kernels need it for ``constant IndexAB* indices``, a l
     #endif
     layout(std430, binding = 5) readonly buffer indicesBuffer { int data[]; } indices[CROSSGL_BUFFERS_INDICES];
 
-A program that uses ray queries or ray tracing is a Vulkan program, since OpenGL has neither. Its unsized arrays,
-structured buffers included, stay unsized.
+Buffer references, ray queries, ray tracing and EXT mesh shaders require Vulkan. Its runtime descriptor
+arrays, structured buffers included, stay unsized. Each array occupies a single binding.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ import re
 from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode
 from ..stage_utils import normalize_stage_name
 from .glsl_version_choices import compared_version
+from .glsl_vulkan_extensions import vulkan_only_extension
 from .glsl_vulkan_resources import NONUNIFORM_EXTENSION
 from .resource_array_bounds import (
     DynamicIndexSizes,
@@ -52,9 +53,6 @@ from .resource_arrays import collect_resource_array_size_hints
 
 __all__ = ["OpenGLResourceArraySizeMixin", "UnboundedResourceArrays"]
 
-_VULKAN_ONLY = re.compile(
-    r"^\s*#\s*extension\s+GL_EXT_ray_(?:query|tracing)\s*:\s*(?:require|enable)\b", re.M
-)
 # A declaration whose Vulkan and OpenGL branches have become the same.
 _SAME_BRANCHES = re.compile(r"^#ifdef VULKAN\n((?!#)[^\n]*\n)#else\n\1#endif\n", re.M)
 _STAGES = {
@@ -129,7 +127,13 @@ class UnboundedResourceArrays:
         """The rendered ``code`` with the length of each array."""
         if not self.names:
             return code
-        vulkan_only = _VULKAN_ONLY.search(code)
+        vulkan_only = vulkan_only_extension(code)
+        if vulkan_only and not re.search(
+            rf"^\s*#\s*extension\s+{NONUNIFORM_EXTENSION}\b", code, re.MULTILINE
+        ):
+            end = vulkan_only.end()
+            extension = f"#extension {NONUNIFORM_EXTENSION} : require"
+            code = f"{code[:end]}\n{extension}{code[end:]}"
         for name in self.names:
             if vulkan_only:
                 size = ""
@@ -141,18 +145,14 @@ class UnboundedResourceArrays:
             code = re.sub(rf"\b{re.escape(self.placeholder(name))}\b", size, code)
         if not vulkan_only:
             return code
-        code = _SAME_BRANCHES.sub(r"\1", code)
-        if re.search(rf"^\s*#\s*extension\s+{NONUNIFORM_EXTENSION}\b", code, re.M):
-            return code
-        extension = f"#extension {NONUNIFORM_EXTENSION} : require"
-        return _VULKAN_ONLY.sub(rf"\g<0>\n{extension}", code, count=1)
+        return _SAME_BRANCHES.sub(r"\1", code)
 
     def place_buffers(self, codegen, code):
         """Whether the program must be rendered again, with an array of buffers behind all other buffers.
 
         The source chose no binding for such an array, as Metal gives none to the pointers in a table.
         """
-        if not self.buffers or _VULKAN_ONLY.search(code):
+        if not self.buffers or vulkan_only_extension(code):
             return False
         for name in self.names:
             if name not in self.buffers or name in codegen.placed_buffer_arrays:

@@ -5298,10 +5298,10 @@ def _pack_values(
             f"{target} compute runtime buffer value count does not match shape."
         )
     if encoding is not None:
-        return struct.pack(
-            "<" + ("H" if dtype in {"float16", "bfloat16"} else "I") * expected_count,
-            *values,
-        )
+        # One repeated field keeps struct's cached format small even for
+        # uploads of millions of storage words.
+        code = "H" if dtype in {"float16", "bfloat16"} else "I"
+        return struct.pack(f"<{len(values)}{code}", *values)
     payload = pack_scalars(values, dtype, types=types)
     if payload is not None:
         # Exact scalars that fit pack as the checks and code below would.
@@ -5361,7 +5361,7 @@ def _pack_values(
                 else struct.pack("<" + _dtype_format(dtype), item)
             )
         return bytes(payload)
-    return struct.pack("<" + _dtype_format(dtype) * expected_count, *values)
+    return struct.pack(f"<{len(values)}{_dtype_format(dtype)}", *values)
 
 
 def _unpack_values(

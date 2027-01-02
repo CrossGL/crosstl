@@ -1,6 +1,7 @@
 """Type aliases, alias templates and struct member aliases."""
 
 import re
+from contextlib import contextmanager
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
 from ..aliased_member_owners import resolve_member_alias_type
@@ -10,6 +11,7 @@ from ..MetalAst import (
     StructNode,
     TypeAliasNode,
 )
+from ..namespaced_functions import using_directive_visible_at
 from ..partial_struct_specializations import (
     UndecidedPartialSpecialization,
     partial_specialization_for_owner,
@@ -111,6 +113,23 @@ class MetalAliasTemplateMixin:
         self.alias_template_using_namespaces = list(
             getattr(ast, "using_namespace_directives", []) or []
         )
+        self._block_aliases = set()
+        if any(
+            "scope_end_offset" in item for item in self.alias_template_using_namespaces
+        ):
+            self._block_aliases = self.scalar_alias_names | {
+                name.rsplit("::", 1)[-1] for name in declarations
+            }
+        self._alias_use = None
+        self._block_owners = {}
+        if self._block_aliases:
+            for table in (
+                self.alias_template_structs_by_qualified_name,
+                self.type_alias_enum_declarations,
+            ):
+                for owner, nodes in table.items():
+                    if owner.rsplit("::", 1)[-1] in self._block_aliases:
+                        self._block_owners[owner] = nodes
         # The Metal standard library declares ``metal`` and its nested ``fast`` and ``precise`` namespaces.
         self.alias_template_namespaces = {
             "metal",
@@ -257,7 +276,75 @@ class MetalAliasTemplateMixin:
         self.scalar_alias_bindings[key] = binding
         return binding
 
+    def _enter_namespace_import(self, statement):
+        offset = getattr(statement, "namespace_use_offset", None)
+        if offset is None or not self._block_aliases:
+            return
+        if (
+            self._alias_use is not None
+            and self._alias_use[0] is self.current_type_resolution_context
+            and self._alias_use[1] == offset
+        ):
+            return
+        # An import can change sizeof(Word), but cannot change an existing
+        # variable or local alias declared in terms of Word.
+        for types in (self.current_variable_types, self.local_struct_type_aliases):
+            for name, declared in types.items():
+                if isinstance(declared, str):
+                    types[name] = self._bound_declaration_type(declared)
+                    if (
+                        types is self.local_struct_type_aliases
+                        and self.type_aliases.get(name) == declared
+                    ):
+                        self.type_aliases[name] = types[name]
+        self._alias_use = self.current_type_resolution_context, offset
+
+    def _bound_aggregate_owner(self, name):
+        # An imported alias can hide a concrete type of the same name.
+        if self._block_owners and name not in self.local_type_alias_names:
+            for tier in self._alias_lookup_tiers(name):
+                visible = [
+                    key
+                    for key in tier
+                    if any(
+                        self.declaration_visible_at_current_offset(node)
+                        for node in self._block_owners.get(key, ())
+                    )
+                ]
+                if visible:
+                    return "::" + visible[0] if len(visible) == 1 else None
+        return None
+
+    def _bound_declaration_type(self, declared):
+        base, bracket, extent = declared.partition("[")
+        return self._bind_alias_names(base, self._block_aliases) + bracket + extent
+
+    @contextmanager
+    def _struct_declaration_scope(self, struct_node):
+        """Resolve a layout in the declaration's scope, including aliases and extents."""
+        previous = self.current_type_resolution_context
+        local = self.local_type_alias_names
+        self.current_type_resolution_context = struct_node
+        aliases = self.type_aliases
+        self.local_type_alias_names = set()
+        try:
+            if local:
+                # A function-local alias also lives in the flat alias table.
+                self.type_aliases = aliases.copy()
+                for name in local:
+                    self.type_aliases.pop(name, None)
+            yield
+        finally:
+            self.current_type_resolution_context = previous
+            self.local_type_alias_names = local
+            self.type_aliases = aliases
+
     def alias_resolution_offset(self):
+        # Looking up an alias target temporarily enters its declaration context.
+        # Only the function containing this statement sees the local import.
+        position = getattr(self, "_alias_use", None)
+        if position is not None and position[0] is self.current_type_resolution_context:
+            return position[1]
         return self.alias_source_offset(self.current_type_resolution_context)
 
     def alias_resolution_shadow_names(self):
@@ -273,7 +360,9 @@ class MetalAliasTemplateMixin:
         parts = [part for part in str(namespace or "").split("::") if part]
         return ["::".join(parts[:index]) for index in range(len(parts), -1, -1)]
 
-    def visible_using_namespace_targets(self, scope, *, use_offset=None):
+    def visible_using_namespace_targets(
+        self, scope, *, use_offset=None, qualified=False
+    ):
         if use_offset is None:
             use_offset = self.alias_resolution_offset()
         context = self.current_type_resolution_context
@@ -288,23 +377,18 @@ class MetalAliasTemplateMixin:
             if self.normalize_qualified_type_name(directive.get("namespace")) != scope:
                 continue
             declaration_context = directive.get("declaration_context")
-            if declaration_context and declaration_context not in context_labels:
-                continue
-            location = directive.get("source_location") or {}
-            directive_offset = (
-                location.get("offset") if isinstance(location, dict) else None
-            )
-            if (
-                use_offset is not None
-                and directive_offset is not None
-                and directive_offset >= use_offset
+            if declaration_context and (
+                qualified or declaration_context not in context_labels
             ):
+                continue
+            if not using_directive_visible_at(directive, use_offset):
                 continue
             target = self.normalize_qualified_type_name(directive.get("target"))
             if not target:
                 continue
-            if not scope:
-                # At global scope the target is the only candidate.
+            if not scope or target.startswith("::"):
+                # Use a target bound by the parser even if it contains only functions.
+                target = target.lstrip(":")
                 if target not in targets:
                     targets.append(target)
                 continue
@@ -362,8 +446,8 @@ class MetalAliasTemplateMixin:
         """Return the complete list of lookup tiers in the current declaration context."""
         return list(self._alias_lookup_tiers(name))
 
-    def _alias_lookup_tiers(self, name):
-        """Search direct declarations before resolving any imported namespaces."""
+    def _alias_lookup_tiers(self, name, *, qualified_scope=None):
+        """Search direct declarations before imports, staying in a named scope when qualified."""
         raw_name = self.normalize_qualified_type_name(name)
         globally_qualified = raw_name.startswith("::")
         raw_name = raw_name.lstrip(":")
@@ -371,8 +455,12 @@ class MetalAliasTemplateMixin:
             yield [raw_name]
             return
 
-        namespace = self.alias_resolution_namespace()
-        for scope in self.namespace_lookup_scopes(namespace):
+        scopes = (
+            self.namespace_lookup_scopes(self.alias_resolution_namespace())
+            if qualified_scope is None
+            else (qualified_scope,)
+        )
+        for scope in scopes:
             direct = f"{scope}::{raw_name}" if scope else raw_name
             yield [direct]
             if "::" in raw_name:
@@ -389,7 +477,9 @@ class MetalAliasTemplateMixin:
                 yield declared
             imported = [
                 f"{target}::{raw_name}"
-                for target in self.visible_using_namespace_targets(scope)
+                for target in self.visible_using_namespace_targets(
+                    scope, qualified=qualified_scope is not None
+                )
             ]
             if imported:
                 yield imported
@@ -853,6 +943,12 @@ class MetalAliasTemplateMixin:
         canonical_arguments = tuple(
             self.canonical_struct_template_argument(argument) for argument in arguments
         )
+        # The standard parser reads the owner literally before the first
+        # angle. A converter with other spellings must see every candidate.
+        literal_owner = (
+            getattr(self.alias_template_instance_parts, "__func__", None)
+            is MetalAliasTemplateMixin.alias_template_instance_parts
+        )
         for tier in self._alias_lookup_tiers(owner_name):
             exact = []
             primary = []
@@ -861,6 +957,8 @@ class MetalAliasTemplateMixin:
                     qualified_name,
                     nodes,
                 ) in self.alias_template_structs_by_qualified_name.items():
+                    if literal_owner and candidate_name not in qualified_name:
+                        continue
                     candidate_instance = self.alias_template_instance_parts(
                         qualified_name
                     )

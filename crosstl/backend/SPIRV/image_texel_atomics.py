@@ -46,8 +46,8 @@ _IMAGE_ATOMICS = {
 }
 _SIGNED_OPCODES = frozenset({"OpAtomicSMin", "OpAtomicSMax"})
 _UNSIGNED_OPCODES = frozenset({"OpAtomicUMin", "OpAtomicUMax"})
-_SIGNED_TYPES = frozenset({"int", "int64_t", "long"})
-_UNSIGNED_TYPES = frozenset({"uint", "uint64_t", "ulong"})
+_SIGNED_TYPES = frozenset({"int", "i64", "int64_t", "long"})
+_UNSIGNED_TYPES = frozenset({"uint", "u64", "uint64_t", "ulong"})
 
 
 def _is_zero(expression) -> bool:
@@ -107,6 +107,6 @@ def fold_image_texel_atomic(call, opcode, result_type):
         return call
     image, coordinate, _sample = pointer_arguments
     values = arguments[1:]
-    if result_type == "uint":
+    if result_type in _UNSIGNED_TYPES:
         values = [_unsigned_operand(value) for value in values]
     return type(call)(image_atomic, [image, coordinate, *values])

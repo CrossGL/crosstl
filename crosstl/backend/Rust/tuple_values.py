@@ -240,7 +240,9 @@ class RustTupleMixin:
         self.note_byte_load_type(value, type_name)
         if not isinstance(type_name, str) or self.expect_variant_type(value, type_name):
             return
-        if isinstance(value, TupleNode):
+        if isinstance(value, FunctionCallNode):
+            self.note_default_type(value, type_name)
+        elif isinstance(value, TupleNode):
             elements = self.tuple_type_elements(type_name)
             if elements is not None and len(elements) == len(value.elements):
                 value.value_type = f"({', '.join(elements)},)"

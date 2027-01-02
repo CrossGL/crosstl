@@ -48,6 +48,7 @@ from .literal_locals import RustLiteralLocalMixin
 from .literal_widths import RustLiteralWidthMixin
 from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
+from .mesh_line_stores import import_line_stores
 from .non_uniform_images import prepare_image_resources
 from .operator_impls import RustOperatorImplMixin
 from .operator_spelling import RustOperatorSpellingMixin
@@ -351,6 +352,8 @@ class RustToCrossGLConverter(
     VECTOR_AXIS_CONSTANT_INDICES = {"X": 0, "Y": 1, "Z": 2, "W": 3}
 
     def __init__(self):
+        self.default_method_names = {}
+        self.local_default_trait = False
         self.type_map = dict(RUST_TYPE_MAP)
 
         self.semantic_map = dict(RUST_SEMANTICS)
@@ -481,6 +484,7 @@ class RustToCrossGLConverter(
         self.current_impl_aliases = {}
         self.struct_member_types = self.collect_struct_member_types(ast)
         self.struct_generics = self.collect_struct_generics(ast)
+        self.collect_default_types(ast)
         self.labeled_control_counter = 0
         self.switch_break_counter = 0
         self.for_loop_index_counter = 0
@@ -620,6 +624,8 @@ class RustToCrossGLConverter(
             elif shader_type:
                 code += f"    // {shader_type.title()} Shader\n"
                 func = import_patch_levels(ast, func, shader_type)
+                if shader_type == "mesh":
+                    func = import_line_stores(ast, func)
                 code += self.generate_shader_stage_function(func, shader_type)
             else:
                 code += self.generate_function(func, indent=1)

@@ -219,6 +219,13 @@ def _refusal(
     )
 
 
+def _pending_validation(entry: dict, feature: dict) -> bool:
+    """An unavailable checker can neither diagnose nor retire a translation bug."""
+    return bool(
+        timed_out(entry, feature) or probes.missing_derivative_validator(entry, feature)
+    )
+
+
 def _observed(entries: list[dict], left: str, right: str) -> frozenset[str]:
     """A shorter feature inventory cannot establish that a missing operation now works."""
     observed = frozenset(
@@ -226,7 +233,7 @@ def _observed(entries: list[dict], left: str, right: str) -> frozenset[str]:
         for row in entries
         for feature in row["features"]
         if feature["outcome"] in ("supported", "refused", "wrong")
-        and not timed_out(row, feature)
+        and not _pending_validation(row, feature)
     )
     if right != "target":
         return observed
@@ -256,7 +263,7 @@ def rows(report: dict, repository: str) -> Scan:
             if feature["outcome"] == "refused":
                 kind = text.refusal_code(feature.get("detail", "")) or "no-spelling"
                 groups[(family(feature), kind)].append(feature)
-            elif feature["outcome"] == "untested" or timed_out(row, feature):
+            elif feature["outcome"] == "untested" or _pending_validation(row, feature):
                 unmeasured.add(
                     f"{row['language']}/{row['direction']}/{feature['name']}"
                 )
@@ -287,45 +294,138 @@ def rows(report: dict, repository: str) -> Scan:
     )
 
 
+_FIRST_WORD = re.compile(
+    r"([1-9][0-9]*) output words differ\. The first, word (0|[1-9][0-9]*), is "
+    r"(0x[0-9a-f]{8}); (the native probe writes|the exact checked result is) (0x[0-9a-f]{8})\."
+)
+
+
+_DEPTH_OUTPUT = re.compile(
+    r"Vulkan depth comparison ([a-z]+) to ([a-z]+) ([a-z-]+) "
+    r"\(reference ([a-f0-9]{64}), result ([a-f0-9]{64})\)\."
+)
+
+
+def _depth_output(entry, feature, line, count, index, expected, header):
+    """Only a matching native draw can prove a second result behind the same first wrong word."""
+    proof = _DEPTH_OUTPUT.fullmatch(line)
+    if not proof or len(count) > 2 or len(index) != 2:
+        return None
+    source, target, name, reference, result = proof.groups()
+    draws = execution.vulkan_draws
+    if (
+        source != entry.get("source", entry.get("language"))
+        or target != entry.get("target", entry.get("language"))
+        or source not in draws.LANGUAGES
+        or name != feature.get("name")
+        or not all(draws.depth_profile(language, name) for language in (source, target))
+        or feature.get("category") != draws.PROBES[name]
+        or not 64 <= int(index) <= 80 - int(count)
+        or reference == result
+    ):
+        return None
+    if "source" in entry:
+        if source == target or not execution.runs_pair(source, target):
+            return None
+    elif entry.get("direction") != "input":
+        return None
+    compilers = execution.draw_compilers((source, target), name)
+    if (
+        header
+        != f"on vulkan-lavapipe as SPIR-V from {compilers}, the translation {execution.DIVERGED}"
+    ):
+        return None
+    if draws.depth_word(name, int(index) % 4) != int(expected, 16):
+        return None
+    return (header, source, reference), result
+
+
+def _first_word(entry: dict, feature: dict):
+    """The compiler, device and first word compared by execution._disagreement, plus the actual value."""
+    header, _, body = feature["detail"].partition("\n")
+    summary, _, extra = body.partition("\n")
+    match = _FIRST_WORD.fullmatch(summary)
+    if not match:
+        return None
+    count, index, actual, reference, expected = match.groups()
+    suffix = (
+        "'s exact checked result" if reference == "the exact checked result is" else ""
+    )
+    if actual == expected or not header.endswith(
+        f", the translation {execution.DIVERGED}{suffix}"
+    ):
+        return None
+    proof = None
+    if not suffix and extra and header.startswith("on vulkan-lavapipe as SPIR-V from "):
+        proof = _depth_output(entry, feature, extra, count, index, expected, header)
+    return (header, index, expected), actual, proof
+
+
+def _measured_gaps(entry: dict, features):
+    """Attach a readback only for a confirmed failure on its own device."""
+    measured = None
+    for feature in features:
+        if feature["outcome"] not in _GAPS or _pending_validation(entry, feature):
+            continue
+        detail = feature.get("detail") or ""
+        word = None
+        if feature.get("runtime") and execution.failure(detail) == execution.DIVERGED:
+            if measured is None:
+                measured = {
+                    (f["category"], f["name"], f["detail"]): _first_word(entry, f)
+                    for f, _ in report.execution_failures(entry)
+                }
+            word = measured.get((feature["category"], feature["name"], detail))
+        yield feature, word
+
+
+def _different_results(row, cell) -> bool:
+    """The same cause line can hide two answers. Different inputs or indices alone prove nothing."""
+    if row is None or cell is None:
+        return False
+    if row[0] == cell[0] and row[1] != cell[1]:
+        return True
+    # First mismatch positions can differ on the exact same verified draw.
+    a, b = row[2], cell[2]
+    return a is not None and b is not None and a[0] == b[0] and a[1] != b[1]
+
+
 def own_gaps(report: dict) -> list[tuple[dict, dict]]:
     """The ``(cell, feature)`` gaps of the matrix that no row has and the target's stages allow."""
     keyed = pairs.keys(report["backends"])
     sources: dict[str, dict] = defaultdict(dict)
     targets: dict[str, dict] = defaultdict(dict)
     for row in report["backends"]:
-        for feature in including_device_failures(row):
-            if feature["outcome"] not in _GAPS or timed_out(row, feature):
-                continue
+        for feature, word in _measured_gaps(row, including_device_failures(row)):
             name = (feature["category"], feature["name"])
             language = row["language"]
+            gap = language, feature, word
             if row["direction"] == "input":
-                sources[language].setdefault(name, []).append(feature)
+                sources[language].setdefault(name, []).append(gap)
             elif row["direction"] == "output":
                 semantic = keyed.get((language, *name))
                 if semantic is not None:
-                    targets[language].setdefault(semantic, []).append(feature)
+                    targets[language].setdefault(semantic, []).append(gap)
     found = []
     for cell in report.get("pairs", []):
-        for feature in cell.get("features") or []:
-            if feature["outcome"] not in _GAPS or timed_out(cell, feature):
-                continue
+        for feature, word in _measured_gaps(cell, cell.get("features") or ()):
             name = (feature["category"], feature["name"])
             source, target = cell["source"], cell["target"]
             semantic = keyed.get((source, *name))
             rows = (
-                *((source, gap) for gap in sources[source].get(name, ())),
-                *((target, gap) for gap in targets[target].get(semantic, ())),
+                *sources[source].get(name, ()),
+                *targets[target].get(semantic, ()),
             )
             if feature["outcome"] == "refused":
-                if any(gap for _, gap in rows) or _NO_STAGE.search(
+                if rows or _NO_STAGE.search(
                     text.refusal_code(feature.get("detail", ""))
                 ):
                     continue
             elif any(
-                gap
-                and gap["outcome"] == "wrong"
+                gap["outcome"] == "wrong"
                 and causes.cause(gap, language) == causes.cause(feature, source)
-                for language, gap in rows
+                and not _different_results(row_word, word)
+                for language, gap, row_word in rows
             ):
                 continue
             found.append((cell, feature))
@@ -587,6 +687,23 @@ def _cell_name(source: str, target: str) -> str:
     return f"{text.name(source)} to {text.name(target)}"
 
 
+def _reported_exception(feature: dict) -> str:
+    """Recognise the single line runner.translate records for an unexpected exception."""
+    if any(
+        feature.get(key)
+        for key in (
+            "rejected",
+            "linked",
+            "runtime",
+            "runtime_failures",
+            "unrun",
+            "validation_timeout",
+        )
+    ):
+        return ""
+    return text.exception_name(feature.get("detail") or "")
+
+
 def _matrix_cause(
     target: str,
     outcome: str,
@@ -614,12 +731,26 @@ def _matrix_cause(
         )
         for name in sources
     ]
-    verdict = (
-        f"CrossTL writes {text.name(target)} that the reference tool rejects or that does not do what the source does,"
-        " without raising a diagnostic"
-        if wrong
-        else f"CrossTL refuses to write {text.name(target)}, with this diagnostic"
+    completion = (
+        f"Each listed probe translates to {text.name(target)} that the reference tool accepts and that"
+        " computes the same result, with a test for the construct."
     )
+    exception = _reported_exception(first) if wrong else ""
+    if exception and all(
+        _reported_exception(feature) == exception for _, feature in gaps
+    ):
+        verdict = f"the check recorded {text.code(exception)} and could not verify {text.name(target)} output"
+        completion = (
+            "Each listed probe translates correctly or receives a typed diagnostic for an unsupported construct."
+            " A regression test covers the case."
+        )
+    elif wrong:
+        verdict = (
+            f"CrossTL writes {text.name(target)} that the reference tool rejects or that does not do what the source does,"
+            " without raising a diagnostic"
+        )
+    else:
+        verdict = f"CrossTL refuses to write {text.name(target)}, with this diagnostic"
     items = {_matrix_item(c, f) for c, f in gaps}
     marker, batched = probes.inventory_marker(items, observed)
     if batched:
@@ -672,8 +803,7 @@ def _matrix_cause(
                 [
                     "### Done when",
                     "",
-                    f"Each listed probe translates to {text.name(target)} that the reference tool accepts and that"
-                    " computes the same result, with a test for the construct.",
+                    completion,
                 ],
             ],
             repository,
@@ -832,7 +962,7 @@ def matrix(report: dict, repository: str) -> Scan:
         f"{cell['source']}/{cell['target']}/{feature['name']}"
         for cell in cells
         for feature in cell["features"]
-        if feature["outcome"] == "untested" or timed_out(cell, feature)
+        if feature["outcome"] == "untested" or _pending_validation(cell, feature)
     )
     measured = tuple(matrix_key(target) for target in sorted(by_target))
     # A matrix measured without a runtime shows nothing about what its translations compute.

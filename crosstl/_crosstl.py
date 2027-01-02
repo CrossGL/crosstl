@@ -54,7 +54,7 @@ from .translator.semantics.word_view_fallback import (
     request_word_views,
 )
 from .translator.semantics.written_stage_inputs import copy_written_uniform_arguments
-from .translator.source_import import imported_crossgl
+from .translator.source_import import generate_import, imported_crossgl
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     SOURCE_REGISTRY,
@@ -347,8 +347,7 @@ def _crossgl_text(source_spec, ast, source, file_path):
         raise ValueError(f"Reverse translation not supported for: {file_path}")
     if source_spec.name == "opencl":
         codegen.normalize_target_safe_cgl = True
-    lower_default_arguments(ast)
-    generated_code = codegen.generate(ast)
+    generated_code = generate_import(codegen, ast, source_spec.name)
     pragma = rule_pragma(source_spec.name)
     if pragma is None:
         return generated_code
@@ -370,6 +369,7 @@ def _target_program(
     word_views=False,
     narrow_buffer_layout="widened",
     imported_only=False,
+    word_retry=None,
 ):
     """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``.
 
@@ -389,6 +389,12 @@ def _target_program(
     requested_backend = backend
     normalized_backend = normalize_backend_name(requested_backend) or requested_backend
     check_narrow_buffer_layout(narrow_buffer_layout, normalized_backend)
+
+    if word_views and word_retry is not None:
+        saved = word_retry.resume()
+        if saved is not None:
+            lower_default_arguments(saved)
+            return _TargetProgram(requested_backend, normalized_backend, program=saved)
 
     source_spec = (
         SOURCE_REGISTRY.get(source_backend)
@@ -545,7 +551,7 @@ def _target_program(
         entry_points = [name for _, name in target.kernel_entries]
     if (
         word_views
-        or needs_word_views(program, normalized_backend)
+        or needs_word_views(program, normalized_backend, entry_points or entry_point)
         or not (entry_points or entry_point)
         and refused_pointer_members(program, normalized_backend)
     ):
@@ -555,7 +561,11 @@ def _target_program(
     request_draw_bases(program, requested_backend)
     request_vulkan_hlsl(program, requested_backend)
     apply_rule_carrying(
-        program, source_spec.name, normalized_backend, entry_points or entry_point
+        program,
+        source_spec.name,
+        normalized_backend,
+        entry_points or entry_point,
+        word_retry=word_retry,
     )
     lower_default_arguments(program)
     target.program = program
@@ -572,15 +582,12 @@ def _generate_for_target(target, entry_point, program=None):
     name = _validated_entry_point(entry_point) if entry_point is not None else None
     # A word-view retry may have imported another program. Only the original
     # shares this index, and module diagnostics still use the full program.
-    source = program
-    if name is not None:
+    index = target.compute_entries if program is target.program else None
+    if name is not None and getattr(index, "has_source_names", True):
         name = entry_name(program, name)
-    if (
-        target.compute_entries is not None
-        and program is target.program
-        and name is not None
-    ):
-        source = target.compute_entries.view(program, name, codegen)
+    source = program
+    if index is not None and name is not None:
+        source = index.view(program, name, codegen)
     selected_ast, remaining_entry_point = prepare_entry_scoped_target(
         codegen, source, name
     )

@@ -1,1 +1,1 @@
-The WebGL coverage of `asin` and `atan` is compared with OpenGL and OpenGL ES again. The check allowed less error than their drivers have.
+WebGL comparison reports now show the error limits for unverified math probes and give a separate command to check the shader in Chromium.

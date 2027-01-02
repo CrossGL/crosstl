@@ -85,6 +85,44 @@ class OpenCLAggregateMixin:
         return f"(({spell(t)}){number})", t
 
     # Arrays -------------------------------------------------------------------------------------------------------
+    def array_copy_helper(self, t, operation):
+        """Copy a whole array inside a call expression with one loop per dimension."""
+
+        def build():
+            item, sizes = t, []
+            while item.kind == "array":
+                sizes.append(str(item.size))
+                item = item.element
+            base = spell(item)
+            if item.kind == "pointer":
+                # Keep pointer qualifiers separate from the pointee's name.
+                *qualifiers, base = base.removesuffix("*").split()
+                sizes[:0] = ["ptr", *qualifiers]
+            name = f"cgl_{operation}_argument_{'_'.join(sizes)}_{base}"
+            dst, src = declaration(t, "dst"), declaration(t, "src")
+            prefix = []
+            if operation == "store":
+                dst = f"__global {dst}"
+                # PoCL 6 and 7 can lose the copy back to o[j++].p after a
+                # helper writes o[i].p[0], with int j and uint i at the same slot.
+                prefix = [
+                    "#if defined(POCL_DEVICE_ADDRESS_BITS) && defined(__clang__)",
+                    "__attribute__((noinline))",
+                    "#endif",
+                ]
+            elif operation == "load":
+                src = f"__global const {src}"
+            elif operation == "load_volatile":
+                src = f"__global const volatile {src}"
+            body = copy_lines("dst", "src", t, _INDENT)
+            return name, "\n".join(
+                [*prefix, f"void {name}({dst}, {src}) {{", *body, "}"]
+            )
+
+        return self.require_built_helper(
+            (f"{operation}_argument", declaration(t, "")), build
+        )
+
     def is_array_constructor(self, node):
         name = getattr(getattr(node, "function", None), "name", None)
         return isinstance(node, A.ArrayLiteralNode) or (

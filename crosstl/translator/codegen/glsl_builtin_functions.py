@@ -87,6 +87,8 @@ GLSL_EXTENSION_BUILTIN_FUNCTIONS = frozenset(
     debugPrintfEXT demote helperInvocationEXT terminateInvocation
     doubleBitsToInt64 doubleBitsToUint64 int64BitsToDouble uint64BitsToDouble
     float16BitsToInt16 float16BitsToUint16 int16BitsToFloat16 uint16BitsToFloat16
+    halfBitsToInt16 halfBitsToUint16 int16BitsToHalf uint16BitsToHalf
+    pack16 pack32 pack64 unpack8 unpack16 unpack32
     packFloat2x16 unpackFloat2x16 packInt2x32 unpackInt2x32 packUint2x32 unpackUint2x32
     packInt2x16 unpackInt2x16 packUint2x16 unpackUint2x16 packInt4x16 unpackInt4x16 packUint4x16 unpackUint4x16
     nonuniformEXT

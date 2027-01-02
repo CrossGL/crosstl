@@ -1,1 +1,0 @@
-- Metal: resolve local type aliases only when a type mentions them and count primary template definitions once per source, reducing repeated scans in shaders with many specializations.

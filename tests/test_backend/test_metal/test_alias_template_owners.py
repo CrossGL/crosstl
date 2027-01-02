@@ -16,6 +16,8 @@ import sys
 import pytest
 
 from crosstl._crosstl import translate
+from crosstl.backend.Metal.MetalAst import StructNode
+from crosstl.backend.Metal.MetalCrossGLCodeGen import MetalToCrossGLConverter
 from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 from tests.test_translator.test_metal_builtin_ownership import ROOT, _compile, _run
 
@@ -162,3 +164,58 @@ def test_owners_that_do_not_resolve_keep_their_spelling(name):
     output = MetalPreprocessor().preprocess(source)
 
     assert "typename C::template frag_t<float> v" in output
+
+
+def test_dependent_owner_skips_unrelated_spellings_and_checks_visible_declarations(
+    monkeypatch,
+):
+    converter = MetalToCrossGLConverter()
+    parsed = []
+    matching = converter.matching_type_angle
+
+    def record(text, start):
+        parsed.append(text)
+        return matching(text, start)
+
+    monkeypatch.setattr(converter, "matching_type_angle", record)
+    context = StructNode("Use", [])
+    context.namespace = "ns"
+    context.source_location = {"offset": 15}
+    converter.current_type_resolution_context = context
+    first, later, outer = (StructNode("Cell", []) for _ in range(3))
+    first.source_location = {"offset": 10}
+    later.source_location = {"offset": 20}
+    outer.source_location = {"offset": 4}
+    declarations = {
+        "abc::Other<float>": [StructNode("Other", [])],
+        "other::Cell<int>": [StructNode("Cell", [])],
+        "Cell<int>": [outer],
+        "ns::Cell < int >": [first, later],
+    }
+    converter.alias_template_structs_by_qualified_name = declarations
+    lookup = converter.struct_templates_for_dependent_owner
+
+    assert lookup("Cell<int>") == ([first], ["int"], True)
+    assert parsed == ["Cell<int>", "ns::Cell < int >"]
+    assert converter.current_type_resolution_context is context
+
+    context.source_location["offset"] = 30
+    assert lookup("Cell<int>") == ([first, later], ["int"], True)
+    declarations["ns::Cell < int >"] = [later]
+    assert lookup("Cell<int>") == ([later], ["int"], True)
+    context.source_location["offset"] = 7
+    assert lookup("Cell<int>") == ([outer], ["int"], True)
+
+
+def test_dependent_owner_keeps_custom_template_spellings():
+    class Converter(MetalToCrossGLConverter):
+        def alias_template_instance_parts(self, type_text):
+            if type_text == "PackedOwner":
+                return "Cell", ["int"]
+            return super().alias_template_instance_parts(type_text)
+
+    converter = Converter()
+    node = StructNode("Cell", [])
+    converter.alias_template_structs_by_qualified_name = {"PackedOwner": [node]}
+    result = converter.struct_templates_for_dependent_owner("Cell<int>")
+    assert result == ([node], ["int"], True)

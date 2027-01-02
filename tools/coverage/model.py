@@ -6,6 +6,9 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 
+# Runtime comparisons and driver links can both launch native compiler processes.
+DEFAULT_WORKERS = 4
+
 SCALARS = (
     "bool",
     "int",
@@ -365,7 +368,7 @@ class Feature:
 
 @dataclass(frozen=True)
 class DirectCompute:
-    """Native template and optional second launch prepared with a matrix translation."""
+    """Native template and optional second launch prepared with a translation."""
 
     feature: Feature
     source: str
@@ -395,8 +398,18 @@ class Result:
     companion_sources: tuple[str, str] = field(
         default=(), kw_only=True, compare=False, repr=False
     )
+    # The original ES fragments write constants. Keep their separately
+    # translated color projections alongside the original pair for execution only.
+    projected_colors: tuple[str, str] = field(
+        default=(), kw_only=True, compare=False, repr=False
+    )
     # The native probe and the translation the validator accepted, which :mod:`.execution` runs; empty otherwise.
     sources: tuple[str, str] = field(default=(), compare=False, repr=False)
+    # For invisible mesh probes, keep the separately translated visible
+    # triangle alongside the original pair, under the same feature key.
+    visible_mesh: tuple[str, str] = field(
+        default=(), kw_only=True, compare=False, repr=False
+    )
     # The runtime :mod:`.execution` ran both on, when it did.
     runtime: str = ""
     # A verified native run where the compiler listing proved the translation
@@ -432,6 +445,8 @@ class Result:
     storage_format: str = ""
     # A timeout keeps the gap in the score, but proves neither rejection nor recovery.
     validation_timeout: str = ""
+    # WGSL normally passes Naga and Tint. Some extensions are exclusive to Naga.
+    tint_checked: bool = field(default=False, kw_only=True)
     # Like sources, only available to the current measurement, never in a report.
     direct: DirectCompute | None = field(default=None, compare=False, repr=False)
 

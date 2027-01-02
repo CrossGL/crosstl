@@ -105,6 +105,10 @@ class DirectXTextureOperationMixin:
         self, constructor_type, args, rendered_args
     ):
         mapped_type = self.map_type(constructor_type)
+        if len(rendered_args) == 1 and self.hlsl_narrow_constant_needs_cast(
+            mapped_type, args
+        ):
+            return self.hlsl_scalar_splat_cast(mapped_type, rendered_args[0])
         info = self.hlsl_floating_arithmetic_type_info(constructor_type)
         if info is not None and info["base_type"] in {"float", "double"}:
             rendered_args = list(rendered_args)

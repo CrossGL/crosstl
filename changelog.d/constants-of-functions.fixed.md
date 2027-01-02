@@ -1,2 +1,0 @@
-- Module-scope constants that a function of the program computes, such as `const vec2 AXIS = turned(1.0, 2.0);`, translate from CrossGL, Rust, CUDA, HLSL, Slang and Metal to every target. Vectors, matrices and structures gave invalid code or were refused, and SPIR-V output took the arguments of a function that returns a matrix for the elements of the matrix.
-- Constants made by `inverse`, `determinant`, `bitCount`, `packUnorm4x8`, `reflect` and other functions that glslang, DXC, slangc or naga refuse in constant expressions translate too.

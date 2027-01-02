@@ -73,6 +73,10 @@ SPIRV_MEMORY_QUALIFIERS = {
 # conversion.
 SPIRV_MESH_OUTPUT_BUILTINS = {
     "vertices": {
+        "gl_ClipDistance": "ClipDistance",
+        "sv_clipdistance": "ClipDistance",
+        "gl_CullDistance": "CullDistance",
+        "sv_culldistance": "CullDistance",
         "gl_Position": "Position",
         "sv_position": "Position",
         "gl_PointSize": "PointSize",
@@ -142,6 +146,30 @@ SPIRV_SCALAR_SPELLINGS = frozenset(
         "bool",
     }
 )
+
+
+# The exact component spellings that the generator produces. No user names
+# enter the table. Other widths and source spellings still use the parsers.
+SPIRV_VECTOR_PREFIXES = {
+    "double": "dvec",
+    "int": "ivec",
+    "uint": "uvec",
+    "bool": "bvec",
+    "float": "vec",
+}
+SPIRV_VALUE_COMPONENTS = {
+    **dict.fromkeys(SPIRV_SCALAR_SPELLINGS),
+    **{
+        f"{prefix}{size}": (component, size)
+        for component, prefix in SPIRV_VECTOR_PREFIXES.items()
+        for size in (2, 3, 4)
+    },
+    **{
+        f"v{size}{component}": (component, size)
+        for component in (*SPIRV_VECTOR_PREFIXES, "i64", "u64", "bfloat16")
+        for size in (2, 3, 4)
+    },
+}
 
 
 def spirv_scalar_key(type_name, bfloat16_type_name):

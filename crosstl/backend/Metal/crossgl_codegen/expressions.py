@@ -1,20 +1,24 @@
 """Renderers of the expression kinds that ``MetalToCrossGLConverter.generate_expression`` dispatches on: operators, calls, member and subscript access, casts, vector constructors and texture samples."""
 
+from typing import NamedTuple
+
+from ....translator.codegen.type_query_memo import scoped_type_query
 from ....translator.math_namespaces import (
     metal_fast_math_operation,
     metal_precise_math_operation,
 )
 from ...comma_expressions import crossgl_comma_expression
 from ..aggregate_scalar_conversions import (
-    refuse_aggregate_builtin_operation,
+    binary_operand_conversions,
     refuse_structure_operator,
     render_condition,
-    render_converted_aggregate_comparison,
     render_converted_operand,
     render_explicit_aggregate_scalar_conversion,
 )
+from ..array_braces import matrix_columns
 from ..array_members import import_array_member_call
 from ..bit_field_members import promote_bit_fields, promote_selected_bit_fields
+from ..free_operator_names import STEP_OPERATORS
 from ..half_texels import render_half_texel_operand
 from ..imageblocks import import_imageblock_call
 from ..implicit_constructor_conversions import convert_user_call_arguments
@@ -30,10 +34,11 @@ from ..MetalAst import (
     LambdaNode,
     TernaryOpNode,
     VariableNode,
+    VectorConstructorNode,
 )
 from ..non_uniform_resource_indices import mark_non_uniform_resource_index
 from ..ordered_atomics import refuse_unfenced_atomic_call
-from ..portable_builtins import render_portable_builtin_call
+from ..portable_builtins import render_portable_builtin_call, with_vector_arguments
 from ..quad_lane_moves import render_quad_lane_move
 from ..simd_group_template_overloads import unqualified_simd_group_function
 from ..simdgroup_lane_queries import generate_simdgroup_lane_query
@@ -42,6 +47,7 @@ from ..static_member_calls import (
     refuse_dependent_member_call,
     unresolved_static_member_call_owner,
 )
+from ..structure_steps import render_structure_step
 from ..texture_atomics import render_texture_atomic
 from ..value_receiver_calls import subscript_operator_node
 from ..vote_masks import (
@@ -57,8 +63,39 @@ from .support import (
 )
 
 
+class _BinaryPlan(NamedTuple):
+    matrix: str | None = None
+    wide: tuple | None = None
+    profiled: bool = False
+    conversions: tuple | None = None
+
+
 class MetalExpressionMixin:
     """Members of ``MetalToCrossGLConverter``: one renderer per expression node kind of ``generate_expression``."""
+
+    @scoped_type_query
+    def _binary_plan(self, expr):
+        """Select a built-in operator before rendering changes the visible declarations."""
+        cooperative_matrix_operation = {
+            "*": "cooperative_matrix_multiply",
+            "+": "cooperative_matrix_add",
+            "-": "cooperative_matrix_subtract",
+        }.get(expr.op)
+        if cooperative_matrix_operation is not None and all(
+            self.is_metal_cooperative_matrix_expression(operand)
+            for operand in (expr.left, expr.right)
+        ):
+            return _BinaryPlan(matrix=cooperative_matrix_operation)
+        left = self.wide_vector_expression_info(expr.left)
+        right = self.wide_vector_expression_info(expr.right)
+        if left is not None or right is not None:
+            return _BinaryPlan(wide=(left, right))
+        if (
+            expr.op in {"/", "+", "-", "*"}
+            and self.metal_arithmetic_profile(expr.op)[0] is not None
+        ):
+            return _BinaryPlan(profiled=True)
+        return _BinaryPlan(conversions=binary_operand_conversions(self, expr))
 
     def generate_binary_expression(self, expr, is_main=False):
         """Render a Metal binary operator expression as CrossGL syntax."""
@@ -92,34 +129,22 @@ class MetalExpressionMixin:
             contracted = self.generate_metal_contracted_arithmetic(expr, is_main)
             if contracted is not None:
                 return contracted
-        cooperative_matrix_operation = {
-            "*": "cooperative_matrix_multiply",
-            "+": "cooperative_matrix_add",
-            "-": "cooperative_matrix_subtract",
-        }.get(expr.op)
-        if cooperative_matrix_operation is not None and all(
-            self.is_metal_cooperative_matrix_expression(operand)
-            for operand in (expr.left, expr.right)
-        ):
+        plan = self._binary_plan(expr)
+        if plan.matrix is not None:
             left = self.generate_expression(expr.left, is_main)
             right = self.generate_expression(expr.right, is_main)
-            return f"{cooperative_matrix_operation}({left}, {right})"
-        wide_vector_binary = self.generate_wide_vector_binary_expression(expr, is_main)
-        if wide_vector_binary is not None:
-            return wide_vector_binary
-        if (
-            expr.op in {"/", "+", "-", "*"}
-            and self.metal_arithmetic_profile(expr.op)[0] is not None
-        ):
+            return f"{plan.matrix}({left}, {right})"
+        if plan.wide is not None:
+            return self.generate_wide_vector_binary_expression(
+                expr, is_main, operand_info=plan.wide
+            )
+        helpers = plan.conversions
+        if plan.profiled:
             profiled = self.generate_profiled_metal_arithmetic(expr, is_main)
             if profiled is not None:
                 return profiled
-        conversion_plan = self.metal_builtin_lowered_conversion_plan(
-            expr.op,
-            (expr.left, expr.right),
-        )
-        if conversion_plan is not None:
-            helpers, _converted_types = conversion_plan
+            helpers = binary_operand_conversions(self, expr)
+        if helpers is not None:
             operands = []
             for index, (operand, helper) in enumerate(
                 zip((expr.left, expr.right), helpers)
@@ -141,18 +166,6 @@ class MetalExpressionMixin:
                     f"{helper_name}({self.generate_expression(operand, is_main)})"
                 )
             return f"{operands[0]} {expr.op} {operands[1]}"
-        converted = render_converted_aggregate_comparison(self, expr, is_main)
-        if converted is not None:
-            return converted
-        refuse_aggregate_builtin_operation(
-            self, expr, getattr(expr, "source_location", None)
-        )
-        refuse_structure_operator(
-            self,
-            expr.op,
-            (expr.left, expr.right),
-            getattr(expr, "source_location", None),
-        )
         left = self.generate_binary_operand(expr.left, expr.op, False, is_main)
         right = self.generate_binary_operand(expr.right, expr.op, True, is_main)
         source_types = [
@@ -247,6 +260,7 @@ class MetalExpressionMixin:
 
     def generate_function_call_expression(self, expr, is_main=False):
         """Render a Metal free function or constructor call as CrossGL syntax."""
+        expr = with_vector_arguments(self, expr)
         if len(getattr(expr, "args", None) or ()) == 1:
             vote_mask = render_vote_mask_conversion(
                 self, expr.name, expr.args[0], is_main
@@ -594,14 +608,14 @@ class MetalExpressionMixin:
         if resource_size_expr is not None:
             return resource_size_expr
         if method == "get_num_mip_levels":
-            return f"textureQueryLevels({obj})"
+            return f"uint(textureQueryLevels({obj}))"
         if method == "get_num_samples":
             samples_function = (
                 "imageSamples"
                 if self.is_storage_image_expression(expr.object)
                 else "textureSamples"
             )
-            return f"{samples_function}({obj})"
+            return f"uint({samples_function}({obj}))"
         level_query = self.texture_level_query_call(
             obj, expr.object, method, expr.args, is_main
         )
@@ -755,6 +769,10 @@ class MetalExpressionMixin:
         """Render a Metal unary operator expression as CrossGL syntax."""
         if expr.op in {"-", "+", "~"}:
             promote_bit_fields(self, expr, "operand")
+        if expr.op in STEP_OPERATORS:
+            step = render_structure_step(self, expr, is_main)
+            if step is not None:
+                return step
         free_operator_call = self.generate_metal_free_operator_call(
             expr.op,
             (expr.operand,),
@@ -770,7 +788,7 @@ class MetalExpressionMixin:
             converted = render_converted_operand(self, expr.operand, is_main)
         if converted is not None:
             return f"({expr.op}{converted})"
-        if expr.op in {"-", "+", "~", "!", "++", "--"}:
+        if expr.op in {"-", "+", "~", "!"}:
             refuse_structure_operator(
                 self, expr.op, (expr.operand,), getattr(expr, "source_location", None)
             )
@@ -815,6 +833,10 @@ class MetalExpressionMixin:
 
     def generate_postfix_expression(self, expr, is_main=False):
         """Render a Metal postfix increment or decrement as CrossGL syntax."""
+        if expr.op in STEP_OPERATORS:
+            step = render_structure_step(self, expr, is_main, postfix=True)
+            if step is not None:
+                return step
         if expr.op in {"++", "--"} and isinstance(expr.operand, ArrayAccessNode):
             component_update = self.generate_small_vector_component_update(
                 expr.operand, expr.op, postfix=True, is_main=is_main
@@ -972,6 +994,11 @@ class MetalExpressionMixin:
 
     def generate_vector_constructor_expression(self, expr, is_main=False):
         """Render a Metal vector constructor as CrossGL syntax."""
+        columns = matrix_columns(self, expr.args, expr.type_name)
+        if columns is not expr.args:
+            location = getattr(expr, "source_location", None)
+            expr = VectorConstructorNode(expr.type_name, columns)
+            expr.source_location = location
         if len(getattr(expr, "args", None) or ()) == 1:
             vote_mask = render_vote_mask_conversion(
                 self, expr.type_name, expr.args[0], is_main
@@ -1032,12 +1059,8 @@ class MetalExpressionMixin:
         if diagnostic is not None:
             return diagnostic
         texture = self.generate_expression(expr.texture, is_main)
-        sampler_expr = expr.sampler
         coords_expr = expr.coordinates
-        if coords_expr is None and self.is_samplerless_sample_expression(expr.texture):
-            coords_expr = sampler_expr
-            sampler_expr = None
-        sampler = self.generate_expression(sampler_expr, is_main)
+        sampler = self.generate_expression(expr.sampler, is_main)
         sample_args = [texture]
         if sampler:
             sample_args.append(sampler)

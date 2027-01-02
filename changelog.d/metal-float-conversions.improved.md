@@ -1,1 +1,0 @@
-CUDA and HIP kernels targeting Metal can now convert between float and double buffers on load and store, including strided copies. Narrowing rounds to nearest with ties to even. Kernels that need unsupported double arithmetic still report an error.

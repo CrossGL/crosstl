@@ -10,6 +10,7 @@ from typing import (
 )
 
 from ..array_element_receivers import array_rank_at
+from ..forwarding_reference_accessors import reads_through_value_method
 from ..receiver_visibility import visible_receiver_declaration
 from .support import (
     IDENTIFIER_RE,
@@ -26,6 +27,38 @@ from .support import (
 
 class MetalCallRewriteMixin:
     """Members of ``MetalPreprocessor``: rewriting of implicit conversions and of member calls on struct receivers."""
+
+    def _indexed_conversion_receiver(
+        self, code, expression, position, source_type, type_aliases
+    ):
+        """An indexed pointer supplies an lvalue with the pointee's qualifiers."""
+        base = IDENTIFIER_RE.match(expression)
+        if base is None or self._subscript_end(expression, base.end()) != len(
+            expression
+        ):
+            return None
+        declaration = self._visible_receiver_declaration_at(
+            code, base.group(), position
+        )
+        if declaration is None:
+            return None
+        end = self._skip_cpp_trivia(code, declaration.declaration_end)
+        if code.startswith("[", end) and not code.startswith("[[", end):
+            return None
+        pointer = self._canonicalize_type_aliases_at(
+            declaration.raw_type_text, type_aliases or {}, declaration.type_position
+        )
+        if (
+            not pointer
+            or self._receiver_contract_from_type_text(pointer, source_type).indirection
+            != "*"
+        ):
+            return None
+        # A trailing const qualifies the pointer, not the element.
+        element = pointer.rpartition("*")[0].strip()
+        if self._pointer_pointee_value_type(f"{element}*") != source_type:
+            return None
+        return self._receiver_contract_from_type_text(element, source_type)
 
     def _try_rewrite_implicit_conversion_call(
         self,
@@ -132,6 +165,14 @@ class MetalCallRewriteMixin:
                     receiver = self._receiver_contract_from_type_text(
                         canonical_receiver, source_type
                     )
+        elif receiver_expression.endswith("]") and any(
+            method.receiver_address_spaces for method in candidates
+        ):
+            # A plain const conversion reads a copy. Only address-qualified
+            # overloads need the space of the indexed element for selection.
+            receiver = self._indexed_conversion_receiver(
+                code, receiver_expression, ident_start, source_type, type_aliases
+            )
         if receiver is None:
             construction = re.match(r"[A-Za-z_]\w*\s*([({])", receiver_expression)
             if construction is not None:
@@ -276,38 +317,36 @@ class MetalCallRewriteMixin:
             code,
             ident,
             ident_start,
-            set(field_structs_by_name),
+            field_structs_by_name.keys(),
             struct_type_aliases,
         )
         if receiver_declaration is not None:
             if resolved_receiver_type is None:
                 return None
-            receiver_contract = self._receiver_contract_from_type_text(
+            # The declaration determines both the access operator and the
+            # qualifiers of this receiver. Keep them from the same lookup.
+            current_receiver_contract = self._receiver_contract_from_type_text(
                 receiver_declaration.raw_type_text,
                 resolved_receiver_type,
             )
-            declared_type = f"{resolved_receiver_type}{receiver_contract.indirection}"
+            indirection = current_receiver_contract.indirection
+            if indirection not in {"", "*", "&", "&&"}:
+                return None
+            current_struct_name = resolved_receiver_type
+            required_access = "->" if indirection == "*" else "."
         else:
             declared_type = self._resolve_declared_type_at(
                 field_variable_types, ident, ident_start
             ) or self._resolve_declared_type_at(variable_types, ident, ident_start)
-        receiver_info = self._nested_member_receiver_info(
-            declared_type, field_structs_by_name
-        )
-        if receiver_info is None:
-            return None
-        current_struct_name, required_access = receiver_info
-        current_receiver_contract = (
-            implicit_receiver_contract
-            if ident == "self" and implicit_receiver_contract is not None
-            else self._receiver_contract_for_named_value(
-                code,
-                current_struct_name,
-                ident,
-                ident_start,
-                type_aliases=struct_type_aliases,
+            receiver_info = self._nested_member_receiver_info(
+                declared_type, field_structs_by_name
             )
-        )
+            if receiver_info is None:
+                return None
+            current_struct_name, required_access = receiver_info
+            current_receiver_contract = None
+        if ident == "self" and implicit_receiver_contract is not None:
+            current_receiver_contract = implicit_receiver_contract
 
         receiver_end = ident_end
         cursor = ident_end
@@ -352,6 +391,8 @@ class MetalCallRewriteMixin:
 
             while cursor < len(code) and code[cursor].isspace():
                 cursor += 1
+            if cursor >= len(code):
+                return None
             if code[cursor] == "(":
                 member, consumed = "operator()", 0
             else:
@@ -382,6 +423,14 @@ class MetalCallRewriteMixin:
                 if access == "->":
                     receiver = f"{receiver}[0]"
                 owner_struct = structs_by_name.get(current_struct_name)
+                receiver_is_const = self._receiver_constness(
+                    code,
+                    current_struct_name,
+                    ident,
+                    ident_start,
+                    current_receiver_contract,
+                    struct_type_aliases,
+                )
                 reference_methods = (
                     self._concrete_reference_methods(
                         owner_struct, member, code, arg_open
@@ -398,28 +447,16 @@ class MetalCallRewriteMixin:
                     )
                     and not re.search(r"\+\+|--", receiver)
                     and access == "."
+                    and not reads_through_value_method(
+                        self, owner_struct, member, code, arg_open, receiver_is_const
+                    )
                 ):
                     method = self._select_direct_reference_method(
                         code,
                         owner_struct,
                         reference_methods,
                         arg_open,
-                        receiver_is_const=(
-                            None
-                            if current_receiver_contract is not None
-                            and "constant" in current_receiver_contract.address_spaces
-                            else (
-                                current_receiver_contract.is_readonly
-                                if current_receiver_contract is not None
-                                else self._simple_receiver_constness(
-                                    code,
-                                    current_struct_name,
-                                    ident,
-                                    ident_start,
-                                    type_aliases=struct_type_aliases,
-                                )
-                            )
-                        ),
+                        receiver_is_const=receiver_is_const,
                     )
                     return self._build_direct_reference_accessor_rewrite(
                         code,
@@ -467,22 +504,7 @@ class MetalCallRewriteMixin:
                         struct,
                         template_overloads,
                         receiver=receiver,
-                        receiver_is_const=(
-                            None
-                            if current_receiver_contract is not None
-                            and "constant" in current_receiver_contract.address_spaces
-                            else (
-                                current_receiver_contract.is_readonly
-                                if current_receiver_contract is not None
-                                else self._simple_receiver_constness(
-                                    code,
-                                    current_struct_name,
-                                    ident,
-                                    ident_start,
-                                    type_aliases=struct_type_aliases,
-                                )
-                            )
-                        ),
+                        receiver_is_const=receiver_is_const,
                         arg_open=arg_open,
                         buffer_element_types=buffer_element_types,
                         local_variable_types=local_variable_types,

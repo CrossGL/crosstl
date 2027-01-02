@@ -63,8 +63,6 @@ METAL_STATEMENT_DELIMITER_RE = re.compile(r"[()\[\]<>{};\"'/]")
 METAL_TEMPLATE_ID_RE = re.compile(r"(?<=\w)<(?![=<])")
 METAL_TEMPLATE_DELIMITER_RE = re.compile(r"[()\[\]<>{};\"'/]")
 METAL_COMMENT_LITERAL_RE = re.compile(r"[\"'/]")
-METAL_SCOPE_DELIMITER_RE = re.compile(r"[{}\"'/]")
-METAL_NAMESPACE_DELIMITER_RE = re.compile(r"namespace|[{}\"'/]")
 METAL_STRING_LITERAL_PATTERN = r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
 METAL_STRING_EXPRESSION_PATTERN = (
     rf"(?:{METAL_STRING_LITERAL_PATTERN})"
@@ -621,6 +619,8 @@ class _MetalContainingSpanLookup:
     boundaries: Optional[List[int]]
     containing_spans: Optional[List[Optional[Tuple[int, int]]]]
     # Every start and end, sorted: ``_containing_span`` is constant between them.
+    # For nested spans in source order, the greatest end through each index.
+    prefix_ends: Optional[List[int]] = None
 
 
 @dataclass(frozen=True)

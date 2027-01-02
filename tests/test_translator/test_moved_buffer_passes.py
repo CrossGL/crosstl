@@ -139,3 +139,70 @@ def test_displaced_buffer_operands_execute(tmp_path):
         [-1.0, -1.0, -1.0, 123.0, -1.0],
         [100.0],
     ]
+
+
+def test_only_functions_taking_addresses_need_a_second_walk(monkeypatch):
+    program = parse("""shader Helpers {
+        int no_address(int n) { return n + 1; }
+        void by_address() {
+            int data[4];
+            int* p = &data[1];
+            p[0] = 5;
+        }
+    }""")
+    visited = []
+    walk = memory_pointers.function_body_nodes
+    index = memory_pointers._index_addressed_loads
+
+    def counted(function):
+        visited.append(function.name)
+        return walk(function)
+
+    def count_address_walks(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(memory_pointers, "function_body_nodes", counted)
+            return index(*args)
+
+    monkeypatch.setattr(memory_pointers, "_index_addressed_loads", count_address_walks)
+    memory_pointers.lowered_program(program, "directx", "metal")
+    assert visited == ["by_address"]
+
+
+def test_buffer_member_address_keeps_the_original_element_and_index():
+    program = parse("""shader Helpers {
+        void read() { int* p = &buffer_load(b, 7).values[3]; }
+    }""")
+    selected = memory_pointers._point_references(program)
+    memory_pointers._index_pointer_parameters(program)
+    memory_pointers._index_addressed_loads(selected)
+    pointer = program.functions[0].body.statements[0].initial_value
+    value = pointer.operand
+    assert pointer.operator == "&"
+    assert value.index_expr.value == 3
+    assert value.array_expr.member == "values"
+    element = value.array_expr.object_expr
+    assert isinstance(element, ast.ArrayAccessNode)
+    assert element.array_expr.name == "b" and element.index_expr.value == 7
+
+
+def test_a_reference_rewritten_as_a_pointer_can_add_the_first_address():
+    program = parse("shader Helpers { void read() {} }")
+    function = program.functions[0]
+    integer = ast.PrimitiveType("int")
+    buffer = ast.PointerReinterpretNode(
+        ast.IdentifierNode("words"), ast.PointerType(integer)
+    )
+    load = ast.FunctionCallNode(
+        ast.IdentifierNode("buffer_load"), [buffer, ast.LiteralNode(2, integer)]
+    )
+    variable = ast.VariableNode("ref", ast.ReferenceType(integer), load)
+    function.body.statements = [variable]
+    selected = memory_pointers._point_references(program)
+    assert isinstance(variable.var_type, ast.PointerType)
+    memory_pointers._index_pointer_parameters(program)
+    memory_pointers._index_addressed_loads(selected)
+    address = variable.initial_value
+    assert address.operator == "&"
+    assert isinstance(address.operand, ast.ArrayAccessNode)
+    assert address.operand.array_expr is buffer
+    assert address.operand.index_expr.value == 2

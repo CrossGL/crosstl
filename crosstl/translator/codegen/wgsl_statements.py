@@ -12,6 +12,7 @@ from ..ast import (
     ForInNode,
     ForNode,
     FunctionCallNode,
+    IdentifierNode,
     IfNode,
     LiteralNode,
     LoopNode,
@@ -32,6 +33,7 @@ from .wgsl_boolean_xor import (
     wgsl_boolean_xor_assignment_statement,
 )
 from .wgsl_buffer_atomics import WGSLCompareExchangeLoop, WGSLFloatUpdateLoop
+from .wgsl_image_atomics import wgsl_image_atomic_statement
 from .wgsl_integer_operands import (
     BITWISE_OPERATORS,
     MIXED_INTEGER_OPERATORS,
@@ -124,6 +126,9 @@ class WGSLStatementMixin:
         if isinstance(stmt, ExpressionStatementNode):
             if isinstance(stmt.expression, AssignmentNode):
                 return self.generate_assignment_statement(stmt.expression, indent)
+            texel_atomic = wgsl_image_atomic_statement(self, stmt.expression)
+            if texel_atomic is not None:
+                return f"{pad}{texel_atomic};"
             assignment = self.increment_assignment(stmt.expression)
             if assignment is not None:
                 return self.generate_assignment_statement(assignment, indent)
@@ -298,6 +303,15 @@ class WGSLStatementMixin:
             refuse_int_builtin_member_write(self, expr.operand)
             operator = "+=" if expr.operator == "++" else "-="
             return f"{self.generate_expression(expr.operand)} {operator} 1"
+        if (
+            isinstance(expr, FunctionCallNode)
+            and isinstance(expr.function, IdentifierNode)
+            and expr.function.name in self.GEOMETRIC_CALLS
+            and not self.is_user_function_name(expr.function.name)
+        ):
+            # Scalar dot becomes a product, reflect and refract become
+            # swizzles. These are no longer calls in statement position.
+            return f"_ = {self.generate_expression(expr)}"
         return self.generate_expression(expr)
 
     def case_selector(self, value, selector_type):

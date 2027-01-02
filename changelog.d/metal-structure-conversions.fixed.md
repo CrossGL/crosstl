@@ -1,1 +1,0 @@
-- Metal input: a structure converts to a number with the conversion operator for its address space, also as the argument of an overloaded method. The structure itself was passed, which the Metal compiler refuses.

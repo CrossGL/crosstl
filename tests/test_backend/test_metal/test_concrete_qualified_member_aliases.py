@@ -13,6 +13,10 @@ import re
 import pytest
 
 import crosstl
+from crosstl.backend.Metal.concrete_qualified_aliases import (
+    resolve_instance_qualified_type_aliases,
+)
+from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 
 _SOURCE = """
 #include <metal_stdlib>
@@ -124,3 +128,67 @@ def test_member_type_of_local_owner_alias_resolves(tmp_path, backend):
     assert "kernel_t" not in output
     if backend == "metal":
         assert "threadgroup float scratch[" in output
+
+
+_TYPES = """
+template <typename T> struct Traits { using Scalar = T; };
+template <typename T> struct Other { using Scalar = T; };
+"""
+
+
+def test_repeated_aliases_read_each_specialization_once_per_source(monkeypatch):
+    processor = MetalPreprocessor()
+    find = processor._find_matching_angle
+    declarations = []
+
+    def track(code, start):
+        if code.endswith("class Traits", 0, start):
+            declarations.append(start)
+        return find(code, start)
+
+    monkeypatch.setattr(processor, "_find_matching_angle", track)
+    uses = """
+typename ::Traits<float>::Scalar first;
+typename Other<float>::Scalar other;
+typename Traits<unsigned int>::Scalar second;
+typename Traits<float>::Scalar last;
+"""
+    first = "typename ::Traits<float>::Scalar"
+    second = "typename Traits<unsigned int>::Scalar"
+    last = "typename Traits<float>::Scalar"
+    for arguments, x, y, z in (
+        (("uint",), "float", second, "float"),
+        (("float",), first, "unsigned int", last),
+        (("float", "uint"), first, second, last),
+        ((), "float", "unsigned int", "float"),
+    ):
+        special = "".join(
+            f"template <> class Traits<{arg}> {{ using Scalar = short; }};\n"
+            for arg in arguments
+        )
+        source = _TYPES + special + uses
+        resolved = resolve_instance_qualified_type_aliases(processor, source)
+        assert resolved == _TYPES + special + f"""
+{x} first;
+float other;
+{y} second;
+{z} last;
+"""
+        assert declarations == [m.end() for m in re.finditer("class Traits", source)]
+        declarations.clear()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    (
+        "template <typename U> struct Traits<vec<U, 2>> { using Scalar = U; };",
+        "namespace N { template <typename U> struct Traits { using Scalar = int; }; }",
+        "template <> struct Traits<float;",
+    ),
+)
+def test_uncertain_owner_keeps_its_member_type(extra):
+    use = "typename Traits<float>::Scalar x;"
+    source = _TYPES + extra + "\n" + use + "\ntypename Other<float>::Scalar y;"
+    resolved = resolve_instance_qualified_type_aliases(MetalPreprocessor(), source)
+    assert use in resolved
+    assert "float y;" in resolved

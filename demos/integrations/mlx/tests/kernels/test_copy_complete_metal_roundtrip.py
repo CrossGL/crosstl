@@ -1051,7 +1051,7 @@ def _roundtrip_pinned_mlx_copy_through_metal(
             {
                 "name": workload.entry_point,
                 "stage": "compute",
-                "executionConfig": {},
+                "executionConfig": {"workgroupSize": [1, 1, 1]},
             }
         ]
         expected_resources = COPY_METAL_RESOURCES_BY_ENTRY[workload.entry_point]

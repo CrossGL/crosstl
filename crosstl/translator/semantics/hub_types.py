@@ -254,10 +254,12 @@ SAME_AS_ARGUMENTS = frozenset(
     }
 )
 # Calls whose result has the first operand's type: ldexp(x, exponent), frexp(x, out exponent), modf(x, out whole),
-# the vector functions, the bit fields and the derivatives.
+# the vector functions, bit fields (after broadcasting the base, if needed), the derivatives
+# and WGSL's read behind a barrier.
 _SAME_AS_FIRST = frozenset(
     {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
     | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {"workgroupUniformLoad"}
     | {f"atomic{name}" for name in ("Load", "Add", "Sub", "Min", "Max", "And", "Or")}
     | {"atomicXor", "atomicExchange", "atomicCompSwap", "atomicCompareExchange"}
     | {
@@ -278,13 +280,27 @@ _C_FLOAT_FUNCTIONS = frozenset(
     "scalb tgamma divmodQuotient divmodRemainder".split()
 )
 # GLSL's vector relations, which give a ``bool`` per component, and its bit counts, which give an ``int``.
-_VECTOR_RELATIONS = frozenset(
-    {"lessThan", "lessThanEqual", "greaterThan", "greaterThanEqual"}
-    | {"equal", "notEqual", "not"}
-)
+VECTOR_RELATION_ARITIES = {
+    "lessThan": 2,
+    "lessThanEqual": 2,
+    "greaterThan": 2,
+    "greaterThanEqual": 2,
+    "equal": 2,
+    "notEqual": 2,
+    "not": 1,
+}
 _BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
 # Reads of a byte-address buffer; the plain ``buffer_load`` reads an element of whatever buffer it names.
 _WORD_LOADS = {"buffer_load2": 2, "buffer_load3": 3, "buffer_load4": 4}
+_WORD_LOAD_METHODS = {"Load": 1, "Load2": 2, "Load3": 3, "Load4": 4}
+# ``buffer_load(b, address)`` and ``b.Load(address)`` of one of these read a word.
+_BYTE_BUFFERS = frozenset(
+    {
+        "ByteAddressBuffer",
+        "RWByteAddressBuffer",
+        "RasterizerOrderedByteAddressBuffer",
+    }
+)
 _PACKED_DOTS = {"dot4add_i8packed": INT32, "dot4add_u8packed": UINT32}
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
@@ -411,7 +427,7 @@ _SHADOW_GATHER_CALLS = frozenset(
     {"textureGather", "textureGatherOffset", "texelFetch", "texelFetchOffset"}
 )
 _TEXEL_RESOURCE = re.compile(
-    r"([iu]?)(image|sampler|texture|subpassInput)\w*?(Shadow)?"
+    r"([iu]64(?=image)|[iu]?)(image|sampler|texture|subpassInput)\w*?(Shadow)?"
 )
 _SIZE_QUERIES = frozenset({"textureSize", "imageSize"})
 _RESOURCE_QUERIES = _SIZE_QUERIES | {
@@ -421,10 +437,16 @@ _RESOURCE_QUERIES = _SIZE_QUERIES | {
 }
 RESOURCE_VALUE_CALLS = _TEXEL_READ_CALLS | _RESOURCE_QUERIES
 _RESOURCE_SHAPE = re.compile(
-    r"[iu]?(?:image|sampler|texture)(1D|2DRect|2D|3D|Cube|Buffer)(?:MS)?(Array)?"
+    r"(?:[iu]64(?=image)|[iu]?)(?:image|sampler|texture)(1D|2DRect|2D|3D|Cube|Buffer)(?:MS)?(Array)?"
 )
 _SIZE_LANES = {"1D": 1, "Buffer": 1, "2D": 2, "2DRect": 2, "Cube": 2, "3D": 3}
-_TEXEL_KINDS = {"": FLOAT32, "i": INT32, "u": UINT32}
+_TEXEL_KINDS = {
+    "": FLOAT32,
+    "i": INT32,
+    "u": UINT32,
+    "i64": HubType("i", 64),
+    "u64": HubType("u", 64),
+}
 
 
 def _constant_block_value(declared):
@@ -435,10 +457,16 @@ def _constant_block_value(declared):
 
 # Subgroup operations whose result has the type of their first operand.
 _WAVE_OPERATIONS_OF_THEIR_VALUE = frozenset(
-    "WaveActiveSum WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor "
-    "WavePrefixSum WavePrefixProduct WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor "
-    "WaveShuffleAndFillUp QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
-)
+    "WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor WaveShuffleAndFillUp WaveRotate "
+    "WaveClusteredRotate QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
+) | {
+    f"{lanes}{operation}"
+    for lanes in (
+        "WaveActive WavePrefix WavePrefixInclusive WavePrefixExclusive WaveClustered WaveMulti WaveMultiPrefix "
+        "WaveMultiPrefixInclusive WaveMultiPrefixExclusive QuadActive"
+    ).split()
+    for operation in "Sum Product Min Max BitAnd BitOr BitXor".split()
+}
 
 # CUDA's warp functions that give another lane's value, their second argument.
 _WARP_MOVES = frozenset(
@@ -489,7 +517,10 @@ class TypeScope:
                     members[member.name] = member_type
             self.structs[struct.name] = members
         overloaded = set()
+        self.generics: dict[str, list] = {}
         for function in iter_functions(program):
+            if getattr(function, "generic_params", None):
+                self.generics.setdefault(function.name, []).append(function)
             known = self.functions.get(function.name)
             if known is not None and _type_key(known) != _type_key(
                 function.return_type
@@ -613,7 +644,9 @@ class TypeScope:
         declared = self.node_type(access.object_expr)
         if declared is None and isinstance(access.object_expr, A.FunctionCallNode):
             name = call_name(access.object_expr)
-            if name in self.structs and name not in self.functions:
+            if name in self.functions:
+                declared = self.functions[name]
+            elif name in self.structs:
                 return A.NamedType(name)  # a structure built in place
         if _is_pointer(declared):
             return element_type_node(declared)
@@ -648,7 +681,10 @@ class TypeScope:
                 return type_from_node(self.node_type(expr))
             if expr.op == "&":
                 return None  # an address, not a value of the operand's type
-            return self.infer(expr.operand)
+            operand = self.infer(expr.operand)
+            if expr.op in ("-", "~", "+") and operand and not self.keeps_narrow:
+                return promote(operand)
+            return operand
         if isinstance(expr, A.TernaryOpNode):
             return self._infer_selection(
                 expr.condition, expr.true_expr, expr.false_expr
@@ -758,8 +794,11 @@ class TypeScope:
         return None
 
     def _infer_method(self, access):
-        """The type of a call of ``access``, when it is a method of a ray query."""
+        """The type of a call of ``access``, when it is a method of a ray query or a load of a byte-address buffer."""
         declared = self.node_type(access.object_expr)
+        if _struct_name(declared) in _BYTE_BUFFERS:
+            words = _WORD_LOAD_METHODS.get(access.member)
+            return UINT32.with_lanes(words) if words else None
         if canonical_ray_query_type(str(getattr(declared, "name", ""))) is None:
             return None
         return type_from_name(ray_query_result_type(access.member) or "")
@@ -824,8 +863,15 @@ class TypeScope:
                 return HubType(first.kind, 32)
             return first.scalar if first is not None else None
         if name in _SAME_AS_FIRST and name not in self.functions:
+            if name == "bitfieldInsert" and len(arguments) == 4:
+                return bitfield_broadcast_type(first, self.infer(arguments[1])) or first
             return first
-        if name in _VECTOR_RELATIONS and name not in self.functions:
+        if name in VECTOR_RELATION_ARITIES and name not in self.functions:
+            # A scalar on the left broadcasts across the right-hand vector.
+            # Leave an unknown width to the target instead of discarding a reduction.
+            if first is not None and lanes == 1 and len(arguments) == 2:
+                second = self.infer(arguments[1])
+                return BOOL.with_lanes(second.lanes) if second is not None else None
             return BOOL.with_lanes(lanes) if first is not None else None
         if name in _BIT_COUNTS and name not in self.functions:
             return INT32.with_lanes(lanes) if first is not None else None
@@ -836,6 +882,8 @@ class TypeScope:
         if name in SAME_AS_ARGUMENTS and arguments:
             result = first
             for value in map(self.infer, arguments[1:]):
+                if value is not None and value == result and value.kind in "iu":
+                    continue  # These functions exist for every integer type.
                 kept = (
                     _narrow_result(name, result, value) if self.keeps_narrow else None
                 )
@@ -864,9 +912,19 @@ class TypeScope:
             return texel
         if self._loads_an_element(expr):
             element = self.node_type(expr)
-            return type_from_node(element) if element is not None else None
+            if element is None:
+                kind = _struct_name(self.node_type(expr.arguments[0]))
+                return UINT32 if kind in _BYTE_BUFFERS else None
+            return type_from_node(element)
         if name in _WORD_LOADS and name not in self.functions:
             return UINT32.with_lanes(_WORD_LOADS[name])
+        generics = self.generics and self.generics.get(name.partition("<")[0].strip())
+        if generics:
+            from .generic_results import generic_result
+
+            result = generic_result(self, generics, name, expr)
+            if result is not None:
+                return result
         if name in self.overloads:
             return self._infer_overload(name, expr)
         if name in self.functions:
@@ -1016,6 +1074,23 @@ def component_result(
     return None
 
 
+def bitfield_broadcast_type(base, insert):
+    """Common integer vector for a single scalar bitfieldInsert operand."""
+    if not base or not insert or base.lanes == insert.lanes:
+        return None
+    if min(base.lanes, insert.lanes) != 1:
+        return None
+    if base.kind not in {"i", "u"} or insert.kind not in {"i", "u"}:
+        return None
+    if base.scalar == insert.scalar:
+        return insert if base.lanes == 1 else base
+    if base.bits == insert.bits == 32:
+        # Use the same promotion as the component-wise library helpers,
+        # including for an unsuffixed zero beside an unsigned vector.
+        return arithmetic_result(base, insert)
+    return None
+
+
 def arithmetic_result(left: HubType | None, right: HubType | None) -> HubType | None:
     """The usual arithmetic conversions of two operand types; ``None`` when either is unknown."""
     if left is None or right is None:
@@ -1111,6 +1186,15 @@ def iter_functions(program):
         yield from getattr(stage, "local_functions", None) or []
         if getattr(stage, "entry_point", None) is not None:
             yield stage.entry_point
+
+
+def resource_declarations(program):
+    """The global variables of ``program``, those of its stages, and the parameters of its functions."""
+    yield from getattr(program, "global_variables", None) or []
+    for stage in _stages(program):
+        yield from getattr(stage, "local_variables", None) or []
+    for function in iter_functions(program):
+        yield from function.parameters or []
 
 
 def _stages(program):

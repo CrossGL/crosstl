@@ -284,11 +284,15 @@ def render_entries(
     from .translator.codegen import get_codegen
     from .translator.codegen.index_range_contracts import check_index_ranges
     from .translator.semantics.word_view_fallback import (
+        WordViewRetry,
         generate_or_view_words,
         import_or_view_words,
     )
 
     check_workers(max_workers)
+    # Keep the snapshot in the parent and out of the serialized worker input.
+    # Discovery and single-entry retries still do their own complete import.
+    retry = WordViewRetry() if names and len(names) > 1 else None
     import_target = functools.lru_cache(maxsize=None)(
         lambda word_views=False: _crosstl._target_program(
             file_path,
@@ -302,6 +306,7 @@ def render_entries(
             split_kernels=names is None,
             narrow_buffer_layout=narrow_buffer_layout,
             word_views=word_views,
+            word_retry=retry,
         )
     )
 

@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import opencl, wgsl
 from .cases import BY_ID, CANARY, CASES, compare
 from .interface import InterfaceChanged, interface
 from .native import buffer_files
@@ -36,10 +37,20 @@ from .toolchains import profile
 from .validators import BINARIES, CONFIGS, ENVIRONMENTS, HLSL_PROFILE, TARGETS, validate
 
 GUARD_WORDS = 32
+# Supplemental compiler checks stay outside the default runtime matrix and device scoreboards.
+TRANSLATIONS = {**TARGETS, "wgsl": ".wgsl", "opencl": ".cl"}
+CHECKERS = {"wgsl": (wgsl, wgsl.AGGREGATES), "opencl": (opencl, opencl.HALF_CASES)}
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def input_digest(buffers):
+    """Preserve the order and boundaries of the buffers supplied to a launch."""
+    if len(buffers) == 1:
+        return digest(buffers[0].tobytes())
+    return digest(json.dumps([digest(data.tobytes()) for data in buffers]).encode())
 
 
 def compile_only_runtime():
@@ -84,10 +95,10 @@ class Cell:
     expected_storage: bytes | None = None
 
 
-def translate(case, target, route, root):
+def translate(case, target, route, root, *, environment="vulkan1.1"):
     directory = root / case.id / target / route
     directory.mkdir(parents=True, exist_ok=False)
-    artifact = directory / ("shader" + TARGETS[target])
+    artifact = directory / ("shader" + TRANSLATIONS[target])
     if route == "reference":
         artifact.write_bytes(case.src.read_bytes())
         return artifact, {"status": "reference"}
@@ -98,6 +109,8 @@ def translate(case, target, route, root):
         target=target,
         artifact=str(artifact),
     )
+    if target == "spirv":
+        job["environment"] = environment
     options = dict(case.source_options)
     if case.lang in HOST_SIZED_LANGUAGES:
         # The harness dispatches the source with case.group threads per threadgroup and says so.
@@ -137,15 +150,7 @@ def prepare(
         readings=case.readings,
         rule=case.rule,
         sourceSHA256=digest(case.src.read_bytes()),
-        inputSHA256=(
-            digest(case.input_buffers[0].tobytes())
-            if len(case.input_buffers) == 1
-            else digest(
-                json.dumps(
-                    [digest(data.tobytes()) for data in case.input_buffers]
-                ).encode()
-            )
-        ),
+        inputSHA256=input_digest(case.input_buffers),
         environment=environment,
         host=platform.system(),
         translation=translation,
@@ -157,6 +162,11 @@ def prepare(
         cell.outcome = translation["status"]
         return cell
     base["artifactSHA256"] = digest(artifact.read_bytes())
+    if target in CHECKERS:
+        checker, _ = CHECKERS[target]
+        base["validation"] = checker.validate(artifact)
+        cell.outcome = checker.outcome(case.id, base["validation"])
+        return cell
     try:
         if case.vulkan_local_size is not None and (
             route != "reference"
@@ -211,8 +221,10 @@ def prepare(
                 omitted_input=case.omitted_input,
                 spec_id_zero=case.spec_id_zero,
                 specialize_group_x=case.specialize_group_x,
+                d3d12_texture_slot=case.d3d12_texture_slot,
                 d3d12_queue=case.d3d12_queue,
                 d3d12_cbv=case.d3d12_cbv,
+                d3d12_sample_query=case.d3d12_sample_query,
                 vulkan_local_size=case.vulkan_local_size,
             )
             if case.vulkan_local_size is not None:
@@ -286,6 +298,15 @@ def prepare(
             base["message"] = "DXIL barrier checks require a direct HLSL reference."
             return cell
         guard["dxil_barrier"] = case.dxil_barrier
+    if (
+        target == "hlsl"
+        and case.d3d12_sample_query is not None
+        and case.d3d12_sample_query[0] in {"RWTexture2DMS", "RWTexture2DMSArray"}
+        and profile == HLSL_PROFILE
+    ):
+        # Only the original UAV needs 6.7. DXC's 6.6 rejection names no
+        # required profile, so the ordinary diagnostic fallback cannot infer it.
+        profile = "cs_6_7"
     validations, reflection = validate(
         artifact,
         target,
@@ -313,6 +334,12 @@ def prepare(
     if target == "hlsl":
         try:
             abi["resources"] = _resources(abi, reflection)
+            if case.d3d12_sample_query is not None and (
+                reflection.get("sampleQuery") != case.d3d12_sample_query
+            ):
+                raise InterfaceChanged(
+                    "Cannot verify the multisample operation in DXIL"
+                )
             if case.d3d12_cbv is not None:
                 slot, space = (
                     (0, 0) if isinstance(case.d3d12_cbv, str) else case.d3d12_cbv
@@ -322,6 +349,13 @@ def prepare(
                     raise InterfaceChanged(
                         f"Expected DXIL to bind b{slot}, space{space}"
                     )
+            if case.d3d12_texture_slot is not None and (
+                reflection.get("boundedTextureSlot") != case.d3d12_texture_slot
+                or any(item["stride"] != 4 for item in abi["resources"])
+            ):
+                raise InterfaceChanged(
+                    "Cannot verify the two-descriptor access in DXIL"
+                )
             if queue := abi.get("d3d12_queue"):
                 if (
                     any(item["stride"] != 4 for item in abi["resources"])
@@ -476,7 +510,9 @@ def run_suite(
             route = "reference" if reference else "translated"
             if reference and target != case.lang:
                 continue
-            artifact, translation = translate(case, target, route, root)
+            artifact, translation = translate(
+                case, target, route, root, environment=environment
+            )
             for config in configs:
                 cells.append(
                     prepare(
@@ -594,8 +630,23 @@ def main(argv=None):
         [BY_ID[name] for name in args.cases.split(",")] if args.cases else list(CASES)
     )
     targets, configs = args.targets.split(","), args.configs.split(",")
-    if set(targets) - set(TARGETS) or set(configs) - set(CONFIGS):
+    if set(targets) - set(TRANSLATIONS) or set(configs) - set(CONFIGS):
         parser.error("Unknown target or compile configuration")
+    supplemental = CHECKERS.keys() & set(targets)
+    if supplemental and (
+        len(targets) != 1
+        or args.runtimes != "none"
+        or configs != ["strict"]
+        or args.reference
+        or args.heldout_per_family
+        or args.baseline
+        or args.update_baseline
+        or args.environment != "vulkan1.1"
+        or any(case.id not in CHECKERS[targets[0]][1] for case in cases)
+    ):
+        parser.error(
+            "Supplemental checks require explicit supported cases and --runtimes none, strict translation only"
+        )
     selection = select_runtimes(args.runtimes, targets)
     args.output.mkdir(parents=True, exist_ok=False)
     root = args.output.resolve()
@@ -634,6 +685,11 @@ def main(argv=None):
         for record in records:
             stream.write(json.dumps(record, sort_keys=True) + "\n")
     print(summary(records))
+    if supplemental:
+        # Like other unscored cases, compiler rejections are findings. Missing checks need attention in CI.
+        return int(
+            any(row["outcome"] not in {"compiled-only", "invalid"} for row in records)
+        )
     if not args.baseline:
         return 0
     from .scoreboard import check, improvements, merge

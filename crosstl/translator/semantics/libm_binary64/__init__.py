@@ -26,6 +26,7 @@ group:
 from .lowering import (
     BINARY64_TARGETS,
     FUNCTIONS,
+    SOFTWARE_TARGETS,
     TARGET_FUNCTIONS,
     Binary64MathError,
     helper_program_source,
@@ -36,6 +37,7 @@ __all__ = [
     "BINARY64_TARGETS",
     "Binary64MathError",
     "FUNCTIONS",
+    "SOFTWARE_TARGETS",
     "TARGET_FUNCTIONS",
     "helper_program_source",
     "lower_binary64_math",

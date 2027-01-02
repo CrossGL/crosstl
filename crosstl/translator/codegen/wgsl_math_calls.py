@@ -158,6 +158,7 @@ class WGSLMathCallMixin:
             "length",
             "distance",
             "dot",
+            "faceforward",
             "normalize",
         }
     )
@@ -631,9 +632,59 @@ class WGSLMathCallMixin:
             rendered[index] = f"{target}({rendered[index]})"
         return rendered
 
+    GEOMETRIC_CALLS = {"dot": 2, "normalize": 1, "reflect": 2, "refract": 3}
+
+    def generate_geometric_call(self, name, arguments):
+        """Keep vector calls and lower scalar overloads that WGSL lacks."""
+        if len(arguments) != self.GEOMETRIC_CALLS[name]:
+            return None
+        if name == "normalize":
+            first = self.expression_type(arguments[0])
+            shape = self.vector_shape(first)
+            if shape and shape[0] in {"f32", "f16"}:
+                return f"normalize({self.generate_expression(arguments[0])})"
+            scalars = [self.scalar_type_name(first)]
+        else:
+            # A vector second argument rules out the scalar overload without
+            # having to inspect a possibly nested first argument.
+            second = self.scalar_type_name(self.expression_type(arguments[1]))
+            if second is None:
+                return None
+            scalars = [
+                self.scalar_type_name(self.expression_type(arguments[0])),
+                second,
+            ]
+            if name == "refract":
+                scalars.append(
+                    self.scalar_type_name(self.expression_type(arguments[2]))
+                )
+        if any(t not in {"f32", "i32", "u32"} for t in scalars):
+            return None
+        values = []
+        for argument, scalar in zip(arguments, scalars):
+            text = self.generate_expression(argument)
+            values.append(text if scalar == "f32" else f"f32({text})")
+        if name == "dot":
+            return f"({values[0]} * {values[1]})"
+        if name == "normalize":
+            return f"sign({values[0]})"
+        # A zero second component preserves the inner product and the first
+        # component of the result. Each expression occurs once, and the ratio
+        # in refract stays scalar, including for total internal reflection.
+        values[:2] = [f"vec2<f32>({value}, 0.0)" for value in values[:2]]
+        return f"{name}({', '.join(values)}).x"
+
     def builtin_math_call_type(self, function_name, arguments):
         """Return the result type of a GLSL math built-in call, or None if unknown."""
         if not arguments or self.is_user_function_name(function_name):
+            return None
+        if function_name in {"reflect", "refract"}:
+            # Both overloads return the type of the incident ray. The
+            # normal has that same shape, including in a nested reflection.
+            if len(arguments) == self.GEOMETRIC_CALLS[function_name]:
+                normal = self.expression_type(arguments[1])
+                if self.scalar_type_name(normal) in {"f32", "i32", "u32"}:
+                    return "f32"
             return None
         if function_name == "fabs":
             function_name = "abs"
@@ -668,6 +719,11 @@ class WGSLMathCallMixin:
             return float_component if size is None else f"vec{size}<{float_component}>"
         if function_name in self.COMPONENT_RESULT_BUILTINS:
             argument_type = self.expression_type(arguments[0])
+            if function_name == "dot" and self.scalar_type_name(argument_type) in {
+                "i32",
+                "u32",
+            }:
+                return "f32"
             return self.vector_component_type(argument_type) or self.scalar_type_name(
                 argument_type
             )

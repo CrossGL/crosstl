@@ -102,8 +102,19 @@ python -m tests.conformance.corpus.run --output /tmp/corpus-run --targets metal,
 
 Every (unit, target) cell is translated in a persistent worker (only `crosstl.translate` is timed), checked by
 the target's native checker, and classified as usable, degraded (accepted but with a fallback marker or no entry
-point), refused (typed diagnostic), invalid, translator error, timeout or worker crash. `summary.json` reports the
+point), refused (typed diagnostic), invalid, translator error, timeout or worker crash. A file of some hundred
+kernels, such as MLX's `binary.metal`, does not fit the time limit. Its `kernelSamples` in the manifest name a number of
+kernels for each target, and its cell is `sampled` when a fixed, evenly spread sample of that many translates and passes
+the checker. A sample never counts as a usable file. If the selected scoreboard already records a usable
+file for that target, the host continues translating and checking every kernel, including on a timing retry.
+Other targets and profiles can still use the configured sample. `summary.json` reports the
 usable share per (source, target) pair over feasible cells and the p50/p95/max latency per source language.
+
+For a partial check, `results.jsonl` records the requested count, source SHA-256 and selected entry names
+in `sample`. A worker that fails before returning its selection leaves the names empty. A full check writes
+`sample: null`. A passing sample can resolve a failure of that request or a checker failure on those exact
+entries. The tracker keeps earlier whole-file failures open until the whole file is checked again.
+
 The GLSL share includes ray, mesh and task stages checked with glslang's Vulkan 1.2 profile. A typed refusal
 on one of these inputs counts against the share even when it prevents the checker from running. The desktop
 OpenGL and WebGL 2 stage limits still apply to their respective profiles.
@@ -113,3 +124,12 @@ a loaded runner inflates the first far more than the second. Translations are jo
 `translations.jsonl` as they finish, so `--resume` continues an interrupted run. `.github/workflows/corpus.yml`
 runs the Linux job (HLSL, GLSL, GLSL ES and SPIR-V outputs) on pull requests that touch the translator or the
 tier, and adds the macOS job (MSL outputs) nightly, on demand and on pull requests labelled `ci:full`.
+
+When latency exceeds a budget, the corpus runner repeats slow translations in isolation. It checks the tail
+and maximum first. For the median it starts close to the limit and stops once half the cells meet it.
+Every cell retains its original measurement unless a matching repeat improves it. Crashes and timeouts
+still count at the full per-cell limit.
+
+CI passes `--repeat-until-seconds 18000` to reserve time to write and upload the report in the 330-minute
+job. After that point the runner starts no more repeats. The first translation, native checks, comparisons
+and budgets still apply to every cell. Local runs have no cutoff by default.

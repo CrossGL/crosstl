@@ -1,1 +1,0 @@
-- OpenGL output of a vertex or fragment shader with `const float3 n = normalize(normal);` compiles. GLSL before 4.20 accepts `const` on constant expressions only, so the output leaves it out there, also in loops over an array.
