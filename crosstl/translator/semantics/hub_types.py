@@ -279,10 +279,15 @@ _C_FLOAT_FUNCTIONS = frozenset(
     "scalb tgamma divmodQuotient divmodRemainder".split()
 )
 # GLSL's vector relations, which give a ``bool`` per component, and its bit counts, which give an ``int``.
-_VECTOR_RELATIONS = frozenset(
-    {"lessThan", "lessThanEqual", "greaterThan", "greaterThanEqual"}
-    | {"equal", "notEqual", "not"}
-)
+VECTOR_RELATION_ARITIES = {
+    "lessThan": 2,
+    "lessThanEqual": 2,
+    "greaterThan": 2,
+    "greaterThanEqual": 2,
+    "equal": 2,
+    "notEqual": 2,
+    "not": 1,
+}
 _BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
 # Reads of a byte-address buffer; the plain ``buffer_load`` reads an element of whatever buffer it names.
 _WORD_LOADS = {"buffer_load2": 2, "buffer_load3": 3, "buffer_load4": 4}
@@ -858,7 +863,7 @@ class TypeScope:
             return first.scalar if first is not None else None
         if name in _SAME_AS_FIRST and name not in self.functions:
             return first
-        if name in _VECTOR_RELATIONS and name not in self.functions:
+        if name in VECTOR_RELATION_ARITIES and name not in self.functions:
             return BOOL.with_lanes(lanes) if first is not None else None
         if name in _BIT_COUNTS and name not in self.functions:
             return INT32.with_lanes(lanes) if first is not None else None

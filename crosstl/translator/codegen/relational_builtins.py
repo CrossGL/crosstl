@@ -5,7 +5,7 @@ CrossGL's relational and equality operators are componentwise on vectors (ADR 00
 accepts GLSL 4.60 section 8.7's ``lessThan``, ``lessThanEqual``, ``greaterThan``, ``greaterThanEqual``, ``equal``,
 ``notEqual`` and ``not``.  Those names exist only in GLSL; every other emitter calls :func:`lower_relational_builtins`
 first, which rewrites them into the operators they are defined as.  A user function of the same name is left alone,
-and so is a call with the wrong number of arguments, which the emitter then refuses as an unknown call.
+as is a call with the wrong number of arguments. CrossGL checks argument counts before lowering.
 
 The GLSL emitter goes the other way: :func:`glsl_vector_logical_not` spells a componentwise ``!`` as ``not``.  MSL
 and WGSL take ``!`` only on bool operands, so :func:`metal_logical_not_operand` and :func:`wgsl_logical_not_operand`
