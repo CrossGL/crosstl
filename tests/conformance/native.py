@@ -354,10 +354,13 @@ def _ray_stages(job, stage):
         "scene_first": stage == "payload",
         "ray_query": stage == "payload" or procedural,
         "reflected": procedural,
+        "indexed": procedural,
     }
     for option, allowed in options.items():
         if option in job and (not allowed or type(job[option]) is not bool):
             raise ValueError(f"Invalid {option} option for a {stage} launch")
+    if job.get("indexed") and (stage != "attributes" or job.get("reflected")):
+        raise ValueError("Indexed hits require an unreflected closest-hit launch")
     secondary = "callable" if stage == "callable" else "miss"
     modules = ("binary", secondary)
     if procedural:
@@ -394,6 +397,8 @@ def _ray_stages(job, stage):
         args.append("--ray-query")
     if job.get("reflected"):
         args.append("--reflect-instance")
+    if job.get("indexed"):
+        args.append("--indexed-hit")
     identity = _run_vulkan(job, args)
     for path, words in ((output, output_words), (trace, 34)):
         if not path.is_file() or path.stat().st_size != words * 4:

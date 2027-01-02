@@ -17,8 +17,17 @@ def query_feature(name, language):
         "ObjectRayDirection",
     ):
         result = Type("float", (3,))
+    elif name in (
+        "HitKind",
+        "RayFlags",
+        "InstanceID",
+        "InstanceIndex",
+        "GeometryIndex",
+        "PrimitiveIndex",
+    ):
+        result = Type("uint")
     else:
-        result = Type("uint" if name in ("HitKind", "RayFlags") else "float")
+        result = Type("float")
     return Feature(
         language,
         "function",

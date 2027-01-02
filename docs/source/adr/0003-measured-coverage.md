@@ -758,6 +758,16 @@ Triangle culling leaves the procedural box visible. The intersection shader
 reports kind 29 on both launches and records the incoming flags independently.
 Compare its record and the closest-hit payload with the caller's expected mask.
 
+For HLSL and Slang `InstanceID()`, `InstanceIndex()`, `GeometryIndex()` and
+`PrimitiveIndex()`, require a read of `InstanceCustomIndexKHR`, `InstanceId`,
+`RayGeometryIndexKHR` and `PrimitiveId`, respectively. Only one box lies on
+the ray. Place the earlier instances and primitives off the ray and give each
+geometry its own record for the same hit group. Two scenes select
+`(37, 1, 3, 5)` and `(82, 2, 4, 6)` in query order. The custom ID is application
+data, independent of the instance position. Require all four values in the
+intersection record and the selected value in the packed payload. Keep the
+ordinary single-box scene for all other queries.
+
 The same closest-hit payload checks `RayTMin()` and `RayTCurrent()` for HLSL and
 Slang. Each caller starts the ray before the box, which spans 0.5 to 1.5. The
 first starts at 0.375 and reports a hit at 0.625. The second starts at 0.125

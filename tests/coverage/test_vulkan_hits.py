@@ -194,7 +194,7 @@ _KIND = (
 @pytest.mark.parametrize(
     "old,new",
     [
-        ("BuiltIn HitKindKHR", "BuiltIn PrimitiveId"),
+        ("BuiltIn HitKindKHR", "BuiltIn OtherIndex"),
         ("BuiltIn HitKindKHR", "BuiltIn HitKindKHR\nOpDecorate %kind Location 0"),
         ("%attributes %kind", "%attributes"),
         ("OpTypeInt 32 0", "OpTypeInt 32 1"),
@@ -209,12 +209,23 @@ _KIND = (
     ],
 )
 @pytest.mark.parametrize(
-    "stage,builtin", [("kind", "HitKindKHR"), ("flags", "IncomingRayFlagsKHR")]
+    "stage,builtin",
+    [
+        ("kind", "HitKindKHR"),
+        ("flags", "IncomingRayFlagsKHR"),
+        ("custom-index", "InstanceCustomIndexKHR"),
+        ("instance-index", "InstanceId"),
+        ("geometry-index", "RayGeometryIndexKHR"),
+        ("primitive-index", "PrimitiveId"),
+    ],
 )
 def test_one_unsigned_builtin_must_reach_the_payload(stage, builtin, old, new):
     shader = _KIND.replace("HitKindKHR", builtin)
     old = old.replace("HitKindKHR", builtin)
     new = new.replace("HitKindKHR", builtin)
+    other = "HitKindKHR" if builtin == "PrimitiveId" else "PrimitiveId"
+    new = new.replace("OtherIndex", other)
+    assert old != new
     assert vulkan_hits.entry(shader, stage) == "main"
     assert old in shader
     with pytest.raises(InterfaceChanged):
@@ -237,7 +248,39 @@ def test_unsigned_replies_agree_with_the_fixed_hit_and_miss_log(stage, first, se
         )
 
 
-@pytest.mark.parametrize("stage", ("report", "attributes", "kind"))
+@pytest.mark.parametrize(
+    "seed,custom,instance,geometry,primitive",
+    [(0x41140000, 37, 1, 3, 5), (0xC0A00000, 82, 2, 4, 6)],
+)
+def test_hit_indices_select_different_fields_of_the_same_record(
+    seed, custom, instance, geometry, primitive
+):
+    baseline = list(vulkan_hits.expected("attributes", seed))
+    baseline[12 + 8 : 12 + 11] = custom, primitive, geometry
+    baseline[12 + 15] = instance
+    values = {
+        "custom-index": custom,
+        "instance-index": instance,
+        "geometry-index": geometry,
+        "primitive-index": primitive,
+    }
+    for stage, value in values.items():
+        baseline[3] = 0x3F800000 | value
+        assert list(vulkan_hits.expected(stage, seed)) == baseline
+
+
+@pytest.mark.parametrize(
+    "stage",
+    (
+        "report",
+        "attributes",
+        "kind",
+        "custom-index",
+        "instance-index",
+        "geometry-index",
+        "primitive-index",
+    ),
+)
 def test_fixed_modules_are_distinct_and_one_failure_withholds_the_group(
     tmp_path, stage
 ):
@@ -444,6 +487,10 @@ def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
         "attributes",
         "kind",
         "flags",
+        "custom-index",
+        "instance-index",
+        "geometry-index",
+        "primitive-index",
         "current",
         "minimum",
         "origin",

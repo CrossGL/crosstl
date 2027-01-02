@@ -510,6 +510,10 @@ def _fixtures(root, stage, fixture):
             for key, observer in vulkan_hit.VECTOR_INTERSECTIONS.items()
         },
         "flags": hits(vulkan_hit.FLAG_CALLERS, vulkan_hit.FLAG_INTERSECTION),
+        **dict.fromkeys(
+            vulkan_hits.INDICES,
+            hits((vulkan_hit.CALLER,), vulkan_hit.INDEX_INTERSECTION),
+        ),
         "callable": [("rcall", vulkan_callable.SHADER)],
         "callee": [("rgen", source) for source in vulkan_callable.CALLERS],
         "miss": [("rgen", vulkan_miss.CALLER)],
@@ -574,6 +578,7 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
             seed,
             stage=_LAUNCH_STAGE.get(stage, stage),
             reflected=stage in vulkan_hits.OBJECT_VECTORS,
+            indexed=stage in vulkan_hits.INDICES,
             vulkan_memory_model=rust,
         )
 

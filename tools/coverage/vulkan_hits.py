@@ -7,6 +7,10 @@ from .model import Feature, Signature, Type
 QUERIES = {
     "HitKind": "kind",
     "RayFlags": "flags",
+    "InstanceID": "custom-index",
+    "InstanceIndex": "instance-index",
+    "GeometryIndex": "geometry-index",
+    "PrimitiveIndex": "primitive-index",
     "RayTMin": "minimum",
     "RayTCurrent": "current",
     "WorldRayOrigin": "origin",
@@ -24,7 +28,13 @@ VECTORS = {
     "direction": "WorldRayDirectionKHR",
     **OBJECT_VECTORS,
 }
-_PACKED = {"kind": "HitKindKHR", "flags": "IncomingRayFlagsKHR"}
+INDICES = {
+    "custom-index": "InstanceCustomIndexKHR",
+    "instance-index": "InstanceId",
+    "geometry-index": "RayGeometryIndexKHR",
+    "primitive-index": "PrimitiveId",
+}
+_PACKED = {"kind": "HitKindKHR", "flags": "IncomingRayFlagsKHR", **INDICES}
 _BUILTINS = {**_PACKED, **DISTANCES, **VECTORS}
 _RESULT = {
     **dict.fromkeys(_PACKED, Type("uint")),
@@ -181,7 +191,7 @@ def _packed_uint(definitions, query, uint, builtin):
 
     if definitions[uint] != ("OpTypeInt", ["32", "0"]):
         raise InterfaceChanged(f"Expected an unsigned 32-bit {builtin}")
-    # Both fixture queries fit in the low seven bits of a normal binary32
+    # All fixture queries fit in the low seven bits of a normal binary32
     # word. Check those bits against the two runtime results.
     packed = [
         (key, args) for key, (op, args) in definitions.items() if op == "OpBitwiseOr"
@@ -377,6 +387,7 @@ def _word(value):
 def expected(stage, seed):
     """Both four-word replies, result guards, hit and miss records, then log guards."""
     distance = _word(1)
+    custom, geometry, primitive = 37, 0, 0
     if stage == "report":
         rgb = (0, 0, _word(1))
         alpha, detail = seed, 0
@@ -386,11 +397,24 @@ def expected(stage, seed):
         alpha, detail = _word(1), 29
         if stage in _PACKED:
             if stage == "kind":
-                detail = 98 if sign < 0 else 29
-            else:
+                value = detail = 98 if sign < 0 else 29
+            elif stage == "flags":
                 # Terminate on first hit + cull front or opaque + cull back.
-                detail = 0x24 if sign < 0 else 0x11
-            alpha = 0x3F800000 | detail
+                value = detail = 0x24 if sign < 0 else 0x11
+            else:
+                # The custom index is application data. The other three are positions
+                # in the top level, the bottom level and the selected geometry.
+                custom, instance, geometry, primitive = (
+                    (82, 2, 4, 6) if sign < 0 else (37, 1, 3, 5)
+                )
+                detail = instance
+                value = {
+                    "custom-index": custom,
+                    "instance-index": instance,
+                    "geometry-index": geometry,
+                    "primitive-index": primitive,
+                }[stage]
+            alpha = 0x3F800000 | value
         elif stage in DISTANCES:
             # The intersection records the incoming lower bound beside the hit.
             distance = _word(1.375 if sign < 0 else 0.625)
@@ -422,9 +446,9 @@ def expected(stage, seed):
         2,
         1,
         1,
-        37,
-        0,
-        0,
+        custom,
+        primitive,
+        geometry,
         *rgb,
         distance,
         detail,

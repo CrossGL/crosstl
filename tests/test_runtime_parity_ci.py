@@ -440,10 +440,12 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     wgsl = _step(job, "Validate WGSL round trips and storage blocks")
     distances = _step(job, "Check closest-hit distances and ray vectors on lavapipe")
     flags = _step(job, "Check incoming ray flags on lavapipe")
+    indices = _step(job, "Check closest-hit indices on lavapipe")
     assert job["steps"].index(check) < job["steps"].index(samplers)
     assert job["steps"].index(samplers) < job["steps"].index(wgsl)
     assert job["steps"].index(wgsl) < job["steps"].index(distances)
     assert job["steps"].index(distances) < job["steps"].index(flags)
+    assert job["steps"].index(flags) < job["steps"].index(indices)
     before = job["steps"][: job["steps"].index(check)]
     # The HLSL dimension check loads the WGSL arrayLength feature offline.
     assert any(
@@ -474,13 +476,13 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
             step for step in before if step.get("uses") == f"./.github/actions/{action}"
         )
         assert provision.get("if", check["if"]) == check["if"]
-    for step in (check, samplers, wgsl, distances, flags):
+    for step in (check, samplers, wgsl, distances, flags, indices):
         assert (
             step["if"]
             == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
         )
         assert not step.get("continue-on-error")
-    for step in (check, samplers, distances, flags):
+    for step in (check, samplers, distances, flags, indices):
         assert step["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
         assert step["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
     required = ["python", "-m", "tools.pytest_required", "-q", "-rs"]
@@ -543,4 +545,9 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     assert flags["run"].split() == [
         *required,
         "tests/coverage/test_vulkan_hit_flags.py",
+    ]
+    assert indices["timeout-minutes"] == 4
+    assert indices["run"].split() == [
+        *required,
+        "tests/coverage/test_vulkan_hit_indices.py",
     ]

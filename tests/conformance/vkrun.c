@@ -66,8 +66,9 @@
 //
 // usage: vkrun <--ray-report|--ray-attributes> <raygen.spv> <miss.spv> <entry> <output> <audit> <seed>
 //             <intersection.spv> <closest-hit.spv> [--vulkan-memory-model] [--ray-query] [--reflect-instance]
-//   Optionally reflect the instance through the box center (0, 0, 1).
-//   Trace two rays against one procedural box. The second ray masks out the only instance.
+//   Optionally reflect the instance through the box center (0, 0, 1). For --ray-attributes,
+//   --indexed-hit may replace --reflect-instance to vary the scene indices with the seed.
+//   Only one box lies on the ray. The second ray masks out every instance.
 //   Select the intersection or closest-hit entry respectively. The other three stages use main.
 //   The caller writes a 12-word result at binding zero. Only the fixed hit and miss stages
 //   can see the 34-word audit buffer at binding two.
@@ -1140,8 +1141,15 @@ typedef struct {
   PFN_vkDestroyAccelerationStructureKHR destroy;
 } RayLevel;
 
+// The selected box is the last primitive of the last geometry in the last instance.
+enum { HIT_INSTANCES = 3, HIT_GEOMETRIES = 5, HIT_BOXES = 7 };
+
+typedef struct {
+  uint32_t custom, instance, geometry, primitive;
+} HitIndices;
+
 static int build_level(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PFN_vkGetBufferDeviceAddress address,
-                       const VkAccelerationStructureInstanceKHR *instance, RayLevel *scene) {
+                       const VkAccelerationStructureInstanceKHR *instance, HitIndices hit, RayLevel *scene) {
   PFN_vkGetAccelerationStructureBuildSizesKHR sizes =
       (PFN_vkGetAccelerationStructureBuildSizesKHR)vkGetDeviceProcAddr(dev, "vkGetAccelerationStructureBuildSizesKHR");
   PFN_vkCreateAccelerationStructureKHR create =
@@ -1158,7 +1166,10 @@ static int build_level(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PF
   VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &caps};
   vkGetPhysicalDeviceProperties2(pd, &properties);
   const VkDeviceSize align = caps.minAccelerationStructureScratchOffsetAlignment;
-  if (!caps.maxInstanceCount || !caps.maxGeometryCount || (!instance && !caps.maxPrimitiveCount) ||
+  const uint32_t geometries = instance ? 1 : hit.geometry + 1;
+  const uint32_t count = instance ? hit.instance + 1 : hit.primitive + 1;
+  if (caps.maxInstanceCount < hit.instance + 1 || caps.maxGeometryCount < geometries ||
+      (!instance && caps.maxPrimitiveCount < count + hit.geometry) ||
       !caps.maxDescriptorSetAccelerationStructures || !caps.maxPerStageDescriptorAccelerationStructures || !align) {
     printf("unavailable insufficient acceleration structure limits\n");
     return VKRUN_UNAVAILABLE;
@@ -1166,10 +1177,16 @@ static int build_level(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PF
   // A vertical ray through the origin crosses this box at distances
   // [0.5, 1.5]. The procedural intersection reports distance 1.
   const VkAabbPositionsKHR box = {-0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 1.5f};
+  // Earlier geometries reference just the first off-axis box. Only the final geometry
+  // uses the entire array, so the primitive index is local to the selected geometry.
+  VkAabbPositionsKHR boxes[HIT_BOXES];
+  for (uint32_t i = 0; i < hit.primitive; i++)
+    boxes[i] = (VkAabbPositionsKHR){4, 4, 4, 5, 5, 5};
+  boxes[hit.primitive] = box;
   const VkBufferUsageFlags device_address = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-  scene->memory[0] = host_buffer(pd, dev, instance ? sizeof *instance : sizeof box,
+  scene->memory[0] = host_buffer(pd, dev, count * (instance ? sizeof *instance : sizeof box),
                                  device_address | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
-                                 instance ? (const void *)instance : &box, &scene->buffers[0]);
+                                 instance ? (const void *)instance : boxes, &scene->buffers[0]);
   VkBufferDeviceAddressInfo ai = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, scene->buffers[0]};
   VkDeviceAddress input = address(dev, &ai);
   if (!input || input % (instance ? 16 : 8)) {
@@ -1191,12 +1208,19 @@ static int build_level(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PF
   VkAccelerationStructureBuildGeometryInfoKHR info = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
   info.type = instance ? VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
   info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-  info.geometryCount = 1;
-  info.pGeometries = &geometry;
+  VkAccelerationStructureGeometryKHR entries[HIT_GEOMETRIES];
+  VkAccelerationStructureBuildRangeInfoKHR ranges[HIT_GEOMETRIES] = {0};
+  uint32_t counts[HIT_GEOMETRIES];
+  for (uint32_t i = 0; i < geometries; i++) {
+    entries[i] = geometry;
+    counts[i] = i + 1 == geometries ? count : 1;
+    ranges[i].primitiveCount = counts[i];
+  }
+  info.geometryCount = geometries;
+  info.pGeometries = entries;
   VkAccelerationStructureBuildSizesInfoKHR required = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
-  VkAccelerationStructureBuildRangeInfoKHR range = {.primitiveCount = 1};
-  const VkAccelerationStructureBuildRangeInfoKHR *ranges = &range;
-  sizes(dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, &range.primitiveCount, &required);
+  const VkAccelerationStructureBuildRangeInfoKHR *range = ranges;
+  sizes(dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, counts, &required);
   if (!required.accelerationStructureSize || required.buildScratchSize > UINT64_MAX - align) {
     printf("unavailable invalid acceleration structure sizes\n");
     return VKRUN_UNAVAILABLE;
@@ -1219,7 +1243,7 @@ static int build_level(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PF
   CHECK(create(dev, &config, NULL, &scene->handle));
   info.dstAccelerationStructure = scene->handle;
   info.scratchData.deviceAddress = align_bytes(scratch, align);
-  build(cb, 1, &info, &ranges);
+  build(cb, 1, &info, &range);
   VkMemoryBarrier ready = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
                            VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR};
   // The top level reads the bottom level before either can be traced.
@@ -1235,7 +1259,11 @@ typedef struct {
 } RayScene;
 
 static int build_scene(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PFN_vkGetBufferDeviceAddress address,
-                       int procedural, int reflected, RayScene *scene) {
+                       int procedural, int reflected, HitIndices hit, RayScene *scene) {
+  if (hit.instance >= HIT_INSTANCES || hit.geometry >= HIT_GEOMETRIES || hit.primitive >= HIT_BOXES) {
+    printf("error procedural hit index out of range\n");
+    return 1;
+  }
   // A zero reference makes the instance inactive for the miss-only paths.
   VkAccelerationStructureInstanceKHR instance = {0};
   for (int i = 0; i < 3; i++)
@@ -1250,18 +1278,26 @@ static int build_scene(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PF
       printf("unavailable missing acceleration structure address command\n");
       return VKRUN_UNAVAILABLE;
     }
-    int status = build_level(pd, dev, cb, address, NULL, &scene->box);
+    int status = build_level(pd, dev, cb, address, NULL, hit, &scene->box);
     if (status) return status;
     VkAccelerationStructureDeviceAddressInfoKHR ai = {
         VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, NULL, scene->box.handle};
-    instance.instanceCustomIndex = 37;
+    instance.instanceCustomIndex = hit.custom;
     instance.accelerationStructureReference = location(dev, &ai);
     if (!instance.accelerationStructureReference || instance.accelerationStructureReference % 256) {
       printf("unavailable missing or misaligned procedural geometry address\n");
       return VKRUN_UNAVAILABLE;
     }
   }
-  return build_level(pd, dev, cb, address, &instance, &scene->top);
+  // Keep earlier instances visible to traversal but translate them off the ray.
+  VkAccelerationStructureInstanceKHR instances[HIT_INSTANCES];
+  instances[hit.instance] = instance;
+  for (uint32_t i = 0; i < hit.instance; i++) {
+    instances[i] = instance;
+    instances[i].transform.matrix[0][3] = 8.0f + i;
+    instances[i].instanceCustomIndex = 11 + i;
+  }
+  return build_level(pd, dev, cb, address, instances, hit, &scene->top);
 }
 
 static void release_level(VkDevice dev, RayLevel *scene) {
@@ -1289,6 +1325,7 @@ typedef struct {
   int callee;
   int query;
   int reflected;
+  int indexed;
   const char *intersection, *closest;
 } RayOptions;
 
@@ -1330,7 +1367,10 @@ static int run_ray_stages(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   const VkDeviceSize secondary_size = miss ? 2 * secondary_stride : stride;
   // Align each region independently. The returned buffer address need not have the table base alignment.
   const VkDeviceSize gap = align_bytes(stride, alignment);
-  const VkDeviceSize table_size = (group_count - 1) * gap + secondary_size;
+  HitIndices indices = {37, 0, 0, 0};
+  if (options.indexed) indices = seed >> 31 ? (HitIndices){82, 2, 4, 6} : (HitIndices){37, 1, 3, 5};
+  const VkDeviceSize hit_size = (indices.geometry + 1) * stride;
+  const VkDeviceSize table_size = (group_count - 1) * gap + (procedural ? hit_size : secondary_size);
   const VkDeviceSize allocation = alignment - 1 + table_size;
   VkQueue queue;
   vkGetDeviceQueue(dev, qfi, 0, &queue);
@@ -1346,7 +1386,7 @@ static int run_ray_stages(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   CHECK(vkBeginCommandBuffer(cb, &begin));
   RayScene scene = {0};
   if (trace_scene) {
-    int status = build_scene(pd, dev, cb, address, procedural, options.reflected, &scene);
+    int status = build_scene(pd, dev, cb, address, procedural, options.reflected, indices, &scene);
     if (status) {
       vkDestroyCommandPool(dev, commands, NULL);
       release_scene(dev, &scene);
@@ -1493,7 +1533,10 @@ static int run_ray_stages(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   memcpy((unsigned char *)mapped + offset, ops, bytes);
   unsigned char *data = (unsigned char *)mapped + offset + gap;
   memcpy(data, ops + bytes, bytes);
-  if (procedural) memcpy(data + gap, ops + 2 * bytes, bytes);
+  if (procedural) {
+    // The ray uses a record stride of one. Map every geometry to the same hit group.
+    for (uint32_t i = 0; i <= indices.geometry; i++) memcpy(data + gap + i * stride, ops + 2 * bytes, bytes);
+  }
   // Keep the same shader group handle in both miss records. Only the
   // four data words immediately following each handle differ.
   if (miss) {
@@ -1510,7 +1553,7 @@ static int run_ray_stages(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
                                   other = {start + gap, secondary_stride, secondary_size}, empty = {0};
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, pipe);
   vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, layout, 0, 1, &set, 0, NULL);
-  VkStridedDeviceAddressRegionKHR hit = {start + 2 * gap, stride, stride};
+  VkStridedDeviceAddressRegionKHR hit = {start + 2 * gap, stride, hit_size};
   trace(cb, &raygen, trace_scene ? &other : &empty, procedural ? &hit : &empty,
         trace_scene ? &empty : &other, miss || procedural ? 2u : 1u, 1, 1);
   VkMemoryBarrier host = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
@@ -1668,6 +1711,10 @@ int main(int argc, char **argv) {
   }
   if (procedural_ray(ray) && next < argc && !strcmp(argv[next], "--reflect-instance")) {
     ray_options.reflected = 1;
+    next++;
+  }
+  if (ray == RAY_ATTRIBUTES && !ray_options.reflected && next < argc && !strcmp(argv[next], "--indexed-hit")) {
+    ray_options.indexed = 1;
     next++;
   }
   if (ray && (argc != next || !*argv[2] || !*argv[3] || !*argv[4] || !*argv[5] || !*argv[6] ||

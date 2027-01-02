@@ -133,6 +133,8 @@ def _intersection(kind="29u", distance="1.0", detail=None, vector="normal"):
 
 INTERSECTION = _intersection()
 FLAG_INTERSECTION = _intersection(detail="gl_IncomingRayFlagsEXT")
+# The observer already records the custom index, primitive and geometry.
+INDEX_INTERSECTION = _intersection(detail="uint(gl_InstanceID)")
 KIND_INTERSECTION = _intersection(kind="first < 0.0 ? 98u : 29u")
 # The ray starts before the box and reports a hit safely inside [0.5, 1.5].
 # Record the incoming minimum separately from the reported distance.
@@ -161,6 +163,7 @@ def launch(
     vulkan_memory_model=False,
     ray_query=False,
     reflected=False,
+    indexed=False,
 ):
     """Select the intersection (report) or closest-hit (attributes) entry."""
     if runtime.adapter != "vulkan":
@@ -185,6 +188,7 @@ def launch(
                 "vulkan_memory_model": vulkan_memory_model,
                 "ray_query": ray_query,
                 "reflected": reflected,
+                "indexed": indexed,
             }
         )
     )

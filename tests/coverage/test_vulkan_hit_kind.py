@@ -13,7 +13,15 @@ from .hit_queries import check_packed_query, query_feature
 
 @pytest.mark.parametrize("language,other", [("hlsl", "slang"), ("slang", "hlsl")])
 @pytest.mark.parametrize(
-    "name,alias", [("HitKind", "gl_HitKindEXT"), ("RayFlags", "gl_IncomingRayFlagsEXT")]
+    "name,alias",
+    [
+        ("HitKind", "gl_HitKindEXT"),
+        ("RayFlags", "gl_IncomingRayFlagsEXT"),
+        ("InstanceID", "gl_InstanceCustomIndexEXT"),
+        ("InstanceIndex", "gl_InstanceID"),
+        ("GeometryIndex", "gl_GeometryIndexEXT"),
+        ("PrimitiveIndex", "gl_PrimitiveID"),
+    ],
 )
 def test_only_matching_closest_hit_functions_get_unsigned_queries(
     language, other, name, alias
