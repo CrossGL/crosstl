@@ -456,7 +456,7 @@ jobs:
           tests/test_backend/test_WGSL/test_several_entries.py
           tests/test_backend/test_WGSL/test_storage_blocks.py
 
-      - name: Check closest-hit distances and world rays on lavapipe
+      - name: Check closest-hit distances and ray vectors on lavapipe
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         timeout-minutes: 4
         env:

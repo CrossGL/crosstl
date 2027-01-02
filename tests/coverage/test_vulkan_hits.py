@@ -307,14 +307,21 @@ _VECTOR = (
 
 
 @pytest.mark.parametrize(
-    "stage,query", [("origin", "Origin"), ("direction", "Direction")]
+    "stage,builtin,other",
+    [
+        ("origin", "WorldRayOriginKHR", "ObjectRayOriginKHR"),
+        ("direction", "WorldRayDirectionKHR", "ObjectRayDirectionKHR"),
+        ("object-origin", "ObjectRayOriginKHR", "WorldRayOriginKHR"),
+        ("object-direction", "ObjectRayDirectionKHR", "WorldRayDirectionKHR"),
+    ],
 )
-def test_world_query_needs_the_matching_vector_in_the_returned_color(stage, query):
-    builtin = f"WorldRay{query}KHR"
+def test_ray_query_needs_the_matching_vector_in_the_returned_color(
+    stage, builtin, other
+):
     shader = _VECTOR.replace("WorldRayOriginKHR", builtin)
     assert vulkan_hits.entry(shader, stage) == "main"
     for old, new in (
-        (builtin, f"ObjectRay{query}KHR"),
+        (builtin, other),
         ("%attributes %distance", "%attributes"),
         ("OpTypePointer Input %v3float", "OpTypePointer Input %v4float"),
         ("%read %21", "%19 %21"),
@@ -376,7 +383,28 @@ def test_world_vectors_have_distinct_lanes_and_hit_inside_the_fixture():
     assert len(values) == 12 and 0 not in values
 
 
-@pytest.mark.parametrize("stage", ("current", "minimum", "origin", "direction"))
+@pytest.mark.parametrize(
+    "seed,origin,direction",
+    [
+        (0x41140000, (-0.125, 0.25, 1.9375), (-0.1875, -0.3125, -0.875)),
+        (0xC0A00000, (0.3125, -0.375, 2.1875), (-0.25, 0.4375, -1.125)),
+    ],
+)
+def test_object_origins_receive_the_translation_but_directions_do_not(
+    seed, origin, direction
+):
+    for stage, vector in (("object-origin", origin), ("object-direction", direction)):
+        reply = vulkan_hits.expected(stage, seed)
+        assert reply[:3] == reply[23:26] and reply[3] == seed
+        assert struct.unpack("<3f", struct.pack("<3I", *reply[:3])) == vector
+    x, y, z = (o + d for o, d in zip(origin, direction))
+    assert abs(x) < 0.5 and abs(y) < 0.5 and 0.5 < z < 1.5
+
+
+@pytest.mark.parametrize(
+    "stage",
+    ("current", "minimum", "origin", "direction", "object-origin", "object-direction"),
+)
 def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
     shaders = {}
 
@@ -396,7 +424,17 @@ def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
 
 @pytest.mark.parametrize(
     "stage",
-    ("report", "attributes", "kind", "current", "minimum", "origin", "direction"),
+    (
+        "report",
+        "attributes",
+        "kind",
+        "current",
+        "minimum",
+        "origin",
+        "direction",
+        "object-origin",
+        "object-direction",
+    ),
 )
 def test_every_hit_and_miss_word_matters_on_both_launches(tmp_path, stage):
     trace = "report" if stage == "report" else "attributes"

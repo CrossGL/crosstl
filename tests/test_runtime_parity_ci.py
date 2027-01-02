@@ -438,7 +438,7 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     check = _step(job, "Check texture, image and counter readbacks on Mesa")
     samplers = _step(job, "Check OpenCL C samplers on PoCL and lavapipe")
     wgsl = _step(job, "Validate WGSL round trips and storage blocks")
-    distances = _step(job, "Check closest-hit distances and world rays on lavapipe")
+    distances = _step(job, "Check closest-hit distances and ray vectors on lavapipe")
     assert job["steps"].index(check) < job["steps"].index(samplers)
     assert job["steps"].index(samplers) < job["steps"].index(wgsl)
     assert job["steps"].index(wgsl) < job["steps"].index(distances)

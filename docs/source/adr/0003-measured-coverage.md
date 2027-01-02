@@ -763,17 +763,22 @@ payload to carry a float32 read of `RayTminKHR` for the minimum or `RayTmaxKHR`
 for the accepted hit. In a closest-hit shader this upper bound is the accepted
 distance. The masked miss and all the buffer guards still apply.
 
-Two oblique rays check `WorldRayOrigin()` and `WorldRayDirection()` in HLSL
-and Slang. The origins and directions have twelve distinct components. Neither
+Two oblique rays check `WorldRayOrigin()`, `WorldRayDirection()`,
+`ObjectRayOrigin()` and `ObjectRayDirection()` in HLSL and Slang.
+The world origins and directions have twelve distinct components. Neither
 direction has unit length, so normalizing it would change the reply. Each
 ray passes through the box at the reported parameter `t = 1`.
 
-The closest-hit shader returns the three components and the first hit attribute.
-The intersection shader records the same vector independently. Check both
-against the host prediction for each launch. The instance transform is the
-identity, so an object-space query would return the same numbers. Require the
-validated SPIR-V to carry all three lanes of `WorldRayOriginKHR` or
-`WorldRayDirectionKHR` into the payload before running the comparison.
+The world-space probes keep the identity instance. The object-space probes
+reflect the instance through the center of the box. This preserves the box
+bounds while mapping the origin to `(-x, -y, 2 - z)` and the direction to
+`(-x, -y, -z)`. Every component changes. Only the origin receives the translation.
+
+Require the validated SPIR-V to carry all three lanes of the matching
+ray built-in into the payload. The closest-hit shader returns this vector
+and the first hit attribute. The intersection shader records the vector
+independently. Check both against the host prediction on each launch, so an
+identity instance cannot pass the object-space check even if both shaders agree.
 
 The Vulkan `discard` probe checks the 4×4 RGBA32F image and the D32 depth attachment.
 Fragments in the left half must leave both clears intact. The right half must store

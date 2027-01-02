@@ -10,9 +10,19 @@ QUERIES = {
     "RayTCurrent": "current",
     "WorldRayOrigin": "origin",
     "WorldRayDirection": "direction",
+    "ObjectRayOrigin": "object-origin",
+    "ObjectRayDirection": "object-direction",
 }
 DISTANCES = {"minimum": "RayTminKHR", "current": "RayTmaxKHR"}
-VECTORS = {"origin": "WorldRayOriginKHR", "direction": "WorldRayDirectionKHR"}
+OBJECT_VECTORS = {
+    "object-origin": "ObjectRayOriginKHR",
+    "object-direction": "ObjectRayDirectionKHR",
+}
+VECTORS = {
+    "origin": "WorldRayOriginKHR",
+    "direction": "WorldRayDirectionKHR",
+    **OBJECT_VECTORS,
+}
 _BUILTINS = {"kind": "HitKindKHR", **DISTANCES, **VECTORS}
 _RESULT = {
     "kind": Type("uint"),
@@ -382,12 +392,16 @@ def expected(stage, seed):
             alpha = distance if stage == "current" else detail
         elif stage in VECTORS:
             alpha = seed
-            if stage == "origin":
+            if stage in ("origin", "object-origin"):
                 vector = (
                     (-0.3125, 0.375, -0.1875) if sign < 0 else (0.125, -0.25, 0.0625)
                 )
             else:
                 vector = (0.25, -0.4375, 1.125) if sign < 0 else (0.1875, 0.3125, 0.875)
+            if stage in OBJECT_VECTORS:
+                # The instance is its own inverse. Only points receive its translation.
+                x, y, z = vector
+                vector = -x, -y, (2.0 if stage == "object-origin" else 0.0) - z
             rgb = tuple(map(_word, vector))
     return (
         *rgb,

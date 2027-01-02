@@ -568,6 +568,7 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
             symbol,
             seed,
             stage=_LAUNCH_STAGE.get(stage, stage),
+            reflected=stage in vulkan_hits.OBJECT_VECTORS,
             vulkan_memory_model=rust,
         )
 

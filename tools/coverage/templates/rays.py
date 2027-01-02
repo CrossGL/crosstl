@@ -225,18 +225,25 @@ def _crossgl_closest(alpha: str, rgb: str = "attributes.normal") -> Template:
     )
 
 
+_RAY_VECTORS = (
+    "WorldRayOrigin",
+    "WorldRayDirection",
+    "ObjectRayOrigin",
+    "ObjectRayDirection",
+)
+
+
 def hit_query(feature, *, crossgl=False) -> str:
     """Carry one exact closest-hit result through the color payload."""
     if feature.language not in ("hlsl", "slang") or feature.name not in (
         "HitKind",
         "RayTCurrent",
         "RayTMin",
-        "WorldRayOrigin",
-        "WorldRayDirection",
+        *_RAY_VECTORS,
     ):
         raise ValueError("expected an HLSL or Slang closest-hit query")
     build = _crossgl_closest if crossgl else _hlsl_closest
-    if feature.name in ("WorldRayOrigin", "WorldRayDirection"):
+    if feature.name in _RAY_VECTORS:
         return build("attributes.normal.x", rgb=f"{feature.name}()").program
     if feature.name == "HitKind":
         cast = "uintBitsToFloat" if crossgl else "asfloat"

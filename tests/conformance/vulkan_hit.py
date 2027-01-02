@@ -131,6 +131,8 @@ DISTANCE_INTERSECTION = _intersection(
 VECTOR_INTERSECTIONS = {
     "origin": _intersection(vector="gl_WorldRayOriginEXT"),
     "direction": _intersection(vector="gl_WorldRayDirectionEXT"),
+    "object-origin": _intersection(vector="gl_ObjectRayOriginEXT"),
+    "object-direction": _intersection(vector="gl_ObjectRayDirectionEXT"),
 }
 
 
@@ -147,6 +149,7 @@ def launch(
     stage,
     vulkan_memory_model=False,
     ray_query=False,
+    reflected=False,
 ):
     """Select the intersection (report) or closest-hit (attributes) entry."""
     if runtime.adapter != "vulkan":
@@ -170,6 +173,7 @@ def launch(
                 "seed": seed,
                 "vulkan_memory_model": vulkan_memory_model,
                 "ray_query": ray_query,
+                "reflected": reflected,
             }
         )
     )

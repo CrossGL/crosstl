@@ -8,7 +8,12 @@ from tools.coverage.model import PAIR, Feature, Signature, Type
 
 
 def query_feature(name, language):
-    if name in ("WorldRayOrigin", "WorldRayDirection"):
+    if name in (
+        "WorldRayOrigin",
+        "WorldRayDirection",
+        "ObjectRayOrigin",
+        "ObjectRayDirection",
+    ):
         result = Type("float", (3,))
     else:
         result = Type("uint" if name == "HitKind" else "float")
