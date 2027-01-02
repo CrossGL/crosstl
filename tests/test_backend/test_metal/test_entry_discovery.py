@@ -391,3 +391,28 @@ def test_entry_discovery_keeps_source_option_indexes_isolated():
         {"expression": "EXPORTED_NAME"}
     ]
     assert discover_metal_entry_points(source) == expanded
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "[[patch(quad, 4)]]\nvertex float4 patchPoint(float2 uv [[position_in_patch]])",
+        "vertex [[patch(triangle, 3)]] float4 patchPoint()",
+        "[[patch /* shape */ (quad)]] vertex float4 patchPoint()",
+        "vertex float4 patchPoint() [[patch(triangle, 3)]]",
+    ],
+)
+def test_patch_vertex_discovery_uses_the_evaluation_stage(declaration):
+    source = declaration + """ { return float4(0); }
+    /* [[patch(quad, 4)]] */
+    vertex float4 regular(uint patch [[vertex_id]]) { return float4(patch); }
+    vertex float4 plain(uint x [[patch_id]]) { return float4(x); }
+    kernel void update() { /* patch(quad, 4) */ }
+    """
+    entries = discover_metal_entry_points(source).entries
+    assert [(e.name, e.stage) for e in entries] == [
+        ("patchPoint", "tessellation_evaluation"),
+        ("regular", "vertex"),
+        ("plain", "vertex"),
+        ("update", "compute"),
+    ]

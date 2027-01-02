@@ -162,3 +162,21 @@ def test_a_patch_is_drawn_with_the_values_of_its_resources(tmp_path):
     finally:
         context.release()
     assert pixel == pytest.approx((0.25, 0.5, 0.375, 0.75 * 2.0 + 0.5 + 8.0))
+
+
+def test_split_patch_vertex_artifact_uses_the_evaluation_stage(tmp_path):
+    path = tmp_path / "terrain.metal"
+    path.write_text(SOURCE + "\nkernel void fill() {}\nkernel void update() {}\n")
+    files = crosstl.translate_artifacts(
+        str(path), backend="opengl", source_options=MODES
+    )
+    by_name = {a.entry_point: a for a in files}
+    assert {name: a.stage for name, a in by_name.items()} == {
+        "patchVertex": "tessellation_evaluation",
+        "patchFragment": "fragment",
+        "fill": "compute",
+        "update": "compute",
+    }
+    text = by_name["patchVertex"].code
+    assert "layout(triangles, fractional_even_spacing, cw) in;" in text
+    assert "gl_TessCoord" in text

@@ -145,3 +145,19 @@ def test_marker_or_wrong_entry_does_not_gain_credit(tmp_path, monkeypatch):
     assert measure(tmp_path, monkeypatch, ANY_HIT, entry="other") == "degraded"
     assert measure(tmp_path, monkeypatch, ANY_HIT, entry=None) == "degraded"
     assert measure(tmp_path, monkeypatch, ANY_HIT, "ray_callable") == "degraded"
+
+
+def test_terrain_patch_vertex_has_the_render_pipeline_modes():
+    from .corpus.manifest import GLSLANG_STAGE, load
+
+    source = load()["slices"]["apple-metal"]
+    (row,) = (
+        u for u in source["units"] if u["path"].endswith("/AAPLTerrainRenderer.metal")
+    )
+    # AAPLTerrainRenderer.mm configures fractional odd on the shared Terrain
+    # and Terrain Shadow descriptor and retains the default clockwise winding.
+    assert row["sourceOptions"] == {
+        "domain_partitioning": "fractional_odd",
+        "domain_output_topology": "triangle_cw",
+    }
+    assert GLSLANG_STAGE["tessellation_evaluation"] == "tese"
