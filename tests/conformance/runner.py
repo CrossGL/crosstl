@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import wgsl
+from . import opencl, wgsl
 from .cases import BY_ID, CANARY, CASES, compare
 from .interface import InterfaceChanged, interface
 from .native import buffer_files
@@ -37,8 +37,9 @@ from .toolchains import profile
 from .validators import BINARIES, CONFIGS, ENVIRONMENTS, HLSL_PROFILE, TARGETS, validate
 
 GUARD_WORDS = 32
-# WGSL is explicitly compile-only and never enters the default runtime matrix.
-TRANSLATIONS = {**TARGETS, "wgsl": ".wgsl"}
+# Supplemental compiler checks stay outside the default runtime matrix and device scoreboards.
+TRANSLATIONS = {**TARGETS, "wgsl": ".wgsl", "opencl": ".cl"}
+CHECKERS = {"wgsl": (wgsl, wgsl.AGGREGATES), "opencl": (opencl, opencl.HALF_CASES)}
 
 
 def digest(data):
@@ -161,9 +162,10 @@ def prepare(
         cell.outcome = translation["status"]
         return cell
     base["artifactSHA256"] = digest(artifact.read_bytes())
-    if target == "wgsl":
-        base["validation"] = wgsl.validate(artifact)
-        cell.outcome = wgsl.outcome(case.id, base["validation"])
+    if target in CHECKERS:
+        checker, _ = CHECKERS[target]
+        base["validation"] = checker.validate(artifact)
+        cell.outcome = checker.outcome(case.id, base["validation"])
         return cell
     try:
         if case.vulkan_local_size is not None and (
@@ -611,8 +613,9 @@ def main(argv=None):
     targets, configs = args.targets.split(","), args.configs.split(",")
     if set(targets) - set(TRANSLATIONS) or set(configs) - set(CONFIGS):
         parser.error("Unknown target or compile configuration")
-    if "wgsl" in targets and (
-        targets != ["wgsl"]
+    supplemental = CHECKERS.keys() & set(targets)
+    if supplemental and (
+        len(targets) != 1
         or args.runtimes != "none"
         or configs != ["strict"]
         or args.reference
@@ -620,10 +623,10 @@ def main(argv=None):
         or args.baseline
         or args.update_baseline
         or args.environment != "vulkan1.1"
-        or any(case.id not in wgsl.AGGREGATES for case in cases)
+        or any(case.id not in CHECKERS[targets[0]][1] for case in cases)
     ):
         parser.error(
-            "WGSL requires explicit HLSL aggregate cases and --runtimes none, strict translation only"
+            "Supplemental checks require explicit supported cases and --runtimes none, strict translation only"
         )
     selection = select_runtimes(args.runtimes, targets)
     args.output.mkdir(parents=True, exist_ok=False)
@@ -663,7 +666,7 @@ def main(argv=None):
         for record in records:
             stream.write(json.dumps(record, sort_keys=True) + "\n")
     print(summary(records))
-    if "wgsl" in targets:
+    if supplemental:
         # Like other unscored cases, compiler rejections are findings. Missing checks need attention in CI.
         return int(
             any(row["outcome"] not in {"compiled-only", "invalid"} for row in records)

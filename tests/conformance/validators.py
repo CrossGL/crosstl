@@ -25,6 +25,7 @@ BACKENDS = {
     "glsl": "opengl",
     "spirv": "vulkan",
     "wgsl": "wgsl",
+    "opencl": "opencl",
 }
 SOURCE_BACKENDS = {"glsl": "opengl", "hlsl": "directx"}
 BINARIES = {"metal": ".air", "hlsl": ".dxil", "glsl": ".spv", "spirv": ".spv"}
