@@ -62,6 +62,7 @@ def _job(tmp_path, **options):
         {"seed": True},
         {"scene_first": True},
         {"ray_query": 1},
+        {"reflected": 1},
         {"vulkan_memory_model": None},
     ],
 )
@@ -70,7 +71,10 @@ def test_procedural_launch_requires_four_modules_and_one_hit_entry(tmp_path, cha
         native.execute_vulkan_hit(_job(tmp_path) | change)
 
 
-def test_missing_ray_support_cannot_fall_back_to_a_miss(monkeypatch, tmp_path):
+@pytest.mark.parametrize("reflected", (False, True))
+def test_missing_ray_support_cannot_fall_back_to_a_miss(
+    monkeypatch, tmp_path, reflected
+):
     def unavailable(command, **kwargs):
         assert command[1:5] == ["--ray-report", "caller", "miss", "custom"]
         assert command[7:] == [
@@ -79,7 +83,7 @@ def test_missing_ray_support_cannot_fall_back_to_a_miss(monkeypatch, tmp_path):
             "closest",
             "--vulkan-memory-model",
             "--ray-query",
-        ]
+        ] + (["--reflect-instance"] if reflected else [])
         return process.CommandResult(
             tuple(command),
             "rejected",
@@ -90,7 +94,9 @@ def test_missing_ray_support_cannot_fall_back_to_a_miss(monkeypatch, tmp_path):
     monkeypatch.setattr(native, "run", unavailable)
     with pytest.raises(native.RuntimeUnavailable, match="hit attribute"):
         native.execute_vulkan_hit(
-            _job(tmp_path, vulkan_memory_model=True, ray_query=True)
+            _job(
+                tmp_path, vulkan_memory_model=True, ray_query=True, reflected=reflected
+            )
         )
 
 

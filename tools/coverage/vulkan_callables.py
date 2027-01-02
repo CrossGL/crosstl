@@ -493,13 +493,22 @@ def _readback(runtime, launches, records, *, stage="callable"):
 def _fixtures(root, stage, fixture):
     from tests.conformance import vulkan_callable, vulkan_hit, vulkan_miss
 
-    distances = [
-        *(("rgen", source) for source in vulkan_hit.DISTANCE_CALLERS),
-        ("rmiss", vulkan_hit.MISS),
-        ("rint", vulkan_hit.DISTANCE_INTERSECTION),
-    ]
+    def hits(callers, intersection):
+        return [
+            *(("rgen", source) for source in callers),
+            ("rmiss", vulkan_hit.MISS),
+            ("rint", intersection),
+        ]
+
     sources = {
-        **dict.fromkeys(vulkan_hits.DISTANCES, distances),
+        **dict.fromkeys(
+            vulkan_hits.DISTANCES,
+            hits(vulkan_hit.DISTANCE_CALLERS, vulkan_hit.DISTANCE_INTERSECTION),
+        ),
+        **{
+            key: hits(vulkan_hit.VECTOR_CALLERS, observer)
+            for key, observer in vulkan_hit.VECTOR_INTERSECTIONS.items()
+        },
         "callable": [("rcall", vulkan_callable.SHADER)],
         "callee": [("rgen", source) for source in vulkan_callable.CALLERS],
         "miss": [("rgen", vulkan_miss.CALLER)],
@@ -523,7 +532,7 @@ def _fixtures(root, stage, fixture):
     }[stage]
     fixed = []
     for index, (suffix, shader) in enumerate(sources):
-        # Both the callee and the distance checks need two caller modules.
+        # A fixture can have two caller modules, one per seed.
         name = f"caller-{index}" if suffix == "rgen" else f"observer-{suffix}"
         module, reason = fixture(
             root / f"{name}.{suffix}",
@@ -541,7 +550,7 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
 
     binary, symbol, *options = module
     if stage in vulkan_hits.STAGES:
-        if stage in vulkan_hits.DISTANCES:
+        if stage in vulkan_hits.DISTANCES or stage in vulkan_hits.VECTORS:
             first, second, miss, observer = fixed
             caller = first if seed == _word(_SEEDS[0]) else second
         else:
@@ -559,6 +568,7 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
             symbol,
             seed,
             stage=_LAUNCH_STAGE.get(stage, stage),
+            reflected=stage in vulkan_hits.OBJECT_VECTORS,
             vulkan_memory_model=rust,
         )
 

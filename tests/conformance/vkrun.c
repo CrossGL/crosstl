@@ -65,7 +65,8 @@
 //   Neither fixed miss stage nor caller uses inline data in the shader binding table.
 //
 // usage: vkrun <--ray-report|--ray-attributes> <raygen.spv> <miss.spv> <entry> <output> <audit> <seed>
-//             <intersection.spv> <closest-hit.spv> [--vulkan-memory-model] [--ray-query]
+//             <intersection.spv> <closest-hit.spv> [--vulkan-memory-model] [--ray-query] [--reflect-instance]
+//   Optionally reflect the instance through the box center (0, 0, 1).
 //   Trace two rays against one procedural box. The second ray masks out the only instance.
 //   Select the intersection or closest-hit entry respectively. The other three stages use main.
 //   The caller writes a 12-word result at binding zero. Only the fixed hit and miss stages
@@ -1234,11 +1235,13 @@ typedef struct {
 } RayScene;
 
 static int build_scene(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, PFN_vkGetBufferDeviceAddress address,
-                       int procedural, RayScene *scene) {
+                       int procedural, int reflected, RayScene *scene) {
   // A zero reference makes the instance inactive for the miss-only paths.
   VkAccelerationStructureInstanceKHR instance = {0};
   for (int i = 0; i < 3; i++)
-    instance.transform.matrix[i][i] = 1.0f;
+    instance.transform.matrix[i][i] = reflected ? -1.0f : 1.0f;
+  // Inversion through the box center preserves its bounds. Only points receive the translation.
+  if (reflected) instance.transform.matrix[2][3] = 2.0f;
   instance.mask = 0xff;
   if (procedural) {
     PFN_vkGetAccelerationStructureDeviceAddressKHR location =
@@ -1285,6 +1288,7 @@ typedef struct {
   int scene_first;
   int callee;
   int query;
+  int reflected;
   const char *intersection, *closest;
 } RayOptions;
 
@@ -1342,7 +1346,7 @@ static int run_ray_stages(VkPhysicalDevice pd, VkDevice dev, uint32_t qfi,
   CHECK(vkBeginCommandBuffer(cb, &begin));
   RayScene scene = {0};
   if (trace_scene) {
-    int status = build_scene(pd, dev, cb, address, procedural, &scene);
+    int status = build_scene(pd, dev, cb, address, procedural, options.reflected, &scene);
     if (status) {
       vkDestroyCommandPool(dev, commands, NULL);
       release_scene(dev, &scene);
@@ -1660,6 +1664,10 @@ int main(int argc, char **argv) {
   }
   if ((ray == RAY_PAYLOAD || procedural_ray(ray)) && next < argc && !strcmp(argv[next], "--ray-query")) {
     ray_options.query = 1;
+    next++;
+  }
+  if (procedural_ray(ray) && next < argc && !strcmp(argv[next], "--reflect-instance")) {
+    ray_options.reflected = 1;
     next++;
   }
   if (ray && (argc != next || !*argv[2] || !*argv[3] || !*argv[4] || !*argv[5] || !*argv[6] ||

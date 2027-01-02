@@ -4,21 +4,43 @@ import struct
 
 from .model import Feature, Signature, Type
 
-QUERIES = {"HitKind": "kind", "RayTMin": "minimum", "RayTCurrent": "current"}
+QUERIES = {
+    "HitKind": "kind",
+    "RayTMin": "minimum",
+    "RayTCurrent": "current",
+    "WorldRayOrigin": "origin",
+    "WorldRayDirection": "direction",
+    "ObjectRayOrigin": "object-origin",
+    "ObjectRayDirection": "object-direction",
+}
 DISTANCES = {"minimum": "RayTminKHR", "current": "RayTmaxKHR"}
-_BUILTINS = {"kind": "HitKindKHR", **DISTANCES}
+OBJECT_VECTORS = {
+    "object-origin": "ObjectRayOriginKHR",
+    "object-direction": "ObjectRayDirectionKHR",
+}
+VECTORS = {
+    "origin": "WorldRayOriginKHR",
+    "direction": "WorldRayDirectionKHR",
+    **OBJECT_VECTORS,
+}
+_BUILTINS = {"kind": "HitKindKHR", **DISTANCES, **VECTORS}
+_RESULT = {
+    "kind": Type("uint"),
+    **dict.fromkeys(DISTANCES, Type("float")),
+    **dict.fromkeys(VECTORS, Type("float", (3,))),
+}
 QUERY_FEATURES = {
     (language, name): Feature(
         language,
         "function",
         name,
-        Signature(Type("uint" if name == "HitKind" else "float"), ()),
+        Signature(_RESULT[stage], ()),
         group=group,
         crossgl=name,
         stage="closest-hit",
     )
     for language, group in (("hlsl", "intrinsics"), ("slang", "hlsl"))
-    for name in QUERIES
+    for name, stage in QUERIES.items()
 }
 
 REPORT = "ray-reported-attributes"
@@ -69,7 +91,9 @@ def entry(text, stage, *, rust=False):
         raise InterfaceChanged("Unexpected hit shader capabilities or memory model")
 
     definitions = _definitions(text)
-    query = _query(lines, definitions, stage) if stage in _BUILTINS else None
+    query = normal_copy = None
+    if stage in _BUILTINS:
+        query, normal_copy = _query(lines, definitions, stage)
     required = {}
     if stage in STAGES:
         required["HitAttributeKHR"] = "3"
@@ -101,7 +125,7 @@ def entry(text, stage, *, rust=False):
             raise InterfaceChanged(f"Unexpected {storage} layout")
     if required:
         raise InterfaceChanged("Missing hit attributes or incoming payload")
-    _body(lines, definitions, function, stage, query)
+    _body(lines, definitions, function, stage, query, normal_copy)
     return name.strip('"')
 
 
@@ -176,6 +200,43 @@ def _packed_kind(definitions, query, uint):
     return bits
 
 
+def _normal_copy(definitions, kind, pointer, value):
+    """DXC saves the normal in a local float3 before reading its x component."""
+    from tests.conformance.interface import InterfaceChanged
+
+    storage, args = definitions[pointer]
+    extract, fields = definitions[value]
+    if (
+        storage == "OpVariable"
+        and args[1:] == ["Function"]
+        and definitions[args[0]] == ("OpTypePointer", ["Function", kind])
+        and extract == "OpCompositeExtract"
+        and fields[0] == kind
+        and fields[2:] == ["0"]
+    ):
+        load, source = definitions[fields[1]]
+        if (
+            load == "OpLoad"
+            and definitions[source[1]][0] == "OpVariable"
+            and definitions[source[1]][1][1:] == ["HitAttributeKHR"]
+        ):
+            return pointer
+    raise InterfaceChanged("Expected a local copy of the hit normal")
+
+
+def _vector_returned(definitions, kind, query, values):
+    """Slang inserts the vector whole. DXC extracts each of its three lanes."""
+    read = ("OpLoad", [kind, query])
+    lanes = set()
+    for value in values:
+        op, args = definitions[value]
+        if (op, args) == read:
+            return True
+        if op == "OpCompositeExtract" and definitions[args[1]] == read:
+            lanes.update(args[2:])
+    return lanes == {"0", "1", "2"}
+
+
 def _query(lines, definitions, stage):
     """Require one matching built-in and carry its value to the payload."""
     from tests.conformance.interface import InterfaceChanged
@@ -191,30 +252,45 @@ def _query(lines, definitions, stage):
     ptr, (space, kind) = definitions[binding[0]]
     if ptr != "OpTypePointer" or space != "Input":
         raise InterfaceChanged(f"Expected a pointer to the {builtin} input")
-    if stage != "kind" and definitions[kind] != ("OpTypeFloat", ["32"]):
+    writes = [line[1:] for line in lines if line[0] == "OpStore"]
+    normal_copy = None
+    if stage in VECTORS:
+        vector, fields = definitions[kind]
+        if (
+            vector != "OpTypeVector"
+            or fields[1:] != ["3"]
+            or definitions[fields[0]] != ("OpTypeFloat", ["32"])
+        ):
+            raise InterfaceChanged(f"Expected a float32 triplet for {builtin}")
+        if len(writes) == 2:
+            normal_copy = _normal_copy(definitions, kind, *writes.pop(0))
+    elif stage != "kind" and definitions[kind] != ("OpTypeFloat", ["32"]):
         raise InterfaceChanged(f"Expected a float32 {builtin}")
 
-    writes = [line[2] for line in lines if line[0] == "OpStore"]
-    if len(writes) != 1:
+    if len(writes) != 1 or writes[0][0] == normal_copy:
         raise InterfaceChanged(f"Expected one {builtin} write")
-    op, (target, *values) = definitions[writes[0]]
+    op, (target, *values) = definitions[writes[0][1]]
     # DXC writes the entire one-field payload. Slang writes the color field.
     if op == "OpCompositeConstruct" and definitions[target][0] == "OpTypeStruct":
         (color,) = values
         op, (target, *values) = definitions[color]
     if op == "OpCompositeConstruct" and definitions[target][0] == "OpTypeVector":
-        scalar = definitions[target][1][0]
-        if stage == "kind":
-            bits = _packed_kind(definitions, query, kind)
-            value = ("OpBitcast", [scalar, bits])
+        if stage in VECTORS:
+            returned = _vector_returned(definitions, kind, query, values)
         else:
-            value = ("OpLoad", [scalar, query])
-        if any(definitions[key] == value for key in values):
-            return query
+            scalar = definitions[target][1][0]
+            if stage == "kind":
+                bits = _packed_kind(definitions, query, kind)
+                value = ("OpBitcast", [scalar, bits])
+            else:
+                value = ("OpLoad", [scalar, query])
+            returned = any(definitions[key] == value for key in values)
+        if returned:
+            return query, normal_copy
     raise InterfaceChanged(f"{builtin} does not reach the returned color")
 
 
-def _body(lines, definitions, function, stage, query):
+def _body(lines, definitions, function, stage, query, normal_copy):
     from tests.conformance.interface import InterfaceChanged
 
     from .vulkan_callables import _access, _index
@@ -249,7 +325,11 @@ def _body(lines, definitions, function, stage, query):
                 raise InterfaceChanged("Uninitialized hit shader data")
         elif op == "OpStore":
             root = roots[args[0]]
-            if query and definitions[root][1][1] != "IncomingRayPayloadKHR":
+            if (
+                query
+                and args[0] != normal_copy
+                and definitions[root][1][1] != "IncomingRayPayloadKHR"
+            ):
                 raise InterfaceChanged("Expected the hit query in the incoming payload")
             if len(args) != 2 or root == hit and (stage != "report" or reported):
                 raise InterfaceChanged("Unexpected hit shader write")
@@ -296,11 +376,11 @@ def expected(stage, seed):
     """Both four-word replies, result guards, hit and miss records, then log guards."""
     distance = _word(1)
     if stage == "report":
-        normal = (0, 0, _word(1))
+        rgb = (0, 0, _word(1))
         alpha, detail = seed, 0
     else:
         sign = -1 if seed & 0x80000000 else 1
-        normal = (seed, _word(sign * -12.5), _word(sign * 6.75))
+        rgb = (seed, _word(sign * -12.5), _word(sign * 6.75))
         alpha, detail = _word(1), 29
         if stage == "kind":
             detail = 98 if sign < 0 else 29
@@ -310,8 +390,21 @@ def expected(stage, seed):
             distance = _word(1.375 if sign < 0 else 0.625)
             detail = _word(0.125 if sign < 0 else 0.375)
             alpha = distance if stage == "current" else detail
+        elif stage in VECTORS:
+            alpha = seed
+            if stage in ("origin", "object-origin"):
+                vector = (
+                    (-0.3125, 0.375, -0.1875) if sign < 0 else (0.125, -0.25, 0.0625)
+                )
+            else:
+                vector = (0.25, -0.4375, 1.125) if sign < 0 else (0.1875, 0.3125, 0.875)
+            if stage in OBJECT_VECTORS:
+                # The instance is its own inverse. Only points receive its translation.
+                x, y, z = vector
+                vector = -x, -y, (2.0 if stage == "object-origin" else 0.0) - z
+            rgb = tuple(map(_word, vector))
     return (
-        *normal,
+        *rgb,
         alpha,
         *map(_word, (-17.25, 3.75, 21.625, -1.0)),
         *range(0x4E880008, 0x4E88000C),
@@ -326,7 +419,7 @@ def expected(stage, seed):
         37,
         0,
         0,
-        *normal,
+        *rgb,
         distance,
         detail,
         1,
