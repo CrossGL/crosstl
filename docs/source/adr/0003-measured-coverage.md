@@ -970,6 +970,13 @@ render targets and discard against the same independent pixel expectations.
 An incorrect native image leaves the translation unmeasured. Replay this
 direction with `--runtimes opengles-llvmpipe-to-webgl2-swiftshader`.
 
+For the reverse centroid and view-index checks, require a separate control
+draw on each driver. Verify the location-zero centroid input on ES and the
+active `cgl_location_0` input on WebGL. Check the browser's four-sample
+buffer for centroid interpolation and the two layers starting at index zero
+for multiview. Mesa uses layers 1 and 2 with guard layers on either side.
+An inconclusive control leaves the pair unmeasured.
+
 The same direction checks the vertex stage, vertex and instance indices,
 point size and invariant position. Both drivers must bind a four-component
 position at location zero and capture the expected transform feedback for
@@ -991,7 +998,7 @@ the comparison unmeasured, even if both images happen to agree.
 For view indices, Chromium and Mesa each draw both views in a single call.
 Mesa must expose `GL_OVR_multiview2` and at least two views. The host verifies
 that logical views 0 and 1 map to layers 1 and 2, then checks a control draw
-before running the translated fragment. Compare all 128 components from
+before running the Mesa fragment. Compare all 128 components from
 each program against the expected UV coordinates, view index and alpha.
 Layers 0 and 3 and every guard pixel must remain untouched. A missing
 extension or inconclusive control leaves the pair unmeasured.

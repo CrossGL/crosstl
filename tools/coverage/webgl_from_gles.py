@@ -11,9 +11,9 @@ DEVICES = (webgl_pairs.DEVICES["gles"], webgl.RUNTIME)
 RUNTIME = "-to-".join(DEVICES)
 NOT_SELECTED = "OpenGL ES and the translated WebGL 2 context were not both selected"
 
-# Only single-sample, single-layer fragments with the same draw state on both hosts.
 FRAGMENTS = frozenset(
     {
+        "centroid-interpolation",
         "discard",
         "flat-interpolation",
         "fragment",
@@ -22,6 +22,7 @@ FRAGMENTS = frozenset(
         "front-facing",
         "multiple-render-targets",
         "point-coordinate",
+        "view-index",
     }
 )
 VERTICES = frozenset(

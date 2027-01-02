@@ -90,7 +90,7 @@ function draw({ requests, positions }) {
       }`;
   }
 
-  function multiviewPixels(multiview) {
+  function multiviewPixels(multiview, fromGles) {
     const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     const output = gl.createFramebuffer(), layer = gl.createFramebuffer();
     const texture = gl.createTexture();
@@ -101,6 +101,13 @@ function draw({ requests, positions }) {
       multiview.framebufferTextureMultiviewOVR(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, 0, 2);
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
         return { unrun: 'no two-view floating-point framebuffer' };
+      }
+      if (fromGles) {
+        const attachment = key => gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, key);
+        if (attachment(multiview.FRAMEBUFFER_ATTACHMENT_TEXTURE_NUM_VIEWS_OVR) !== 2 ||
+            attachment(multiview.FRAMEBUFFER_ATTACHMENT_TEXTURE_BASE_VIEW_INDEX_OVR) !== 0) {
+          return { unrun: 'unexpected WebGL multiview attachment' };
+        }
       }
       gl.clearBufferfv(gl.COLOR, 0, [-1, -2, -3, -4]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -117,7 +124,7 @@ function draw({ requests, positions }) {
         gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.FLOAT, pixels);
         values.push(...pixels);
       }
-      return { values };
+      return fromGles ? { values, multiview: true } : { values };
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, previous);
       gl.deleteTexture(texture);
@@ -126,14 +133,18 @@ function draw({ requests, positions }) {
     }
   }
 
-  function centroidPixels() {
+  function centroidPixels(fromGles) {
     const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     const draw = gl.createFramebuffer(), color = gl.createRenderbuffer();
     try {
       gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+      if (fromGles) gl.clearBufferfv(gl.COLOR, 0, [-1, -2, -3, -4]);
       gl.bindFramebuffer(gl.FRAMEBUFFER, draw);
       gl.bindRenderbuffer(gl.RENDERBUFFER, color);
       gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, gl.RGBA32F, 4, 4);
+      if (fromGles && gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_SAMPLES) !== 4) {
+        return { unrun: 'unexpected WebGL sample count' };
+      }
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
         return { unrun: 'no four-sample floating-point framebuffer' };
@@ -146,7 +157,8 @@ function draw({ requests, positions }) {
       gl.readBuffer(gl.COLOR_ATTACHMENT0);
       const pixels = new Float32Array(64);
       gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.FLOAT, pixels);
-      return { values: Array.from(pixels) };
+      const values = Array.from(pixels);
+      return fromGles ? { values, centroid: true } : { values };
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, previous);
       gl.deleteRenderbuffer(color);
@@ -420,6 +432,18 @@ function draw({ requests, positions }) {
     return { values: Array.from(wordOutputs ? new Uint32Array(values.buffer) : values) };
   }
 
+  function fragmentControl(name) {
+    const centroid = name === 'centroid-interpolation';
+    const qualifier = name === 'flat-interpolation' ? 'flat ' : centroid ? 'centroid ' : '';
+    const view = name === 'view-index';
+    return `#version 300 es
+      ${view ? '#extension GL_OVR_multiview2 : require' : ''}
+      precision highp float;
+      ${qualifier}in vec2 cgl_location_0;
+      out vec4 color;
+      void main() { color = vec4(cgl_location_0, ${view ? 'float(gl_ViewID_OVR)' : '0.0'}, 1.0); }`;
+  }
+
   function read(request, source, index) {
     const { name, vertex, inputs, roundTrip, texture } = request;
     const textures = [];
@@ -473,11 +497,9 @@ function draw({ requests, positions }) {
             shader => gl.getShaderParameter(shader, gl.SHADER_TYPE) === stage);
           gl.detachShader(program, original);
           const control = gl.createShader(stage);
-          const flat = name === 'flat-interpolation' ? 'flat ' : '';
           gl.shaderSource(control, vertex ?
             '#version 300 es\nin vec4 position; void main(){ gl_Position=position; gl_PointSize=2.0; }' :
-            '#version 300 es\nprecision highp float; ' + flat +
-            'in vec2 cgl_location_0; out vec4 color; void main(){ color=vec4(cgl_location_0,0.0,1.0); }');
+            fragmentControl(name));
           gl.compileShader(control);
           gl.attachShader(program, control);
           gl.deleteShader(control);
@@ -496,8 +518,8 @@ function draw({ requests, positions }) {
         return { rebound: 'unexpected WebGL sampler type, length or unit' };
       }
       if (invariant) return { values: feedback(false), module };
-      if (multiview) return multiviewPixels(multiview);
-      if (name === 'centroid-interpolation') return centroidPixels();
+      if (multiview) return multiviewPixels(multiview, request.fromGles);
+      if (name === 'centroid-interpolation') return centroidPixels(request.fromGles);
       if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, request, index === 1);
       return { values: vertex ? feedback(size) : pixels(name) };
     } finally {
@@ -513,6 +535,14 @@ function draw({ requests, positions }) {
   // roundTrip affects only the translation, which always executes separately.
   const native = new Map();
   const results = requests.map(row => row.sources.map((source, i) => {
+    if (row.fromGles && ['centroid-interpolation', 'view-index'].includes(row.name)) {
+      // A working resolve or array attachment must also reproduce the
+      // expected pixels under a separately compiled, known-good shader.
+      const measured = read(row, source, i);
+      if (!measured.values) return measured;
+      const control = read(row, fragmentControl(row.name), i);
+      return { ...measured, control: control.values };
+    }
     if (i || row.fromGles) return read(row, source, i);
     // JSON normally folds -0 to 0. Mark negative zeros in the numeric
     // payloads so the key preserves the sign of every uniform value.

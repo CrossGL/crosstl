@@ -747,6 +747,7 @@ def test_glsl_es_fragments_and_their_webgl_translations():
     # Damage the input and output identically as well as independently.
     # Even when the resulting images agree, neither satisfies the host.
     changes = {
+        "centroid-interpolation": ("vec4(uv,", "vec4(uv.yx,", 4),
         "discard": ("discard;", ";", 0),
         "flat-interpolation": ("vec4(uv,", "vec4(uv.yx,", 0),
         "fragment": ("vec4(uv,", "vec4(uv.yx,", 4),
@@ -756,7 +757,7 @@ def test_glsl_es_fragments_and_their_webgl_translations():
         "multiple-render-targets": ("uv.x, 1.0, 1.0", "uv.x, 0.0, 1.0", 66),
         "point-coordinate": ("uv.x, 1.0", "uv.y, 1.0", 2),
     }
-    assert changes.keys() == webgl_from_gles.FRAGMENTS
+    assert changes.keys() | {"view-index"} == webgl_from_gles.FRAGMENTS
     cases = []
     for name, (before, after, _) in changes.items():
         row = pairs.run_pair(
@@ -777,6 +778,37 @@ def test_glsl_es_fragments_and_their_webgl_translations():
                 replace(row, sources=(bad_native, bad_shader)),
             )
         )
+    # A constant can pass all sixteen pixels of one layer. Check both
+    # layers, reversed indices, and both shaders damaged in the same way.
+    name = "view-index"
+    view = pairs.run_pair(
+        _catalog("gles")[name], "gles", "webgl", _catalog("webgl")[name]
+    )
+    assert execution.executable(view)
+    native, shader = view.sources
+    first, second = "float(gl_ViewID_OVR)", "float(uint(int(gl_ViewID_OVR)))"
+    assert native.count(first) == shader.count(second) == 1
+    view_start = len(cases)
+    cases.append(view)
+    for value in ("0.0", "1.0", "1.0 - {}"):
+        left = native.replace(first, value.format(first))
+        right = shader.replace(second, value.format(second))
+        cases.extend(
+            (
+                replace(view, sources=(native, right)),
+                replace(view, sources=(left, shader)),
+                replace(view, sources=(left, right)),
+            )
+        )
+    centroid = next(r for r in cases if r.feature.name == "centroid-interpolation")
+    native, shader = centroid.sources
+    assert "centroid in" in shader
+    cases.append(
+        replace(
+            centroid,
+            sources=(native, shader.replace("centroid in", "/* centroid */ in")),
+        )
+    )
     # The companion binds location zero only, regardless of translated names.
     row = next(r for r in cases if r.feature.name == "fragment")
     native, shader = row.sources
@@ -785,6 +817,7 @@ def test_glsl_es_fragments_and_their_webgl_translations():
             row, sources=(native, shader.replace("cgl_location_0", "cgl_location_1"))
         )
     )
+    assert len(cases) == 48
     results, used = execution.run(cases)
     assert set(used) == set(webgl_from_gles.DEVICES)
     assert len(results) == len(cases)
@@ -804,6 +837,26 @@ def test_glsl_es_fragments_and_their_webgl_translations():
                 f"native probe diverged from the expected output\nComponent {slot} is "
                 in changed.unrun
             )
+    good = results[view_start]
+    assert good.outcome == "supported" and good.runtime == webgl_from_gles.RUNTIME
+    assert "Two views verified" in good.detail
+    for index, slot in enumerate((66, 2, 2)):
+        start = view_start + 1 + 3 * index
+        bad, source, both = results[start : start + 3]
+        assert bad.runtime == webgl_from_gles.RUNTIME and bad.outcome == "wrong"
+        assert (
+            execution.DIVERGED in bad.detail and f"Component {slot} is " in bad.detail
+        )
+        assert not source.runtime and not both.runtime
+        assert (
+            source.unrun == both.unrun
+            and f"native probe diverged from the expected output\nComponent {slot} is "
+            in source.unrun
+        )
+    assert (
+        not results[-2].runtime
+        and "cannot verify the centroid input of the translation" in results[-2].unrun
+    )
     assert results[-1].outcome == "wrong"
     assert results[-1].runtime == webgl_from_gles.RUNTIME
     assert execution.REJECTED in results[-1].detail

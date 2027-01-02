@@ -19,7 +19,7 @@ _LOCATION = """#if defined(GL_SPIRV) || defined(VULKAN)
 """
 
 
-def qualified(source):
+def qualified(source, *, translated_webgl=False):
     """Both the linked varying and its use in main must be centroid inputs."""
     # No driver-specific preprocessing apart from the standard location header.
     if "#" in source.partition("\n")[2].replace(_LOCATION, "", 1):
@@ -33,8 +33,15 @@ def qualified(source):
         return False
     functions = re.split(r"(?m)^\d+:\d+  Function Definition: ", body)
     mains = [f for f in functions[1:] if f.startswith("main( ( global void)\n")]
-    precision = "highp " if source.startswith("#version 300 es\n") else ""
-    varying = f"'uv' ( centroid smooth in {precision}2-component vector of float)"
+    es320 = source.startswith("#version 320 es\n")
+    if es320 or translated_webgl:
+        version = 320 if es320 else 300
+        if f"Shader version: {version}" not in tree.splitlines():
+            return False
+    precision = "highp " if es320 or source.startswith("#version 300 es\n") else ""
+    location = "layout( location=0)" if es320 else ""
+    name = "cgl_location_0" if translated_webgl else "uv"
+    varying = f"'{name}' ({location} centroid smooth in {precision}2-component vector of float)"
     return len(mains) == 1 and varying in mains[0] and varying in interface
 
 
@@ -93,13 +100,17 @@ def draw(gl, context, vertex, vao, stack, own):
 
 def missing(row, pair):
     """Readbacks can agree accidentally if a compiler dropped the qualifier."""
+    from . import webgl_from_gles
     from .webgl_pair_draw import profiles
 
-    if not profiles(row):
+    reverse = webgl_from_gles.accepts(row)
+    if not reverse and not profiles(row):
         return "unverified centroid shader profiles"
-    for source, role in zip(row.sources, ("the native probe", "the translation")):
-        if not qualified(source):
-            return f"cannot verify the centroid input of {role}"
-    if pair[1].get("centroid") is not True:
-        return pair[1].get("unrun") or "missing four-sample partial-pixel control"
+    if not qualified(row.sources[0]):
+        return "cannot verify the centroid input of the native probe"
+    if not qualified(row.sources[1], translated_webgl=reverse):
+        return "cannot verify the centroid input of the translation"
+    for record in pair if reverse else pair[1:]:
+        if record.get("centroid") is not True:
+            return record.get("unrun") or "missing four-sample partial-pixel control"
     return None
