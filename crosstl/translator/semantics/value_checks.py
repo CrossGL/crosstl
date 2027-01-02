@@ -17,6 +17,7 @@ from .declared_types import entry_dropped_function_ids
 from .function_name_collisions import positional_argument_counts, rename_functions
 from .hub_types import (
     BOOL,
+    VECTOR_RELATION_ARITIES,
     call_name,
     component_result,
     iter_functions,
@@ -80,6 +81,9 @@ _MATRIX_COUNTS = {
 # also checks vector widths. Its single-argument form has no second width.
 _MATH_COUNTS = {
     **_MATRIX_COUNTS,
+    "all": (1,),
+    "any": (1,),
+    **{name: (count,) for name, count in VECTOR_RELATION_ARITIES.items()},
     "bitfieldExtract": (3,),
     "bitfieldInsert": (4,),
     "cross": (2,),
