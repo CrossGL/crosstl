@@ -245,6 +245,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tests/conformance/vulkan_geometry.py",
         "tests/conformance/vulkan_strips.py",
         "tools/coverage/vulkan_geometry_streams.py",
+        "tools/coverage/vulkan_emissions.py",
         "tools/coverage/vulkan_strip_feedback.py",
         "tools/coverage/vulkan_sample_interface.py",
         "tools/coverage/vulkan_sampling.py",
@@ -302,6 +303,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tools/coverage/probes.py",
         "tools/coverage/runner.py",
         "tools/coverage/templates/__init__.py",
+        "tools/coverage/templates/primitives.py",
         "tools/coverage/features/slang.py",
         "tests/conformance/test_harness.py",
     ):

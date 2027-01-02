@@ -27,6 +27,7 @@
 //   Draw four primitives. Each invocation emits one point. A fixed fragment stage reads its position and reciprocal W.
 //   --geometry-invocations blends the two overlapping points in geometry invocation order.
 //   --geometry-feedback captures up to 16 clip positions from a geometry shader decorated for transform feedback.
+//   --geometry-stream-zero and --geometry-stream-zero-feedback require explicit stream 0 operations.
 //   --geometry-streams keeps the original rasterized point on stream zero.
 //   --geometry-streams-feedback records four vertices per stream with independent trailing guards.
 // usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
@@ -571,7 +572,7 @@ typedef struct {
   uint32_t vertices;
   int ordered_blend;
   int feedback;
-  int streams;
+  uint32_t streams;  // Explicit streams required. Zero means ordinary EmitVertex.
 } GeometryInput;
 
 static const GeometryInput *geometry_input(const char *option) {
@@ -583,8 +584,10 @@ static const GeometryInput *geometry_input(const char *option) {
       {"--geometry-lines-adjacency", VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, 4, 0, 0, 0},
       {"--geometry-triangles-adjacency", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY, 6, 0, 0, 0},
       {"--geometry-feedback", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 1, 0},
-      {"--geometry-streams", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 0, 1},
-      {"--geometry-streams-feedback", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 1, 1},
+      {"--geometry-stream-zero", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 0, 1},
+      {"--geometry-stream-zero-feedback", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 1, 1},
+      {"--geometry-streams", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 0, 2},
+      {"--geometry-streams-feedback", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0, 1, 2},
   };
   for (size_t i = 0; i < sizeof(inputs) / sizeof(*inputs); ++i)
     if (!strcmp(option, inputs[i].option)) return &inputs[i];
@@ -886,8 +889,8 @@ static PositionFeedback capture_emissions(VkPhysicalDevice pd, VkDevice dev, VkC
     printf("unavailable missing Vulkan transform feedback commands\n");
     exit(VKRUN_UNAVAILABLE);
   }
-  // Four input points, at most three vertices per primitive. The trailing
-  // sentinel vectors must stay untouched, even on the three-vertex path.
+  // Four input points, up to four captured vertices per point. Check
+  // sentinel words in every slot unused by the selected topology.
   VkBuffer capture;
   VkDeviceSize offset = 0;
   float guards[64];
@@ -1063,7 +1066,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   CHECK(vkBeginCommandBuffer(cb, &begin));
   VkRenderPassBeginInfo start = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, render, frame, area, count, clear};
   PositionFeedback feedback = {0};
-  if (primitive && primitive->feedback) feedback = capture_emissions(pd, dev, cb, primitive->streams);
+  if (primitive && primitive->feedback) feedback = capture_emissions(pd, dev, cb, primitive->streams == 2);
   if (texture)
     for (int i = 0; i < texture->count; ++i)
       upload_resource(cb, &texture->resources[i], VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
@@ -2168,11 +2171,16 @@ int main(int argc, char **argv) {
     VkPhysicalDeviceTransformFeedbackPropertiesEXT limits = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT};
     VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &limits};
     vkGetPhysicalDeviceProperties2(pd, &properties);
-    if (!feedback.geometryStreams || limits.maxTransformFeedbackStreams < 2 ||
-        limits.maxTransformFeedbackBuffers < 2 || limits.maxTransformFeedbackBufferSize < 128 ||
+    if (!feedback.geometryStreams || limits.maxTransformFeedbackStreams < primitive->streams ||
+        limits.maxTransformFeedbackBuffers < primitive->streams ||
+        limits.maxTransformFeedbackBufferSize < 256u / primitive->streams ||
         limits.maxTransformFeedbackBufferDataStride < 16 || limits.maxTransformFeedbackBufferDataSize < 16 ||
         limits.maxTransformFeedbackStreamDataSize < 16) {
-      printf("unavailable expected two Vulkan geometry streams and two feedback bindings\n");
+      if (primitive->streams == 2) {
+        printf("unavailable expected two Vulkan geometry streams and two feedback bindings\n");
+      } else {
+        printf("unavailable expected explicit stream zero and a Vulkan feedback binding\n");
+      }
       return VKRUN_UNAVAILABLE;
     }
   }

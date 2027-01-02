@@ -19,6 +19,7 @@ from . import (
     vulkan_clip,
     vulkan_control,
     vulkan_derivatives,
+    vulkan_emissions,
     vulkan_geometry,
     vulkan_helper_lane,
     vulkan_hits,
@@ -216,6 +217,8 @@ def supports(
         return feature == vulkan_hits.TRIANGLE_FEATURES.get(
             (feature.language, feature.name)
         )
+    if feature.name in vulkan_emissions.FEATURES:
+        return not paired and feature == vulkan_emissions.FEATURES[feature.name]
     if feature.name in vulkan_hits.QUERIES:
         return feature == vulkan_hits.QUERY_FEATURES.get(
             (feature.language, feature.name)
@@ -498,6 +501,13 @@ def expected(
             clockwise=name == "tessellation-winding-cw",
             points=name == vulkan_tessellation.POINTS,
             single_first=single_first,
+        )
+        return np.asarray(words, dtype="<f4").view("<u4")
+    if name in vulkan_emissions.FEATURES:
+        from tests.conformance import vulkan_strips
+
+        words = vulkan_strips.emissions(
+            lines=name in vulkan_emissions.LINES, feedback=feedback
         )
         return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_geometry.STRIPS:
@@ -1054,7 +1064,7 @@ def _supported_module(
         )
     if parameters:
         required.add("DrawParameters")
-    if name == vulkan_geometry.STREAMS:
+    if name == vulkan_geometry.STREAMS or name in vulkan_emissions.STREAMS:
         required.add("GeometryStreams")
     if name in ("clip-distance", "cull-distance"):
         required.add(vulkan_vertices.EXTRA[name])
@@ -1598,7 +1608,7 @@ def _module(
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
         elif geometry_probe:
             symbol, ids = vulkan_geometry.interface(assembly, name, language)
-            if name in vulkan_geometry.STRIPS or name == vulkan_geometry.STREAMS:
+            if name in vulkan_geometry.FEEDBACK:
                 position = (*ids, environment)
         elif task:
             symbol = vulkan_task.entry(assembly, name, language=language)
@@ -1844,13 +1854,25 @@ def _variant(name):
     return "fixed"
 
 
+def draw_sources(row):
+    """Emission function probes only write a position in the separate draw."""
+    if row.feature.name in vulkan_emissions.FEATURES:
+        return row.companion_sources
+    return row.sources
+
+
 def _draw_pairs(items):
     for index, row in items:
         key = f"{index:05d}"
-        yield key, row, row.sources, False
-        if row.feature.name == vulkan_geometry.STREAMS:
-            # The framebuffer sees stream zero only. Capture both streams.
-            yield "feedback-" + key, row, row.sources, False
+        sources = draw_sources(row)
+        yield key, row, sources, False
+        if (
+            row.feature.name == vulkan_geometry.STREAMS
+            or row.feature.name in vulkan_emissions.FEATURES
+        ):
+            # Also compare the clip positions and primitive boundaries.
+            # For two streams the framebuffer sees stream zero only.
+            yield "feedback-" + key, row, sources, False
         if row.feature.name == vulkan_tessellation.ISOLINES:
             # Drawing both lines on every patch hides a shader that exchanges
             # their coordinates. Vary the first patch on a second draw with
@@ -1967,14 +1989,16 @@ def run(items, selection, root: Path):
                 mesh_reader.TASK,
                 environment=validators.SPIRV_1_4_ENVIRONMENT,
             )
-        if variant == "strip-reader" or variant in vulkan_geometry.STRIPS:
+        if variant == "strip-reader" or variant in vulkan_geometry.QUADRANTS:
             from tests.conformance import vulkan_strips
 
             if variant == "strip-reader":
                 return _fixture(root / "strip-reader.frag", vulkan_strips.FRAGMENT)
             return _fixture(
                 root / f"{variant}.vert",
-                vulkan_strips.vertex(triangle=vulkan_geometry.STRIPS[variant][1] == 3),
+                vulkan_strips.vertex(
+                    triangle=variant == "geometry-output-triangle-strip"
+                ),
             )
         if variant == "geometry-reader":
             return _fixture(root / "point-reader.frag", point_reader.FRAGMENT)
@@ -2083,7 +2107,7 @@ def run(items, selection, root: Path):
                     0,
                     (
                         "strip-reader"
-                        if name in vulkan_geometry.STRIPS
+                        if name in vulkan_geometry.QUADRANTS
                         else "geometry-reader"
                     ),
                 )
@@ -2254,7 +2278,9 @@ def run(items, selection, root: Path):
             elif topology:
                 vertex, fragment = helper, reader
                 options["geometry"] = module.binary
-                if name == vulkan_geometry.STREAMS:
+                if name in vulkan_emissions.STREAMS:
+                    route = "stream-zero-feedback" if feedback else "stream-zero"
+                elif name == vulkan_geometry.STREAMS:
                     route = "streams-feedback" if feedback else "streams"
                 else:
                     route = "feedback" if feedback else topology
@@ -2348,6 +2374,8 @@ def run(items, selection, root: Path):
         elif row.feature.name in vulkan_geometry.STRIPS:
             _join_control(i, records, outputs, "visible strip")
             _join_control(i, records, outputs, "strip feedback", prefix="feedback-")
+        elif row.feature.name in vulkan_emissions.FEATURES:
+            _join_control(i, records, outputs, "emission feedback", prefix="feedback-")
         elif row.feature.name == vulkan_geometry.STREAMS:
             _join_control(i, records, outputs, "stream feedback", prefix="feedback-")
         elif row.feature.name in FRAGMENT_CONTROLS:

@@ -487,7 +487,14 @@ def execute_vulkan_draw(job):
             raise ValueError(
                 "A geometry draw requires one geometry probe and its input topology"
             )
-        routes = (*TOPOLOGIES, "feedback", "streams", "streams-feedback")
+        routes = (
+            *TOPOLOGIES,
+            "feedback",
+            "stream-zero",
+            "stream-zero-feedback",
+            "streams",
+            "streams-feedback",
+        )
     evaluation = job.get("evaluation")
     mesh = job.get("mesh")
     task = job.get("task")

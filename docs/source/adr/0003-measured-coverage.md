@@ -833,6 +833,18 @@ or an exchange of whole streams in time, so the checked modules must also write,
 end stream zero before doing the same on stream one. DXC can lower the two streams to
 ordinary point emissions on Vulkan. HLSL and Slang keep their compiler results alone.
 
+The GLSL and SPIR-V input and output checks for `EmitVertex`,
+`EndPrimitive` and their explicit stream variants retain the original
+compiler checks and GLSL links. The original probes have no position to
+draw. A second program follows the same translation path and emits two
+points or two disjoint lines in each quadrant of a 4×4 image. A pixel
+comparison checks depth and coverage, including the untouched pixels.
+Vulkan transform feedback checks the clip positions before projection and
+the unused tail of the buffer. Both modules must write a fresh position
+before each vertex and place a single cut between line segments. Explicit
+stream operations require stream zero and device support for geometry
+streams. A missing capture or a native mismatch leaves the row unmeasured.
+
 Each geometry strip uses two source pairs. The original vertices are homogeneous multiples
 of one point and must leave the clear frame unchanged. Translate a second program with
 distinct corners through the same path. Supply one input point in each quadrant of a

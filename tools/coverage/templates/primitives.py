@@ -309,3 +309,39 @@ def visible_source(feature, *, crossgl=False):
             raise ValueError("Expected one scaled geometry position")
         source = source.replace(original, f"{base} + {vec}({x}, {y}, 0.0, 0.0)")
     return source
+
+
+def emission_source(feature, *, crossgl=False):
+    """The vertex shader supplies the first endpoint in each 2 by 2 quadrant."""
+    from .. import vulkan_emissions
+
+    lines = feature.name in vulkan_emissions.LINES
+    stream = feature.name in vulkan_emissions.STREAMS
+    position = "inPosition" if crossgl else "position"
+    if lines:
+        # The second line covers just the right pixel in the other row.
+        # Without a cut, transform feedback includes a connecting primitive.
+        offsets = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.5, 0.5, 0.25), (1.0, 0.5, 0.25))
+    else:
+        offsets = ((0.25, 0.0, 0.0), (0.75, 0.0, 0.25))
+    layouts = (
+        "layout(points) in;",
+        (
+            "layout(line_strip, max_vertices = 4) out;"
+            if lines
+            else "layout(points, max_vertices = 2) out;"
+        ),
+    )
+    body = []
+    for i, (x, y, z) in enumerate(offsets):
+        if i == 2:
+            body.append("EndStreamPrimitive(0);" if stream else "EndPrimitive();")
+        body.append(f"gl_Position = {position}[0] + vec4({x}, {y}, {z}, 0.0);")
+        body.append("EmitStreamVertex(0);" if stream else "EmitVertex();")
+    if crossgl:
+        return _crossgl_program(
+            1, layouts, "".join(f"            {line}\n" for line in body)
+        ).program
+    return _glsl_program(
+        "\n".join(layouts) + "\n", "".join(f"    {line}\n" for line in body)
+    ).program

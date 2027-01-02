@@ -2,6 +2,7 @@
 
 import re
 
+from . import vulkan_emissions as emissions
 from . import vulkan_vertices as vertices
 
 INSTANCED = "geometry-invocations"
@@ -22,7 +23,13 @@ SINGLE_STREAM = {
     "geometry-input-triangles-adjacency": "triangles-adjacency",
 }
 
-TOPOLOGIES = {**SINGLE_STREAM, STREAMS: "points"}
+TOPOLOGIES = {
+    **SINGLE_STREAM,
+    STREAMS: "points",
+    **dict.fromkeys(emissions.FEATURES, "points"),
+}
+QUADRANTS = STRIPS.keys() | emissions.FEATURES.keys()
+FEEDBACK = QUADRANTS | {STREAMS}
 
 _MODES = {
     "invocations": ("InputPoints", 1),
@@ -275,6 +282,10 @@ def interface(text: str, name: str, language: str):
     output_mode, vertices_out = STRIPS.get(
         name, ("OutputPoints", 2 if name == STREAMS else 1)
     )
+    if name in emissions.FEATURES:
+        output_mode, vertices_out = (
+            ("OutputLineStrip", 4) if name in emissions.LINES else ("OutputPoints", 2)
+        )
     required = [
         mode,
         output_mode,
@@ -291,12 +302,19 @@ def interface(text: str, name: str, language: str):
             entry_id,
             *vulkan_geometry_streams.outputs(text, slots, language),
         )
-    decorations, members, definitions = vertices._annotations(text)
+    if name in emissions.STREAMS:
+        from . import vulkan_geometry_streams
+
+        streams, decorations, members, definitions = (
+            vulkan_geometry_streams.annotations(text)
+        )
+    else:
+        decorations, members, definitions = vertices._annotations(text)
     interface = set(slots.split())
     expected = {"Input", "Output"}
     if name == INSTANCED:
         expected.add("InvocationId")
-    if name == INSTANCED or name in STRIPS:
+    if name == INSTANCED or name in QUADRANTS:
         _check_instanced_access(definitions)
     variables = {}
     for key, storage, target in interface_pointers(
@@ -331,6 +349,15 @@ def interface(text: str, name: str, language: str):
     block = position_block(output, target, definitions, decorations, members)
     if members or decorations:
         raise InterfaceChanged("Unexpected geometry decoration")
+    if name in emissions.FEATURES:
+        from . import vulkan_geometry_streams
+
+        if name in emissions.STREAMS:
+            if streams.pop(output, "") != "0":
+                raise InterfaceChanged("Expected a position on stream zero")
+            vulkan_geometry_streams.inactive_outputs(streams, definitions, interface)
+        vulkan_geometry_streams.emission(text, definitions, source, output, block, name)
+        return symbol, (entry_id, output, target if block else "")
     invocation = (
         variables["InvocationId"][0]
         if name == INSTANCED and language == "hlsl"
