@@ -108,3 +108,46 @@ kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer
     )
     assert result == [9, 70006, 70006, 9, 70014, 9, 4468, 70004, 42]
     assert inputs == [70003]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_qualified_calls_follow_visible_directives_until_a_member_hides_them(
+    tmp_path, target
+):
+    source = """
+#include <metal_stdlib>
+using namespace metal;
+namespace src { inline uint Word(uint x) { return x + 3u; } }
+namespace cycle {}
+namespace bridge { using namespace cycle; using namespace src; }
+namespace cycle { using namespace bridge; }
+namespace through { using bridge::Word; }
+namespace values {
+    using namespace src;
+    enum class Word : ushort { item = 7 };
+}
+
+namespace original { inline uint Word(float x) { return 9u; } }
+namespace live { using namespace original; }
+namespace early { using live::Word; }
+namespace live { inline uint Word(uint x) { return x + 11u; } }
+namespace both { using early::Word; using live::Word; }
+
+kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    uint x = 70003u;
+    out[0] = bridge::Word(x);
+    out[1] = ::cycle::Word(in[0]);
+    out[2] = through::Word(x++);
+    out[3] = uint(values::Word(x));
+    out[4] = early::Word(x);
+    out[5] = live::Word(x);
+    out[6] = both::Word(1.5f);
+    out[7] = both::Word(x);
+    out[8] = x;
+}
+"""
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [42] * 10), ("I", [70003])], 1
+    )
+    assert result == [70006, 70006, 70006, 4468, 9, 70015, 9, 70015, 70004, 42]
+    assert inputs == [70003]

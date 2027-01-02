@@ -10,16 +10,45 @@ from itertools import chain
 from .namespaced_functions import using_directive_visible_at
 
 
+def _named_import(declaration):
+    position = (declaration.get("source_location") or {}).get("offset")
+    return declaration["target"], position
+
+
 class EnumFunctions:
     """Declaration positions for one name, across namespaces and overloads."""
 
-    def __init__(self):
+    def __init__(self, directives):
         self.enums = {}
         self.functions = {}
         self.imports = {}
+        self.directives = directives
 
-    def visible_targets(self, names, offset, qualified):
-        """Local imports hide outer names. An import binds the overloads already declared there."""
+    def _qualified_imports(self, name, offset):
+        """Direct members hide using-directives during qualified lookup."""
+        named = False
+        for declaration in self.imports.get(name, ()):
+            if declaration.get(
+                "scope_end_offset"
+            ) is None and using_directive_visible_at(declaration, offset):
+                named = True
+                yield _named_import(declaration)
+        owner, _, local = name.rpartition("::")
+        if named or owner not in self.directives:
+            return
+        if name in self.enums and (offset is None or self.enums[name] <= offset):
+            return
+        for (function, _), position in self.functions.items():
+            if function == name and (offset is None or position <= offset):
+                return
+        # A using-directive sees later declarations too. A named import
+        # above sees only overloads present at the import.
+        for directive in self.directives[owner]:
+            if using_directive_visible_at(directive, offset):
+                yield f"{directive['target'].lstrip(':')}::{local}", offset
+
+    def _unqualified_targets(self, names, offset):
+        """A block import hides outer names until the end of the block."""
         targets = dict.fromkeys(names, offset)
         inner_end = None
         pending = []
@@ -29,7 +58,7 @@ class EnumFunctions:
             if not using_directive_visible_at(declaration, offset):
                 continue
             end = declaration.get("scope_end_offset")
-            if end is not None and (qualified or offset is None):
+            if end is not None and offset is None:
                 continue
             if inner_end is not None and (end is None or end > inner_end):
                 continue
@@ -37,27 +66,31 @@ class EnumFunctions:
                 targets.clear()
                 pending.clear()
                 inner_end = end
-            pending.append(declaration)
+            pending.append(_named_import(declaration))
+        return targets, pending
 
-        # Each using-declaration can itself name an import. Follow only namespace
-        # declarations visible at that step. If two routes reach the same owner,
-        # the later position includes the overloads seen by the earlier one.
+    def visible_targets(self, names, offset, qualified):
+        """Keep every path to an overload visible at the point of use."""
+        if qualified:
+            targets = {}
+            pending = [(name, offset) for name in names]
+        else:
+            targets, pending = self._unqualified_targets(names, offset)
+
+        # A later declaration can hide an earlier using-directive, so follow
+        # each distinct position, even when two paths reach the same name.
+        seen = set()
         while pending:
-            declaration = pending.pop()
-            target = declaration["target"]
-            position = (declaration.get("source_location") or {}).get("offset")
-            if target in targets and (
-                targets[target] is None
-                or (position is not None and targets[target] >= position)
-            ):
+            name, position = pending.pop()
+            if (name, position) in seen:
                 continue
-            targets[target] = position
-            pending.extend(
-                earlier
-                for earlier in self.imports.get(target, ())
-                if earlier.get("scope_end_offset") is None
-                and using_directive_visible_at(earlier, position)
-            )
+            seen.add((name, position))
+            if name not in targets or (
+                targets[name] is not None
+                and (position is None or targets[name] < position)
+            ):
+                targets[name] = position
+            pending.extend(self._qualified_imports(name, position))
         return targets
 
     def lookup(self, groups, names, offset, *, qualified):
@@ -83,14 +116,21 @@ class EnumFunctions:
 def colliding_enums(converter, ast):
     """Index only names for which a constructor and a helper could be confused."""
     names = {}
+    directives = {}
     for enum in getattr(ast, "enums", None) or ():
         if enum.name in converter.user_function_overloads_by_name:
-            group = names.setdefault(enum.name, EnumFunctions())
+            group = names.setdefault(enum.name, EnumFunctions(directives))
             qualified = getattr(enum, "qualified_name", None) or enum.name
             group.enums[qualified] = converter.alias_source_offset(enum) or 0
     if not names:
         return names
 
+    for directive in getattr(ast, "using_namespace_directives", None) or ():
+        if (
+            not directive.get("declaration_context")
+            and directive.get("scope_end_offset") is None
+        ):
+            directives.setdefault(directive["namespace"], []).append(directive)
     prototypes = getattr(ast, "function_declarations", None) or ()
     for function in chain(ast.functions, prototypes):
         if function.name not in names or getattr(function, "qualifier", None):
