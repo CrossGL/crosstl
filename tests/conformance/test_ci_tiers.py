@@ -447,3 +447,42 @@ def test_plan_step_runs_as_written(name):
         ).stdout.strip()
         # A pull request with no changes at all runs nothing.
         assert run_plan_step(workflow, "pull_request", base=head, head=head) == []
+
+
+def test_wgsl_conformance_uses_linux_tracking_runs_and_keeps_device_scoreboards_separate():
+    from tests.conformance import wgsl
+
+    native = load("conformance.yml")["jobs"]["native"]
+    steps = native["steps"]
+    install = next(
+        s for s in steps if s.get("uses") == "./.github/actions/install-naga"
+    )
+    check = next(s for s in steps if "--targets wgsl" in s.get("run", ""))
+    native_upload = next(s for s in steps if s.get("name") == "Upload results")
+    upload = next(s for s in steps if s.get("name") == "Upload WGSL checks")
+    assert (
+        steps.index(native_upload)
+        < steps.index(install)
+        < steps.index(check)
+        < steps.index(upload)
+    )
+    assert (
+        install["if"]
+        == check["if"]
+        == upload["if"]
+        == (
+            "${{ !cancelled() && runner.os == 'Linux' && github.ref == 'refs/heads/main' && "
+            "(github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"
+        )
+    )
+    assert install["with"]["version"] == load("coverage.yml")["env"]["NAGA_VERSION"]
+    assert "npm ci" in check["run"] and "CROSSTL_COVERAGE_WEBGPU" in check["run"]
+    assert "--targets wgsl --runtimes none --configs strict" in check["run"]
+    assert (
+        "--cases " + ",".join(wgsl.AGGREGATES) in check["run"]
+        and "--baseline" not in check["run"]
+    )
+    assert "$CONFORMANCE_OUT/wgsl/translated" in check["run"]
+    assert upload["with"]["path"] == "${{ env.CONFORMANCE_OUT }}/wgsl/"
+    assert upload["with"]["name"] == "conformance-ci-wgsl"
+    assert native["timeout-minutes"] == 45

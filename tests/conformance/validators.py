@@ -19,7 +19,13 @@ from .process import CommandResult, require_artifact, run
 from .toolchains import tool
 
 TARGETS = {"metal": ".metal", "hlsl": ".hlsl", "glsl": ".comp", "spirv": ".spvasm"}
-BACKENDS = {"metal": "metal", "hlsl": "directx", "glsl": "opengl", "spirv": "vulkan"}
+BACKENDS = {
+    "metal": "metal",
+    "hlsl": "directx",
+    "glsl": "opengl",
+    "spirv": "vulkan",
+    "wgsl": "wgsl",
+}
 SOURCE_BACKENDS = {"glsl": "opengl", "hlsl": "directx"}
 BINARIES = {"metal": ".air", "hlsl": ".dxil", "glsl": ".spv", "spirv": ".spv"}
 HLSL_PROFILE = "cs_6_6"
