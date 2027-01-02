@@ -121,6 +121,27 @@ def test_private_temporaries_need_no_generic_address_support(tmp_path):
     _without_generic_addresses(code)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_workgroup_capture_keeps_both_calls_private(tmp_path, reverse):
+    program = _PROGRAM.replace(
+        "void main()",
+        """
+        shared uint other[4];
+        void grow(inout uint x) { localWords[0] = 3u; x += 1u; }
+        void forward(inout uint y) { grow(y); }
+        void main()""",
+    )
+    calls = ["grow(localWords[0]);", "grow(other[0]);", "forward(other[0]);"]
+    if reverse:
+        calls.reverse()
+    code = _opencl(
+        tmp_path, program % ("localWords[0] = s; other[0] = s; " + " ".join(calls))
+    )
+    assert code.count("grow(&cgl_argument") == 2
+    assert "forward(&cgl_argument" in code
+    _without_generic_addresses(code)
+
+
 def test_a_library_keeps_its_external_reference_contract(tmp_path):
     source = """shader Library {
         void grow(inout uint x) { x += 1u; }
