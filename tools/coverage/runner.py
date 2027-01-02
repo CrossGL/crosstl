@@ -389,12 +389,14 @@ def _native_verdict(
     return feature, verdict
 
 
-def _webgl_probe(
-    feature: Feature, language: str, *, output_reference: bool
-) -> probes.Probe:
-    """Use legal structure selection for the browser without changing the CrossGL source."""
-    from . import webgl
-
+def _webgl_struct_probe(
+    feature: Feature,
+    language: str,
+    *,
+    fragment_color: str = "",
+    output_reference: bool = False,
+) -> probes.Probe | None:
+    """WebGL permits selecting a scalar member of a structure assignment, but not a structure."""
     if language == "webgl" and feature == Feature(
         "webgl", "control-flow", "struct-conditional", None, group=feature.group
     ):
@@ -406,10 +408,24 @@ def _webgl_probe(
             [("float", "fin"), ("int", "iin"), ("float", "outp")],
             pair.body.splitlines(),
             declarations=pair.declarations.splitlines(),
-            fragment_color=webgl.projection(feature),
+            fragment_color=fragment_color,
         )
         return probes.Probe(language, source, dialect.entry, dialect.suffix)
-    if color := webgl.projection(feature):
+    return None
+
+
+def _webgl_probe(
+    feature: Feature, language: str, *, output_reference: bool
+) -> probes.Probe:
+    """Use legal structure selection for the browser without changing the CrossGL source."""
+    from . import webgl
+
+    color = webgl.projection(feature)
+    if selection := _webgl_struct_probe(
+        feature, language, fragment_color=color, output_reference=output_reference
+    ):
+        return selection
+    if color:
         return probes.build(feature, language, fragment_color=color)
     return probes.build(feature, language)
 

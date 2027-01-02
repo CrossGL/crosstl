@@ -680,7 +680,9 @@ def _webgl_pair(row, probe, translated):
     if source == "gles":
         return _es_function_pair(row, probe, translated)
     color = execution.webgl.projection(feature, pair=True)
-    visible = probes.build(
+    visible = runner._webgl_struct_probe(
+        feature, source, fragment_color=color
+    ) or probes.build(
         feature,
         source,
         fragment_color=color,
@@ -920,6 +922,11 @@ def run_pair(
                 else None
             )
             probe = published or spirv_input.build(feature, uniforms=uniforms)
+        elif execution.webgl_pairs.supports(source, target) and (
+            selection := runner._webgl_struct_probe(feature, source)
+        ):
+            # Translate the same legal WebGL expression with and without its color write.
+            probe = selection
         else:
             probe = probes.build(feature, source, uniforms=uniforms)
     except probes.ProbeError as error:
