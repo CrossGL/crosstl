@@ -142,3 +142,70 @@ fn two(b: bool) -> Origin {
     code = translate(source, "cgl")
     assert "read_origin(Origin(0.0))" in code
     assert code.count("Origin(0.0)") == 2
+
+
+@pytest.mark.parametrize("order", ["inherent", "trait"])
+def test_manual_default_and_inherent_default_have_distinct_names(order):
+    source = "struct Weight { value: u32 }\n"
+    methods = [
+        "impl Weight { fn default() -> Self { Self { value: 11 } } }",
+        "impl Default for Weight { fn default() -> Self { Self { value: 17 } } }",
+    ]
+    source += "\n".join(methods if order == "inherent" else reversed(methods))
+    source += """
+fn Weight_trait_default() -> u32 { 33 }
+fn method() -> Weight { Weight::default() }
+fn manual() -> Weight { Default::default() }
+fn qualified() -> Weight { <Weight as Default>::default() }
+"""
+    code = translate(source, "cgl")
+    assert code.count("Weight Weight_default()") == 1
+    assert "return Weight_default();" in code
+    assert "uint Weight_trait_default()" in code
+    assert code.count("return Weight_trait_default_2();") == 2
+
+
+def test_explicit_trait_uses_the_derived_value():
+    source = """
+#[derive(Default)]
+struct Weight { value: u32 }
+impl Weight { fn default() -> Self { Self { value: 13 } } }
+fn manual() -> Weight { <Weight as Default>::default() }
+fn method() -> Weight { Weight::default() }
+"""
+    code = translate(source, "cgl")
+    assert "return Weight(0u);" in code
+    assert "return Weight_default();" in code
+
+
+@pytest.mark.parametrize("target", ("native", *VALUE_TARGETS))
+def test_overlapping_trait_and_method_values(tmp_path, target):
+    kernel = """
+#![no_std]
+use spirv_std::spirv;
+struct Weight { value: u32 }
+impl Weight {
+    fn default() -> Self { Self { value: 11 } }
+}
+impl Default for Weight {
+    fn default() -> Self { Self { value: 17 } }
+}
+
+#[spirv(compute(threads(1)))]
+pub fn probe(
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] outp: &mut [u32],
+) {
+    let normal: Weight = Default::default();
+    let qualified = <Weight as Default>::default();
+    let inherent = Weight::default();
+    outp[0] = normal.value;
+    outp[1] = qualified.value;
+    outp[2] = inherent.value;
+}
+"""
+    buffers = [("I", [67] * 4)]
+    if target == "native":
+        result = run_code(tmp_path, "rust", kernel, buffers, 1)
+    else:
+        result = kernel_values(tmp_path, kernel, target, buffers, 1, ".rs")
+    assert result == [[17, 17, 11, 67]]

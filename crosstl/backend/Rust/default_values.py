@@ -46,6 +46,7 @@ _DEFAULT_TRAITS = frozenset(
 _DEFAULT_CALLS = frozenset(f"{path}::default" for path in _DEFAULT_TRAITS)
 _ZERO_CALLS = frozenset({"core::mem::zeroed", "std::mem::zeroed"})
 _CONTEXT_CALLS = _DEFAULT_CALLS | _ZERO_CALLS
+_QUALIFIED_DEFAULT = re.compile(r"<(\w+) as ([\w:]+)>::default")
 
 
 class RustDefaultValueMixin:
@@ -78,16 +79,57 @@ class RustDefaultValueMixin:
                 for attr in getattr(item, "attributes", ())
             )
         }
-        self.default_impls = {
-            block.struct_name
-            for block in getattr(ast, "impl_blocks", ())
-            if block.trait_name in _DEFAULT_TRAITS
-            and not block.is_negative
-            and any(method.name == "default" for method in block.functions)
-        }
         self.local_default_trait = any(
             trait.name == "Default" for trait in getattr(ast, "traits", ())
         )
+
+        self.default_impls = {}
+        self.default_method_names = {}
+        blocks = getattr(ast, "impl_blocks", ())
+        defaults = [
+            (block, method)
+            for block in blocks
+            if not block.is_negative
+            for method in block.functions
+            if method.name == "default"
+        ]
+        inherent = {block.struct_name for block, _ in defaults if not block.trait_name}
+        used = None
+        for block, method in defaults:
+            if not self.is_default_trait(block.trait_name):
+                continue
+            owner = block.struct_name
+            name = method.name
+            if owner in inherent:
+                # Both methods otherwise get the same CrossGL name and signature.
+                if used is None:
+                    used = {function.name for function in ast.functions}
+                    used.update(
+                        f"{self.impl_function_prefix(item.struct_name)}_{func.name}"
+                        for item in blocks
+                        for func in item.functions
+                    )
+                prefix = self.impl_function_prefix(owner)
+                name = "trait_default"
+                suffix = 2
+                while f"{prefix}_{name}" in used:
+                    name = f"trait_default_{suffix}"
+                    suffix += 1
+                used.add(f"{prefix}_{name}")
+                self.default_method_names[id(method)] = name
+            self.default_impls[owner] = name
+
+    def is_default_trait(self, path):
+        return path in _DEFAULT_TRAITS and not (
+            path == "Default" and self.local_default_trait
+        )
+
+    def qualified_default_type(self, path):
+        if isinstance(path, str) and path.startswith("<"):
+            match = _QUALIFIED_DEFAULT.fullmatch(path)
+            if match and self.is_default_trait(match[2]):
+                return match[1]
+        return None
 
     def note_default_type(self, call, type_name):
         """A declaration, parameter or return supplies the omitted type argument."""
@@ -98,8 +140,9 @@ class RustDefaultValueMixin:
 
     def format_default_value_call(self, call, args):
         """An explicit or contextually typed default, after resolving user functions."""
-        expected = getattr(call, "default_target", None)
-        if not args and expected and call.name in _CONTEXT_CALLS:
+        explicit = self.qualified_default_type(call.name)
+        expected = explicit or getattr(call, "default_target", None)
+        if not args and expected and (explicit or call.name in _CONTEXT_CALLS):
             if call.name == "Default::default" and (
                 self.local_default_trait
                 or "Default" in self.struct_member_types
@@ -108,7 +151,7 @@ class RustDefaultValueMixin:
             ):
                 return None
             value = self._value_constructor(
-                expected, default=call.name in _DEFAULT_CALLS, inferred=True
+                expected, default=call.name not in _ZERO_CALLS, inferred=True
             )
             if value is not None:
                 self.add_value_type(value, expected)
@@ -180,7 +223,7 @@ class RustDefaultValueMixin:
                 return None
             if struct_name in self.default_impls:
                 return self.format_associated_impl_function_call(
-                    f"{struct_name}::default", []
+                    f"{struct_name}::{self.default_impls[struct_name]}", []
                 )
             if struct_name not in self.derived_defaults:
                 return None
