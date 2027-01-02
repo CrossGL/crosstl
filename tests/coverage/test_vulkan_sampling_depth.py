@@ -68,9 +68,23 @@ def test_companion_keeps_the_reference_separate_from_the_varying(biased):
 
 
 # Both bindings use the same storage type. One layout annotation must prove both.
-def _module(biased):
+def _module(biased, *, projected=False):
+    vector = "%v3 = OpTypeVector %f 3\n" if projected else ""
+    fourth = "%four = OpConstant %u 4\n" if projected else ""
+    divisor = (
+        "%kq = OpInBoundsAccessChain %pf %a %three\n%q = OpLoad %f %kq\n"
+        if projected
+        else ""
+    )
+    coords = "%v3 %x %y %q" if projected else "%v2 %x %y"
+    operation = (
+        "OpImageSampleProjDrefImplicitLod"
+        if projected
+        else "OpImageSampleDrefImplicitLod"
+    )
+    index = "%four" if projected else "%three"
     bias = (
-        "%k3 = OpInBoundsAccessChain %pf %a %three\n%bias = OpLoad %f %k3\n"
+        f"%kb = OpInBoundsAccessChain %pf %a {index}\n%bias = OpLoad %f %kb\n"
         if biased
         else ""
     )
@@ -97,12 +111,12 @@ OpDecorate %sampler Binding 9
 %f = OpTypeFloat 32
 %v = OpTypeVector %f 4
 %v2 = OpTypeVector %f 2
-%u = OpTypeInt 32 0
+{vector}%u = OpTypeInt 32 0
 %zero = OpConstant %u 0
 %one = OpConstant %u 1
 %two = OpConstant %u 2
 %three = OpConstant %u 3
-%z = OpConstant %f 0
+{fourth}%z = OpConstant %f 0
 %clear = OpConstantComposite %v %z %z %z %z
 %color_type = OpTypePointer Output %v
 %color = OpVariable %color_type Output
@@ -133,11 +147,11 @@ OpDecorate %sampler Binding 9
 %x = OpLoad %f %k0
 %y = OpLoad %f %k1
 %ref = OpLoad %f %k2
-{bias}%coord = OpCompositeConstruct %v2 %x %y
+{divisor}{bias}%coord = OpCompositeConstruct {coords}
 %tex = OpLoad %depth %image
 %sm = OpLoad %st %sampler
 %pair = OpSampledImage %combined %tex %sm
-%r = OpImageSampleDrefImplicitLod %f %pair %coord %ref{operand}
+%r = {operation} %f %pair %coord %ref{operand}
 OpStore %o %r
 OpStore %color %clear
 OpReturn
@@ -250,10 +264,137 @@ def test_depth_upload_and_scalar_output_guard(tmp_path):
         assert f"word {i//4} " in result["message"]
 
 
+def _projected_feature(biased):
+    base = _feature(biased)
+    scalar = Type("float")
+    inputs = (
+        Param(Type.other("Image!(2D, type=f32, sampled, depth)")),
+        Param(Type.other("Sampler")),
+        Param(Type.other("ProjectiveDepth")),
+    )
+    counterpart = (Param(Type.other("sampler2DShadow")), Param(Type("float", (4,))))
+    if biased:
+        inputs += (Param(Type.other("SampleParams(bias)")),)
+        counterpart += (Param(scalar),)
+    name = _METHOD + "_with_project_coordinate"
+    return replace(
+        base,
+        name="Image::" + name + ("_with(bias)" if biased else ""),
+        signature=Signature(scalar, inputs),
+        spelling="." + name + ("_with" if biased else ""),
+        crossgl="textureProj",
+        counterpart=Signature(scalar, counterpart),
+    )
+
+
+@pytest.mark.parametrize("biased", [False, True])
+def test_projected_shadow_pairs_the_divisor_with_xy(biased):
+    feature = _projected_feature(biased)
+    assert sampling.supports(feature)
+    assert not sampling.supports(replace(feature, crossgl="texture"))
+    assert not sampling.supports(replace(feature, signature=_feature(biased).signature))
+    assert not sampling.supports(
+        replace(feature, counterpart=_feature(biased).counterpart)
+    )
+    native = sampling.gradient(probes.DIALECTS, feature)
+    crossgl = sampling.gradient(probes.DIALECTS, feature, crossgl=True)
+    assert "Vec3::new(fin[i] + uv.x, fin[i + 1] + uv.y, fin[i + 3])" in native
+    assert f"u0{feature.spelling}(*u1, coord, fin[i + 2]" in native
+    assert (
+        "vec4(fin[i] + input.uv.x, fin[i + 1u] + input.uv.y, fin[i + 2u], fin[i + 3u])"
+        in crossgl
+    )
+    if biased:
+        assert "spirv_std::image::sample_with::bias(fin[i + 4])" in native
+        assert "textureProj(u0, coord, fin[i + 4u])" in crossgl
+    else:
+        assert "textureProj(u0, coord)" in crossgl
+
+
+@pytest.mark.parametrize("biased", [False, True])
+def test_projected_shadow_reads_all_operands_in_order(biased):
+    source = _module(biased, projected=True)
+
+    def validate(text):
+        return interface.entry(
+            text,
+            "probe",
+            8,
+            9,
+            varying=False,
+            biased=biased,
+            shadow=True,
+            projected=True,
+        )
+
+    image, sampler = validate(source)
+    assert image["format"] == "depth32f" and image["compares"] and sampler["compares"]
+    with pytest.raises(InterfaceChanged):
+        interface.entry(
+            source, "probe", 8, 9, varying=False, biased=biased, shadow=True
+        )
+    changes = [
+        ("ProjDrefImplicitLod", "DrefImplicitLod"),
+        ("%v3 %x %y %q", "%v3 %x %y %ref"),
+        ("%coord %ref", "%coord %q"),
+        ("%a %three", "%a %two"),
+        ("%v3 %x %y %q", "%v3 %q %y %x"),
+    ]
+    if biased:
+        changes += [
+            ("%coord %ref", "%coord %bias"),
+            (" Bias %bias", " Bias %q"),
+            ("%v3 %x %y %q", "%v3 %x %bias %q"),
+        ]
+    for old, new in changes:
+        assert source.count(old) == 1
+        with pytest.raises(InterfaceChanged):
+            validate(source.replace(old, new))
+
+
+@pytest.mark.parametrize("biased", [False, True])
+def test_projected_depth_divides_the_reference_as_well_as_the_coordinates(biased):
+    method = sampling._METHODS[_projected_feature(biased).name]
+    schedule = sampling._schedule(method)
+    assert method.route == "projected-shadow"
+    # Texels per pixel before projection, divisor, bias, selected level, comparison bits.
+    expected = [
+        (0, 1, 1, 0, "11001"),
+        (0, 2, 1, 0, "11010"),
+        (2, 1, 0, 1, "00001"),
+        (2, 2, 0, 0, "11110"),
+        (2, 1, -1, 0, "11101"),
+        (2, 2, 1, 1, "11001"),
+    ]
+    if not biased:
+        expected = [(s, q, None, level, bits) for s, q, _, level, bits in expected[:4]]
+    assert len(schedule) == len(expected)
+    for draw, (slope, divisor, amount, level, bits) in zip(schedule, expected):
+        assert (draw.texels_per_pixel, draw.divisor, draw.bias, draw.level) == (
+            slope,
+            divisor,
+            amount,
+            level,
+        )
+        assert len(draw.frames) == 5
+        for i, (frame, bit) in enumerate(zip(draw.frames, bits)):
+            x, y = (0.625, 0.125) if i < 3 else (-0.625, 2.875)
+            ref = 0x3F180000 if slope or i >= 3 else 0x3E600000
+            ref += (-1, 0, 1, 0, 0)[i]
+            bias = amount if biased else 13
+            words = struct.pack("<ffIff", x, y, ref, divisor, bias)
+            assert sampling._coordinates(frame, draw) == words + sampling._GUARD
+            assert (
+                sampling._value(frame, draw)
+                == struct.pack("<f", int(bit)) + b"\xa5" * 12
+            )
+
+
 @pytest.mark.skipif(
     os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
 )
-def test_shadow_fragments_on_lavapipe():
+@pytest.mark.parametrize("projected", [False, True])
+def test_shadow_fragments_on_lavapipe(projected):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     if not runtimes.provision(runtime).available:
         pytest.skip("requires lavapipe")
@@ -263,8 +404,9 @@ def test_shadow_fragments_on_lavapipe():
         and validators.available("spirv")
     ):
         pytest.skip("requires rust-gpu, glslang and SPIR-V tools")
+    make_feature = _projected_feature if projected else _feature
     jobs = [
-        (_feature(biased), direction, "rust")
+        (make_feature(biased), direction, "rust")
         for biased in (False, True)
         for direction in ("input", "output")
     ]

@@ -126,7 +126,7 @@ def test_failed_device_profile_cannot_supply_a_draw(monkeypatch, rejected):
     assert not result.rust_profile and "profile rejected" in result.unrun
 
 
-@pytest.mark.parametrize("route", ["texture", "shadow"])
+@pytest.mark.parametrize("route", ["texture", "shadow", "projected-shadow"])
 def test_single_writer_draw_uses_both_storage_files_and_the_texture_manifest(
     tmp_path, monkeypatch, route
 ):

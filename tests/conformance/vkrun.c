@@ -34,11 +34,12 @@
 //   Fixed stages (entry main) forward each position to a pixel in row two. The point-size, clip-distance and
 //   cull-distance modes also capture a scalar in row three. All other pixels keep the clear color.
 //
-// usage: vkrun --draw-texture|--draw-shadow <vertex.spv> <fragment.spv> <fragment-entry> <color>
+// usage: vkrun --draw-texture|--draw-shadow|--draw-projected-shadow <vertex.spv> <fragment.spv> <fragment-entry> <color>
 //             0:inout:<input> 1:inout:<output> res:<manifest> --vulkan-memory-model
 //   One fragment writes an RGBA32F sample (--draw-texture) or the result of a D32_SFLOAT
 //   comparison (--draw-shadow) to output[0]. The 4x4 color image verifies the invocation
 //   footprint. Each storage buffer has four words followed by a 32-word guard.
+//   For --draw-projected-shadow only the input grows to five words (x, y, reference, q, bias).
 //
 // usage: vkrun --draw-samples <vertex.spv> <fragment.spv> <fragment-entry> <output> <extract.spv> [--vulkan-memory-model]
 //   Draw the same triangles at four samples per pixel. A second subpass reads each sample into a separate
@@ -1720,7 +1721,8 @@ int main(int argc, char **argv) {
   if (draw_parameters) --argc;
   const int geometry_shader = !capture && !primitive && !evaluate && colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
   if (geometry_shader) --argc;
-  const int shadow = argc > 1 && !strcmp(argv[1], "--draw-shadow");
+  const int projected_shadow = argc > 1 && !strcmp(argv[1], "--draw-projected-shadow");
+  const int shadow = projected_shadow || (argc > 1 && !strcmp(argv[1], "--draw-shadow"));
   const int texture = shadow || (argc > 1 && !strcmp(argv[1], "--draw-texture"));
   const int graphics = colors || texture;
   const int vulkan_memory_model = ((colors && argc == 7 + extra) || (texture && argc == 10)) &&
@@ -2320,9 +2322,21 @@ int main(int argc, char **argv) {
         printf("error cannot read %s\n", bufs[i].path);
         return 1;
       }
-      if (texture && n != (4 + 32) * sizeof(float)) {
-        printf("error expected four data words and 32 guard words\n");
-        return 1;
+      if (texture) {
+        const int projected_input = projected_shadow && bufs[i].binding == 0;
+        const size_t words = projected_input ? 5 : 4;
+        if (n != (words + 32) * sizeof(float)) {
+          printf("error expected %s data words and 32 guard words\n", projected_input ? "five" : "four");
+          return 1;
+        }
+        if (projected_input) {
+          float divisor;
+          memcpy(&divisor, (const unsigned char *)data + 3 * sizeof(float), sizeof divisor);
+          if (divisor != 1.0f && divisor != 2.0f) {
+            printf("error expected a projection divisor of one or two\n");
+            return 1;
+          }
+        }
       }
       if (!bufs[i].size) bufs[i].size = n;
     }
