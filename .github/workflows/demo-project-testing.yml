@@ -112,6 +112,8 @@ jobs:
       - name: Install system packages
         uses: ./.github/actions/apt-install
         with:
+          # A remote archive restore can outlast this entire 15-minute job.
+          cache: "false"
           packages: libegl1 libgl1-mesa-dri libglx-mesa0 libopengl0 glslang-tools spirv-tools
       - name: Install smoke prerequisites
         run: |

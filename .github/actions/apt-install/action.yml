@@ -13,6 +13,10 @@ inputs:
     description: Set to "false" to pass --no-install-recommends.
     required: false
     default: "true"
+  cache:
+    description: Set to "false" for short jobs to download directly with shorter network timeouts.
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -30,6 +34,7 @@ runs:
 
     - name: Restore downloaded packages
       id: restore
+      if: inputs.cache == 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ runner.temp }}/apt-archives
@@ -41,6 +46,7 @@ runs:
       env:
         PACKAGES: ${{ inputs.packages }}
         RECOMMENDS: ${{ inputs.recommends }}
+        USE_CACHE: ${{ inputs.cache }}
         CACHED: ${{ steps.restore.outputs.cache-hit }}
         ARCHIVES: ${{ runner.temp }}/apt-archives
       run: |
@@ -59,15 +65,29 @@ runs:
           fi
           echo "::warning::the cached packages did not install, so apt-get downloads them again"
         fi
+        # Never add an incomplete extraction to the next package cache.
+        if [ "$CACHED" != true ] && [ "${#cached[@]}" -gt 0 ]; then
+          rm -f -- "${cached[@]}"
+        fi
         mkdir -p "$ARCHIVES/partial"
-        for attempt in 1 2 3; do
+        update_limit=180
+        download_limit=420
+        attempts=(1 2 3)
+        if [ "$USE_CACHE" = false ]; then
+          # First try the package lists already on the runner. If they are
+          # stale or absent, refresh and retry without interrupting dpkg.
+          attempts=(0 1 2 3)
+          update_limit=60
+          download_limit=90
+        fi
+        for attempt in "${attempts[@]}"; do
           # A source the job does not install from, such as packages.microsoft.com answering
           # 403, fails the whole update. The lists that did update are still used, and the
           # download below is what decides whether the attempt worked.
-          if ! timeout 180 "${apt[@]}" update; then
+          if [ "$attempt" != 0 ] && ! timeout "$update_limit" "${apt[@]}" update; then
             echo "::warning::apt-get update failed or timed out on attempt $attempt"
           fi
-          if timeout 420 "${apt[@]}" install --download-only "${packages[@]}"; then
+          if timeout "$download_limit" "${apt[@]}" install --download-only "${packages[@]}"; then
             "${apt[@]}" install "${packages[@]}"
             sudo rm -rf "$ARCHIVES/partial" "$ARCHIVES/lock"
             sudo chown -R "$(id -u):$(id -g)" "$ARCHIVES"
@@ -77,6 +97,9 @@ runs:
             fi
             exit 0
           fi
+          if [ "$attempt" = 0 ]; then
+            continue
+          fi
           echo "::warning::apt-get attempt $attempt failed or timed out"
           sleep 20
         done
@@ -85,7 +108,7 @@ runs:
 
     # Saved straight after the install, so a later failure in the job still leaves the cache for the next run.
     - name: Save downloaded packages
-      if: steps.restore.outputs.cache-hit != 'true' && steps.install.outputs.downloaded == 'true'
+      if: inputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true' && steps.install.outputs.downloaded == 'true'
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/apt-archives
