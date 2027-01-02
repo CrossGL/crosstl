@@ -708,6 +708,7 @@ _APT_STUB = """\
     tool = Path(sys.argv[0]).stem
     args = sys.argv[1:]
     if tool == "timeout":
+        os.environ["TEST_APT_LIMIT"] = args[0]
         os.execvp(args[1], args[1:])
     if tool == "sleep":
         sys.exit(0)
@@ -724,7 +725,7 @@ _APT_STUB = """\
     else:
         operation = "install"
     with log.open("a") as output:
-        output.write(json.dumps({"operation": operation, "args": args}) + "\\n")
+        output.write(json.dumps({"operation": operation, "args": args, "limit": os.getenv("TEST_APT_LIMIT")}) + "\\n")
     failure = os.environ["TEST_FAILURE"]
     # "first-<operation>" fails only the first call of that operation.
     first = failure == "first-" + operation and not any(
@@ -756,6 +757,31 @@ def _apt_install_step(step_id):
         ("true", [], "first-download", True, ["update", "download"] * 2 + ["install"]),
         ("true", [], "download", False, ["update", "download"] * 3),
         ("true", [], "install", False, ["update", "download", "install"]),
+        # A short smoke job first tries the runner's lists, then refreshes them.
+        ("true", [], "direct", True, ["download", "install"]),
+        (
+            "true",
+            [],
+            "direct-first-download",
+            True,
+            ["download", "update", "download", "install"],
+        ),
+        (
+            "true",
+            [],
+            "direct-download",
+            False,
+            ["download"] + ["update", "download"] * 3,
+        ),
+        ("true", [], "direct-install", False, ["download", "install"]),
+        # An interrupted extraction leaves archives without a confirmed hit.
+        (
+            "true",
+            ["truncated.deb"],
+            "interrupted-restore",
+            True,
+            ["update", "download", "install"],
+        ),
         # A warm cache installs the archives it holds and never contacts a mirror.
         ("false", ["b.deb", "a.deb"], "", True, ["cached"]),
         # Archives that no longer install on the image are downloaded again.
@@ -790,10 +816,11 @@ def test_apt_installer_retries_only_the_network_steps(
         "PATH": str(mock_bin) + os.pathsep + os.environ["PATH"],
         "PACKAGES": "glslang-tools spirv-tools=2024.1-1",
         "RECOMMENDS": recommends,
-        "CACHED": "true" if cached else "",
+        "CACHED": "true" if cached and failure != "interrupted-restore" else "",
         "ARCHIVES": str(archives),
         "GITHUB_OUTPUT": str(outputs),
-        "TEST_FAILURE": failure,
+        "TEST_FAILURE": failure.removeprefix("direct-"),
+        "USE_CACHE": "false" if failure.startswith("direct") else "true",
         "TEST_LOG": str(log),
     }
     body = _apt_install_step("install")["run"]
@@ -807,6 +834,11 @@ def test_apt_installer_retries_only_the_network_steps(
         assert call["args"][0] == "apt-get"
         assert f"Dir::Cache::Archives={archives}/" in call["args"]
         assert ("--no-install-recommends" in call["args"]) is (recommends == "false")
+        if call["operation"] in {"download", "update"}:
+            if failure.startswith("direct"):
+                assert 0 < int(call["limit"]) <= 90
+        else:
+            assert call["limit"] is None  # Never time out dpkg.
         if call["operation"] == "cached":
             assert call["args"][-len(cached) :] == [
                 str(archives / name) for name in sorted(cached)
@@ -816,6 +848,33 @@ def test_apt_installer_retries_only_the_network_steps(
     downloaded = success and operations[-1] == "install"
     assert ("downloaded=true" in outputs.read_text()) is downloaded
     assert not (archives / "partial").exists() or not downloaded
+    if failure == "interrupted-restore":
+        assert not (archives / "truncated.deb").exists()
+        assert (archives / "glslang-tools.deb").is_file()
+
+
+def test_smoke_installs_packages_without_remote_cache_transfers():
+    job = _workflows()["demo-project-testing.yml"]["jobs"]["mlx-smoke"]
+    assert job["timeout-minutes"] == 15
+    (install,) = (
+        step
+        for step in job["steps"]
+        if step.get("uses") == "./.github/actions/apt-install"
+    )
+    assert install["with"]["cache"] == "false"
+    assert "if" not in install and not install.get("continue-on-error")
+    assert "timeout-minutes" not in install
+    action = yaml.safe_load(_local_action_text("apt-install"))
+    assert action["inputs"]["cache"]["default"] == "true"
+    assert _apt_install_step("install")["env"]["USE_CACHE"] == "${{ inputs.cache }}"
+    transfers = [
+        step
+        for step in action["runs"]["steps"]
+        if step.get("uses", "").startswith("actions/cache/")
+    ]
+    assert len(transfers) == 2
+    for step in transfers:
+        assert "inputs.cache == 'true'" in step["if"]
 
 
 def test_apt_installer_saves_only_new_downloads():
