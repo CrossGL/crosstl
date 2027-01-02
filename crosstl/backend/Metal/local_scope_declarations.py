@@ -159,7 +159,11 @@ def _declared(masked: str, start: int, depth: int, single: bool):
             ScopeDeclaration(name, "", "", "", start, end, depth, "definition"),
         ]
     match = _DECLARATION.match(masked, start)
-    if match is None or re.match(r"[A-Za-z_]\w*", match["type"]).group() in _KEYWORDS:
+    if match is None:
+        return []
+    # A global type such as ::math::Vector starts with a scope operator.
+    first = re.match(r"[A-Za-z_]\w*", match["type"])
+    if first and first.group() in _KEYWORDS:
         return []
     if (
         match["type"].split()[-1] in {"const", "constexpr", "static"}

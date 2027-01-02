@@ -11,6 +11,7 @@ from crosstl.backend.Metal.local_scope_declarations import (
     split_arguments,
     visible_declarations,
 )
+from tests.kernel_value_helpers import kernel_values
 
 HALVES = """
 template <typename T, enable_if_t<is_floating_point_v<T>, bool> = true> T half_of(T a) { return a * T(0.5); }
@@ -259,6 +260,36 @@ def test_visible_declarations_follow_the_blocks():
     there = visible_declarations(text, body, text.index("THERE"))
     assert {"d", "i", "a", "b"} == set(there)
     assert there["a"].type_text == "float"
+
+
+def test_an_absolute_type_keeps_its_scope_and_return_does_not_declare_a_name():
+    text = "::Box a; if (ready) { ::data::Box a; return a; } return a;"
+    here = visible_declarations(text, 0, text.index("return") + len("return "))
+    there = visible_declarations(text, 0, text.rindex("return") + len("return "))
+    assert here["a"].type_text == "::data::Box"
+    assert there["a"].type_text == "::Box"
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_a_lambda_captures_a_variable_with_an_absolute_type(tmp_path, target):
+    source = """
+#include <metal_stdlib>
+using namespace metal;
+namespace data { struct Box { uint value; }; }
+inline uint read_box(uint value) {
+    ::data::Box box = {value};
+    auto next = [&]() { return box.value + 1u; };
+    return box.value + next();
+}
+kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    out[0] = read_box(in[0]);
+}
+"""
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [42] * 2), ("I", [70003])], 1
+    )
+    assert result == [140007, 42]
+    assert inputs == [70003]
 
 
 def test_arguments_split_outside_brackets_and_template_lists():
