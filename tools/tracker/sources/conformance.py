@@ -135,6 +135,10 @@ def _detail(record: dict) -> str:
     for validation in record.get("validation", ()):
         if validation.get("status") == "rejected":
             log = validation.get("log") or ""
+            if record.get("target") == "opencl":
+                from tests.conformance import opencl
+
+                return opencl.located_error(validation)
             return next(
                 (line for line in log.splitlines() if "error" in line.lower()), log
             )
@@ -188,6 +192,17 @@ def _reproduce(
                 "```bash",
                 f"python -m tests.conformance.runner {selection} --targets hlsl --runtimes none --reference"
                 " --output conformance-out/hlsl-source",
+                "```",
+            ]
+        if target == "opencl":
+            lines += [
+                "",
+                "Use clang-18 with SPIR64 half support on Linux. This checks only the OpenCL C source."
+                " The original Metal kernel ran separately on Apple hardware. To repeat that check on macOS, run",
+                "",
+                "```bash",
+                f"python -m tests.conformance.runner {selection} --targets metal --runtimes metal-apple --reference"
+                " --configs strict --output conformance-out/metal-source",
                 "```",
             ]
         selected = "none" if runtime.startswith("compile-only@") else runtime
@@ -302,22 +317,31 @@ def _reference(record: dict, native: dict) -> str | None:
 
 
 def _source_key(identity: str) -> str:
+    if "|opencl|strict|translated|" in identity:
+        case = identity.partition("|")[0]
+        return f"{case}|metal|metal|strict|reference|vulkan1.1|metal-apple"
     # These translations use the same Linux HLSL compile-only references as the scoreboard.
     return identity.replace(
         "|wgsl|strict|translated|", "|hlsl|strict|translated|"
     ).replace("|translated|", "|reference|")
 
 
-def _wgsl_pair(identity: str, record: dict, native: dict) -> bool:
-    """Neither open nor retire a report without the exact DXC source and both WGSL decisions."""
-    from tests.conformance import wgsl
+def _compiler_pair(identity: str, record: dict, native: dict) -> bool:
+    """Require the original and the supplemental compiler to agree on one case and input."""
+    from tests.conformance import opencl, wgsl
 
     case = record.get("case")
+    target = record.get("target")
+    if target == "opencl":
+        checker, source, reference = opencl, "metal", "preserved"
+    else:
+        checker, source, reference = wgsl, "hlsl", "compiled-only"
     if not (
-        identity == f"{case}|hlsl|wgsl|strict|translated|vulkan1.1|compile-only@linux"
+        identity
+        == f"{case}|{source}|{target}|strict|translated|vulkan1.1|compile-only@linux"
         and record.get("outcome") in ("invalid", "compiled-only")
-        and record["outcome"] == wgsl.outcome(case, record.get("validation"))
-        and _reference(record, native) == "compiled-only"
+        and record["outcome"] == checker.outcome(case, record.get("validation"))
+        and _reference(record, native) == reference
         and isinstance(record.get("readings"), dict)
         and record["readings"]
         and record["readings"] == native.get("readings")
@@ -325,7 +349,7 @@ def _wgsl_pair(identity: str, record: dict, native: dict) -> bool:
         and record.get("rule")
     ):
         return False
-    for row in (native, record):
+    for row in ((native, record) if checker is wgsl else (record,)):
         if row.get("host") != "Linux" or any(
             field in row
             for field in (
@@ -349,6 +373,18 @@ def _wgsl_pair(identity: str, record: dict, native: dict) -> bool:
         check_result(native)
     except ValueError:
         return False
+    if checker is opencl:
+        # The original runs on Apple. Require the same dispatch option at translation time.
+        return (
+            native.get("host") == "Darwin"
+            and native.get("runtime") == "metal-apple"
+            and native["comparison"]["n"] == opencl.HALF_CASES[case]
+            and native["readings"] == {"spec": True}
+            and record["artifactSHA256"] != native["artifactSHA256"]
+            and record["translation"].get("sourceOptions") == {
+                "threadgroup_size": [64, 1, 1]
+            }
+        )
     command = native["validation"][0]["command"]
     return (
         Path(command[0]).name == "dxc"
@@ -652,7 +688,7 @@ def scan(
         case, _, target, _, route, _, runtime = identity.split("|")
         if route != "translated":
             continue
-        if target == "wgsl" and not _wgsl_pair(
+        if target in ("wgsl", "opencl") and not _compiler_pair(
             identity, records.get(identity, {}), records.get(_source_key(identity), {})
         ):
             continue

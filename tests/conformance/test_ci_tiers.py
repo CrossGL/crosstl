@@ -486,3 +486,22 @@ def test_wgsl_conformance_uses_linux_tracking_runs_and_keeps_device_scoreboards_
     assert upload["with"]["path"] == "${{ env.CONFORMANCE_OUT }}/wgsl/"
     assert upload["with"]["name"] == "conformance-ci-wgsl"
     assert native["timeout-minutes"] == 45
+
+
+def test_opencl_half_checks_use_existing_main_compiler_events_and_budget():
+    from tests.conformance import opencl
+
+    native = load("conformance.yml")["jobs"]["native"]
+    steps = native["steps"]
+    check = next(s for s in steps if "--targets opencl" in s.get("run", ""))
+    wgsl = next(s for s in steps if "--targets wgsl" in s.get("run", ""))
+    upload = next(s for s in steps if s.get("name") == "Upload OpenCL C checks")
+    assert steps.index(wgsl) < steps.index(check) < steps.index(upload)
+    assert check["if"] == wgsl["if"] == upload["if"]
+    assert "--targets opencl --runtimes none --configs strict" in check["run"]
+    assert "--cases " + ",".join(opencl.HALF_CASES) in check["run"]
+    assert "--baseline" not in check["run"]
+    assert "$CONFORMANCE_OUT/opencl/translated" in check["run"]
+    assert upload["with"]["path"] == "${{ env.CONFORMANCE_OUT }}/opencl/"
+    assert upload["with"]["name"] == "conformance-ci-opencl"
+    assert native["timeout-minutes"] == 45
