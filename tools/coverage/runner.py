@@ -1203,16 +1203,38 @@ def run(
     return results
 
 
+def _batches(jobs):
+    # Matrix jobs come in target order. Place all uses of one SPIR-V
+    # source on a single worker, keeping the usual groups of four elsewhere.
+    groups = {}
+    for index, job in enumerate(jobs):
+        feature = job[0]
+        key = feature.key if feature.language == "spirv" else index // 4
+        groups.setdefault(key, []).append((index, job))
+    return groups.values()
+
+
+def _batch(indexed):
+    with spirv_input.reuse_glsl():
+        return [(index, _job(job)) for index, job in indexed]
+
+
 def _run_jobs(
     jobs: list[tuple], workers: int, verdicts: str, kept: str | None
 ) -> list[Result]:
     if workers == 1 or len(jobs) < 2:
         _remember(verdicts, kept)
         try:
-            return [_job(job) for job in jobs]
+            with spirv_input.reuse_glsl():
+                return [_job(job) for job in jobs]
         finally:
             _remember(None)
     with ProcessPoolExecutor(
         max_workers=workers, initializer=_remember, initargs=(verdicts, kept)
     ) as pool:
-        return list(pool.map(_job, jobs, chunksize=4))
+        if not any(job[0].language == "spirv" for job in jobs):
+            return list(pool.map(_job, jobs, chunksize=4))
+        measured = {}
+        for batch in pool.map(_batch, _batches(jobs)):
+            measured.update(batch)
+        return [measured[index] for index in range(len(jobs))]
