@@ -225,13 +225,21 @@ def _crossgl_closest(alpha: str) -> Template:
     )
 
 
-def hit_kind(feature, *, crossgl=False) -> str:
-    """Carry every procedural kind bit through a normal float in the hit payload."""
-    if feature.name != "HitKind" or feature.language not in ("hlsl", "slang"):
-        raise ValueError("expected the HLSL or Slang hit kind query")
-    if crossgl:
-        return _crossgl_closest("uintBitsToFloat(HitKind() | 0x3f800000u)").program
-    return _hlsl_closest("asfloat(HitKind() | 0x3f800000u)").program
+def hit_query(feature, *, crossgl=False) -> str:
+    """Carry one exact scalar closest-hit result through the color payload."""
+    if feature.language not in ("hlsl", "slang") or feature.name not in (
+        "HitKind",
+        "RayTCurrent",
+        "RayTMin",
+    ):
+        raise ValueError("expected a scalar HLSL or Slang closest-hit query")
+    if feature.name == "HitKind":
+        cast = "uintBitsToFloat" if crossgl else "asfloat"
+        alpha = f"{cast}(HitKind() | 0x3f800000u)"
+    else:
+        alpha = f"{feature.name}()"
+    build = _crossgl_closest if crossgl else _hlsl_closest
+    return build(alpha).program
 
 
 CROSSGL = {

@@ -3,7 +3,7 @@
 import json
 
 # Only slot zero can hit the instance. Slot one always runs the miss shader.
-CALLER = """\
+_CALLER = """\
 #version 460
 #extension GL_EXT_ray_tracing : require
 struct Payload { vec4 color; };
@@ -14,12 +14,18 @@ void main() {
     uint slot = gl_LaunchIDEXT.x;
     uint mask = slot == 0u ? 0xffu : 0u;
     payload.color = vec4(-13.5, 12.0, 5.5, 9.125);
-    traceRayEXT(scene, gl_RayFlagsNoneEXT, mask, 0u, 1u, 0u, vec3(0.0), 0.0,
+    traceRayEXT(scene, gl_RayFlagsNoneEXT, mask, 0u, 1u, 0u, vec3(0.0), RAY_MIN,
                 vec3(0.0, 0.0, 1.0), 8.0, 0);
     for (uint i = 0u; i < 4u; ++i)
         results[4u * slot + i] = floatBitsToUint(payload.color[i]);
 }
 """
+
+
+CALLER = _CALLER.replace("RAY_MIN", "0.0")
+DISTANCE_CALLERS = tuple(
+    _CALLER.replace("RAY_MIN", start) for start in ("0.375", "0.125")
+)
 
 
 # Record both launches independently if the first one unexpectedly misses.
@@ -86,16 +92,29 @@ void main() {
     note[8] = uint(gl_InstanceCustomIndexEXT);
     note[9] = uint(gl_PrimitiveID);
     note[10] = uint(gl_GeometryIndexEXT);
-    note[14] = floatBitsToUint(1.0);
-    note[15] = HIT_KIND;
+    note[14] = floatBitsToUint(HIT_DISTANCE);
+    note[15] = HIT_DETAIL;
     attributes.normal = normal;
-    reportIntersectionEXT(1.0, HIT_KIND);
+    reportIntersectionEXT(HIT_DISTANCE, HIT_KIND);
 }
 """
 
 
-INTERSECTION = _INTERSECTION.replace("HIT_KIND", "29u")
-KIND_INTERSECTION = _INTERSECTION.replace("HIT_KIND", "first < 0.0 ? 98u : 29u")
+def _intersection(kind="29u", distance="1.0", detail=None):
+    return (
+        _INTERSECTION.replace("HIT_KIND", kind)
+        .replace("HIT_DISTANCE", distance)
+        .replace("HIT_DETAIL", detail or kind)
+    )
+
+
+INTERSECTION = _intersection()
+KIND_INTERSECTION = _intersection(kind="first < 0.0 ? 98u : 29u")
+# The ray starts before the box and reports a hit safely inside [0.5, 1.5].
+# Record the incoming minimum separately from the reported distance.
+DISTANCE_INTERSECTION = _intersection(
+    distance="first < 0.0 ? 1.375 : 0.625", detail="floatBitsToUint(gl_RayTminEXT)"
+)
 
 
 def launch(

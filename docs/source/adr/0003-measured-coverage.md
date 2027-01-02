@@ -751,6 +751,18 @@ Each launch also sends a masked ray that must miss. Compare both replies, the hi
 miss records and every guard word against the host prediction. The ordinary custom
 attribute check continues to report kind 29 on both launches.
 
+The same closest-hit payload checks `RayTMin()` and `RayTCurrent()` for HLSL and
+Slang. Each caller starts the ray before the box, which spans 0.5 to 1.5. The
+first starts at 0.375 and reports a hit at 0.625. The second starts at 0.125
+and reports a hit at 1.375. Both callers set the far bound to 8. This makes the
+two minima, the two accepted distances and the initial far bound distinct.
+
+The intersection shader records the incoming minimum and the distance it reports.
+Check these records independently of the closest-hit result. Require the
+payload to carry a float32 read of `RayTminKHR` for the minimum or `RayTmaxKHR`
+for the accepted hit. In a closest-hit shader this upper bound is the accepted
+distance. The masked miss and all the buffer guards still apply.
+
 The Vulkan `discard` probe checks the 4×4 RGBA32F image and the D32 depth attachment.
 Fragments in the left half must leave both clears intact. The right half must store
 the expected color and the raster depth of 0.375. Writing the background color

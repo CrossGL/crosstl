@@ -1,6 +1,7 @@
 """Validate one selected ray tracing stage against the fixed Vulkan stages."""
 
 import struct
+from functools import partial
 
 from . import lowering, rustgpu, validators, vulkan_hits, vulkan_misses, vulkan_payloads
 
@@ -240,8 +241,12 @@ OpBitcast OpReturn
 
 # Both replies are exactly representable and each component is distinct.
 _SEEDS = (9.25, -5.0)
-# The kind query and custom attributes both select the closest-hit entry.
-_LAUNCH_STAGE = {"plain-miss": "miss", "callee": "callable", "kind": "attributes"}
+# All closest-hit queries use the procedural hit group.
+_LAUNCH_STAGE = {
+    "plain-miss": "miss",
+    "callee": "callable",
+    **dict.fromkeys(vulkan_hits.QUERIES.values(), "attributes"),
+}
 
 
 def _failure(reason):
@@ -413,16 +418,16 @@ def _readback(runtime, launches, records, *, stage="callable"):
 
     audit_name = _LAUNCH_STAGE.get(stage, stage)
     output_words = 12 if audit_name == "miss" or stage in vulkan_hits.STAGES else 8
-    oracle = {
-        "callable": expected,
-        "callee": _callee_reply,
-        "miss": vulkan_misses.expected,
-        "plain-miss": lambda seed: vulkan_misses.expected(seed, plain=True),
-        "payload": vulkan_payloads.expected,
-        "report": lambda seed: vulkan_hits.expected("report", seed),
-        "attributes": lambda seed: vulkan_hits.expected("attributes", seed),
-        "kind": lambda seed: vulkan_hits.expected("kind", seed),
-    }[stage]
+    if stage in vulkan_hits.STAGES:
+        oracle = partial(vulkan_hits.expected, stage)
+    else:
+        oracle = {
+            "callable": expected,
+            "callee": _callee_reply,
+            "miss": vulkan_misses.expected,
+            "plain-miss": lambda seed: vulkan_misses.expected(seed, plain=True),
+            "payload": vulkan_payloads.expected,
+        }[stage]
     size = output_words + 34
     if (
         tuple(seed for seed, _ in launches) != tuple(map(_word, _SEEDS))
@@ -488,7 +493,13 @@ def _readback(runtime, launches, records, *, stage="callable"):
 def _fixtures(root, stage, fixture):
     from tests.conformance import vulkan_callable, vulkan_hit, vulkan_miss
 
+    distances = [
+        *(("rgen", source) for source in vulkan_hit.DISTANCE_CALLERS),
+        ("rmiss", vulkan_hit.MISS),
+        ("rint", vulkan_hit.DISTANCE_INTERSECTION),
+    ]
     sources = {
+        **dict.fromkeys(vulkan_hits.DISTANCES, distances),
         "callable": [("rcall", vulkan_callable.SHADER)],
         "callee": [("rgen", source) for source in vulkan_callable.CALLERS],
         "miss": [("rgen", vulkan_miss.CALLER)],
@@ -512,8 +523,8 @@ def _fixtures(root, stage, fixture):
     }[stage]
     fixed = []
     for index, (suffix, shader) in enumerate(sources):
-        # The two callee launches need different caller modules.
-        name = f"caller-{index}" if stage == "callee" else f"observer-{suffix}"
+        # Both the callee and the distance checks need two caller modules.
+        name = f"caller-{index}" if suffix == "rgen" else f"observer-{suffix}"
         module, reason = fixture(
             root / f"{name}.{suffix}",
             shader,
@@ -530,7 +541,11 @@ def _launch(directory, runtime, fixed, module, stage, seed, rust, scene_first):
 
     binary, symbol, *options = module
     if stage in vulkan_hits.STAGES:
-        caller, miss, observer = fixed
+        if stage in vulkan_hits.DISTANCES:
+            first, second, miss, observer = fixed
+            caller = first if seed == _word(_SEEDS[0]) else second
+        else:
+            caller, miss, observer = fixed
         intersection, closest = (
             (binary, observer) if stage == "report" else (observer, binary)
         )

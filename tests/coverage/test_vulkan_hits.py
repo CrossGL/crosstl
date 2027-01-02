@@ -249,9 +249,78 @@ def test_fixed_modules_are_distinct_and_one_failure_withholds_the_group(
     assert len(paths) == 3 and fixed is None and reason == "failed partner"
 
 
-@pytest.mark.parametrize("stage", ("report", "attributes", "kind"))
+_DISTANCE = (
+    _ATTRIBUTES.replace(
+        "%payload %attributes\n",
+        "%payload %attributes %distance\nOpDecorate %distance BuiltIn RayTmaxKHR\n",
+    )
+    .replace(
+        "%main = OpFunction",
+        "%input = OpTypePointer Input %float\n%distance = OpVariable %input Input\n"
+        "%main = OpFunction",
+    )
+    .replace(
+        "%24 = OpCompositeConstruct %v4float %21 %22 %23 %float_1",
+        "%read = OpLoad %float %distance\n"
+        "%24 = OpCompositeConstruct %v4float %21 %22 %23 %read",
+    )
+)
+
+
+@pytest.mark.parametrize(
+    "stage,builtin", [("current", "RayTmaxKHR"), ("minimum", "RayTminKHR")]
+)
+def test_distance_requires_the_matching_float_load_and_payload_write(stage, builtin):
+    shader = _DISTANCE.replace("RayTmaxKHR", builtin)
+    assert vulkan_hits.entry(shader, stage) == "main"
+    for old, new in (
+        (builtin, "RayTminKHR" if stage == "current" else "RayTmaxKHR"),
+        (builtin, "HitKindKHR"),
+        ("%attributes %distance", "%attributes"),
+        ("OpVariable %input Input", "OpVariable %input Input %float_1"),
+        ("OpTypePointer Input %float", "OpTypePointer Input %v4float"),
+        ("%21 %22 %23 %read", "%21 %22 %23 %float_1"),
+        ("OpStore %26 %24", "OpStore %26 %24\nOpStore %26 %24"),
+    ):
+        assert shader.count(old) == 1
+        with pytest.raises(InterfaceChanged):
+            vulkan_hits.entry(shader.replace(old, new), stage)
+
+
+def test_saved_intervals_distinguish_the_ray_start_from_the_reported_hit():
+    intervals = ((0x41140000, 0.375, 0.625), (0xC0A00000, 0.125, 1.375))
+    for seed, minimum, current in intervals:
+        assert 0 < minimum < 0.5 < current < 1.5 < 8
+        times = struct.unpack("<2I", struct.pack("<2f", current, minimum))
+        for i, stage in enumerate(("current", "minimum")):
+            reply = vulkan_hits.expected(stage, seed)
+            assert reply[3] == times[i]
+            assert reply[26:28] == times
+
+
+@pytest.mark.parametrize("stage", ("current", "minimum"))
+def test_both_ray_starts_need_their_own_caller(tmp_path, stage):
+    shaders = {}
+
+    def record(source, shader, environment):
+        assert environment == "vulkan1.2"
+        output = source.with_suffix(".spv")
+        assert output not in shaders
+        shaders[output] = shader
+        if len(shaders) == 4:
+            return None, "failed partner"
+        return output, ""
+
+    fixed, reason = vulkan_callables._fixtures(tmp_path, stage, record)
+    assert fixed is None and reason == "failed partner"
+    assert len(shaders) == 4 and len(set(shaders.values())) == 4
+
+
+@pytest.mark.parametrize(
+    "stage", ("report", "attributes", "kind", "current", "minimum")
+)
 def test_every_hit_and_miss_word_matters_on_both_launches(tmp_path, stage):
-    trace = "attributes" if stage == "kind" else stage
+    trace = "attributes" if stage in ("kind", "current", "minimum") else stage
     launches, records = [], {}
     for seed in (0x41140000, 0xC0A00000):
         directory = tmp_path / str(seed)

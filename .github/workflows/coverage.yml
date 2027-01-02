@@ -456,6 +456,16 @@ jobs:
           tests/test_backend/test_WGSL/test_several_entries.py
           tests/test_backend/test_WGSL/test_storage_blocks.py
 
+      - name: Check closest-hit distances on lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 4
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_vulkan_hit_distances.py
+
   # One leg per language: each compiles four probes per feature, and together they would outlast a job's timeout.
   compute:
     name: Coverage (${{ matrix.name }})

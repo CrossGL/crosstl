@@ -138,8 +138,8 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
         "rust",
     ):
         return False
-    if name == vulkan_hits.KIND:
-        return language in vulkan_hits.KIND_FEATURES and not target
+    if name in vulkan_hits.QUERIES:
+        return (language, name) in vulkan_hits.QUERY_FEATURES and not target
     if name == vulkan_geometry.STREAMS:
         # DXC emits two ordinary vertices on the same stream in Vulkan.
         return language in ("glsl", "spirv") and not target
@@ -209,8 +209,10 @@ def _supported(language: str, target: str, name: str, *, paired: bool = False) -
 def supports(
     feature: Feature, *, paired: bool = False, translated: bool = False
 ) -> bool:
-    if feature.name == vulkan_hits.KIND:
-        return feature == vulkan_hits.KIND_FEATURES.get(feature.language)
+    if feature.name in vulkan_hits.QUERIES:
+        return feature == vulkan_hits.QUERY_FEATURES.get(
+            (feature.language, feature.name)
+        )
     if vulkan_sampling.supports(feature, draw=True):
         return not paired
     # The original Rust input has a dynamically checked index. Its launch
@@ -1898,7 +1900,7 @@ def run(items, selection, root: Path):
         "miss": "plain-miss",
         "callable": "callee",
         vulkan_payloads.NAME: "payload",
-        vulkan_hits.KIND: "kind",
+        **vulkan_hits.QUERIES,
         **vulkan_hits.ROUTES,
     }
     rays = {stage: [] for stage in ray_stages.values()}
