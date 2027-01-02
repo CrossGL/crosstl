@@ -120,3 +120,75 @@ def test_a_using_directive_brings_the_functions_of_a_namespace():
 )
 def test_names_that_the_text_does_not_tell_apart_stay(code):
     assert distinct_function_homonyms(code) == code
+
+
+@pytest.mark.parametrize("target", ["opengl", "directx", "vulkan"])
+def test_qualified_overloads_stay_callable_behind_a_parameter(tmp_path, target):
+    source = """
+#include <metal_stdlib>
+using namespace metal;
+inline uint scale(uint x) { return x + 3u; }
+inline uint scale(int x) { return uint(x) + 9u; }
+inline uint read(uint scale) {
+    uint first = ::scale(scale++);
+    uint scale_2 = 5u;
+    return first + ::scale(int(scale)) + scale_2;
+}
+kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    out[0] = read(in[0]);
+    out[1] = scale(in[0]);
+}
+"""
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [42] * 3), ("I", [70003])], 1
+    )
+    assert result == [140024, 70006, 42]
+    assert inputs == [70003]
+
+
+@pytest.mark.parametrize("target", ["opengl", "directx", "vulkan"])
+def test_nested_locals_keep_their_values_beside_reexported_calls(tmp_path, target):
+    source = """
+#include <metal_stdlib>
+using namespace metal;
+namespace fn { inline uint scale(uint x) { return x + 3u; } }
+namespace route { using fn::scale; }
+inline uint read(uint x) {
+    uint sum = 0u;
+    { uint scale = x; sum += route::scale(scale++); sum += scale; }
+    for (uint scale = 0u; scale < 2u; ++scale) {
+        sum += fn::scale(scale);
+    }
+    return sum;
+}
+kernel void probe(device uint* out [[buffer(0)]], const device uint* in [[buffer(1)]]) {
+    out[0] = read(in[0]);
+    out[1] = route::scale(in[0]);
+}
+"""
+    result, inputs = kernel_values(
+        tmp_path, source, target, [("I", [42] * 3), ("I", [70003])], 1
+    )
+    assert result == [140017, 70006, 42]
+    assert inputs == [70003]
+
+
+def test_a_finished_scope_and_a_later_name_do_not_hide_a_call(tmp_path):
+    path = tmp_path / "independent.metal"
+    path.write_text(HEAD + SCALE + """
+float early(float x) {
+    float result = ::scale(x);
+    float scale = x + 1;
+    return scale + result;
+}
+float late(float x) {
+    { float scale = x; x += scale; }
+    return ::scale(x);
+}
+kernel void run(device float* o [[buffer(0)]]) {
+    o[0] = early(o[0]) + late(o[0]);
+}
+""")
+    code = crosstl.translate(str(path), backend="crossgl", format_output=False)
+    assert code.count("float scale = ") == 2
+    assert code.count("scale(x)") == 2
