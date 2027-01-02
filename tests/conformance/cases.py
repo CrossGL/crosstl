@@ -124,7 +124,7 @@ class Case:
     # An explicit constant-buffer register and space, or the name of a
     # native Vulkan push probe for which DXC must assign the sole CBV to b0.
     d3d12_cbv: tuple[int, int] | str | None = None
-    # Texture type, query method and register of an HLSL multisample metadata probe.
+    # Texture type, method and register of a read-only HLSL multisample probe.
     d3d12_sample_query: tuple[str, str, str] | None = None
 
     @property

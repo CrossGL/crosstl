@@ -24,8 +24,9 @@ order the threads consume them in.
 
 Resources the harness cannot give a value both runs agree on raise :class:`InterfaceChanged`: a counter the threads
 increment or decrement, whose values they take in no fixed order; an interlocked operation on one of these resources
-that returns the original value, for the same reason; multisample texel reads, feedback and rasterizer-ordered textures,
-acceleration structures, unsized arrays, sampler arrays and element types without a format here.
+that returns the original value, for the same reason; multisample texel reads outside the fixed draw fixture,
+feedback and rasterizer-ordered textures, acceleration structures, unsized arrays, sampler arrays and element
+types without a format here.
 """
 
 from __future__ import annotations
@@ -271,11 +272,11 @@ def queue_record(buffers: dict, extras: list[dict], owner: str, slot: int) -> di
 
 
 def sample_query_record(extras, texture, method, register):
-    """Bind one four-sample SRV for metadata queries, without pretending to upload multisample texels."""
+    """Bind a four-sample SRV. Only Load requests the worker's sample-frequency draw."""
     array = texture == "Texture2DMSArray"
     if (
         texture not in {"Texture2DMS", "Texture2DMSArray"}
-        or method not in {"GetDimensions", "GetSamplePosition"}
+        or method not in {"GetDimensions", "GetSamplePosition", "Load"}
         or len(extras) != 1
         or extras[0]["type"] != texture
         or extras[0]["element"] != "float4"
@@ -284,6 +285,14 @@ def sample_query_record(extras, texture, method, register):
         or f"t{extras[0]['slot']}" != register
     ):
         raise InterfaceChanged(f"Expected one {texture}<float4> at {register}")
+    if method == "Load":
+        return {
+            "kind": "sample-load",
+            "register": register,
+            "dimension": 11 if array else 10,
+            "extent": (4, 4, 4 if array else 1),
+            "levels": 1,
+        }
     return {
         "kind": "sample-query",
         "register": register,
@@ -293,11 +302,69 @@ def sample_query_record(extras, texture, method, register):
     }
 
 
-def reflected_sample_query(listing: str):
-    """Require a live metadata query on the signed module's single multisample SRV.
+def _sample_load(listing, handle, array):
+    """Accept only bounded Load inputs, including provably safe incorrect translations.
 
-    No texels are uploaded. Accept only the DXIL operations used to query the view
-    and exchange words with the two storage buffers. A Load needs a separate fixture.
+    Permit a repeated coordinate or constant sample so the readback can expose
+    it. Refuse offsets or unknown sample indices before reaching the device.
+    """
+    width = 4 if array else 3
+    inputs = re.findall(
+        r"(%\d+) = call %dx\.types\.Handle @dx\.op\.annotateHandle\(i32 216, %dx\.types\.Handle (%\d+),"
+        r".*resource: RWStructuredBuffer<stride=4>",
+        listing,
+    )
+    lanes = re.findall(
+        r"(%\d+) = call i32 @dx\.op\.threadId\.i32\(i32 93, i32 0\)", listing
+    )
+    if len(inputs) != 1 or len(lanes) != 1:
+        return False
+    view, binding = inputs[0]
+    if not re.search(
+        rf"{binding} = call %dx\.types\.Handle @dx\.op\.createHandleFromBinding\(i32 217, "
+        r"%dx\.types\.ResBind \{ i32 0, i32 0, i32 0, i8 1 \}, i32 0, i1 false\)",
+        listing,
+    ):
+        return False
+    positions = {lanes[0]}
+    positions.update(
+        re.findall(rf"(%\d+) = add i32 {lanes[0]}, [1-{width - 1}]\b", listing)
+    )
+    reads = {
+        read
+        for read, index in re.findall(
+            rf"(%\d+) = call %dx\.types\.ResRet\.i32 @dx\.op\.rawBufferLoad\.i32\("
+            rf"i32 139, %dx\.types\.Handle {view}, i32 (%\d+), i32 0, i8 1, i32 4\)",
+            listing,
+        )
+        if index in positions
+    }
+    scalars = {
+        scalar
+        for scalar, read in re.findall(
+            r"(%\d+) = extractvalue %dx\.types\.ResRet\.i32 (%\d+), 0\b", listing
+        )
+        if read in reads
+    }
+    loads = re.findall(
+        rf"call %dx\.types\.ResRet\.f32 @dx\.op\.textureLoad\.f32\(i32 66, %dx\.types\.Handle {handle}"
+        + r", i32 (%\d+|[0-3])" * width
+        + r", i32 undef" * (7 - width)
+        + r"\)",
+        listing,
+    )
+    return (
+        len(loads) == 1
+        and listing.count("call %dx.types.ResRet.f32 @dx.op.textureLoad.") == 1
+        and all(value in scalars or value.isdigit() for value in loads[0])
+    )
+
+
+def reflected_sample_query(listing: str):
+    """Require a live operation on the signed module's single multisample SRV.
+
+    A metadata query never has permission to read texels. Loads get a separately
+    initialized view and must use only in-bounds coordinates and sample indices.
     """
     bindings = re.findall(
         r"^;\s+\S+\s+texture\s+f32\s+(2dMS|2darrayMS)\s+T\d+\s+(t\d+)\s+1\s*$",
@@ -322,6 +389,7 @@ def reflected_sample_query(listing: str):
     method = {
         "getDimensions": "GetDimensions",
         "texture2DMSGetSamplePosition": "GetSamplePosition",
+        "textureLoad": "Load",
     }.get(opcode)
     if not method:
         return None
@@ -331,7 +399,13 @@ def reflected_sample_query(listing: str):
         listing,
         re.M,
     )
-    if len(handles) == 1 and re.search(
+    if len(handles) != 1:
+        return None
+    if method == "Load":
+        if _sample_load(listing, handles[0], shape == "2darrayMS"):
+            return texture, method, register
+        return None
+    if re.search(
         rf"\bcall \S+ @dx\.op\.{opcode}\(i32 \d+, %dx\.types\.Handle {handles[0]},",
         listing,
     ):
@@ -536,6 +610,10 @@ def views(
             # DXGI_FORMAT_R8G8B8A8_UNORM. The view has no upload allocation.
             kind, fields = _SRV | _EXTENDED, (0, 0, 0, 0)
             trailer = (28, 4, record["dimension"], *record["extent"], 0)
+        elif record["kind"] == "sample-load":
+            # DXGI_FORMAT_R16G16B16A16_FLOAT. The worker renders into every sample.
+            kind, fields = _SRV | _EXTENDED, (0, 0, 0, 0)
+            trailer = (10, 8, record["dimension"], *record["extent"], 0)
         else:
             data = queue[0] if queue else contents(record)
             allocation = first_allocation + len(allocations)
