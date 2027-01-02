@@ -15,7 +15,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import text
-from ..conformance_evidence import check_result, confirmed_translation
+from ..conformance_evidence import (
+    check_result,
+    confirmed_driver_reference,
+    confirmed_translation,
+)
 from ..model import (
     LABEL,
     LIMITATION,
@@ -562,6 +566,28 @@ class _Cases(Scan):
         return findings
 
 
+def _matches_baseline(
+    identity: str, row: dict, expected: dict, records: dict[str, dict]
+) -> bool:
+    driver = row["outcome"] == "driver-rejected"
+    if expected:
+        baseline = "driver-rejected" if driver else "preserved"
+        return expected.get("outcome") == baseline and _inputs(row) == _inputs(expected)
+    # Unsupported GLSL extensions can keep both the source and translation off
+    # the board. The runner checks the original once in strict mode for both.
+    if not driver or row["target"] != "glsl":
+        return False
+    key = identity.replace(f"|{row['config']}|translated|", "|strict|reference|")
+    native = records.get(key, {})
+    return (
+        _reference(row, native) == "driver-rejected"
+        and all(
+            row.get(k) and row[k] == native.get(k) for k in ("host", "rule", "readings")
+        )
+        and confirmed_driver_reference(native)
+    )
+
+
 def _separate_targets(case, verified, records, heldout, repository):
     drivers = {
         k: "driver-rejected"
@@ -648,10 +674,8 @@ def scan(
                 observed.add("preserved/" + item)
             elif (
                 outcome in {"driver-rejected", "invalid", "diverged"}
-                and expected.get("outcome")
-                == ("driver-rejected" if outcome == "driver-rejected" else "preserved")
                 and _inputs(row)
-                and _inputs(row) == _inputs(expected)
+                and _matches_baseline(identity, row, expected, records)
                 and confirmed_translation(row)
             ):
                 verified[case][identity] = item
