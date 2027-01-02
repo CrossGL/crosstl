@@ -17,6 +17,7 @@ from .declared_types import entry_dropped_function_ids
 from .function_name_collisions import positional_argument_counts, rename_functions
 from .hub_types import (
     BOOL,
+    SAME_AS_ARGUMENTS,
     VECTOR_RELATION_ARITIES,
     bitfield_broadcast_type,
     call_name,
@@ -72,6 +73,11 @@ _MATCHED_VECTOR_ARITIES = {
 
 _UNARY_BIT_FUNCTIONS = {"bitCount", "bitfieldReverse", "findLSB", "findMSB"}
 _BITFIELD_ARITIES = {"bitfieldExtract": 3, "bitfieldInsert": 4}
+_BIT_COMPONENT_CALLS = (
+    SAME_AS_ARGUMENTS
+    | _UNARY_BIT_FUNCTIONS
+    | {"intBitsToFloat", "uintBitsToFloat", "floatBitsToInt", "floatBitsToUint"}
+)
 
 _MATRIX_COUNTS = {
     "determinant": (1,),
@@ -758,6 +764,40 @@ class _CheckedValues(ShapeWalker):
         ):
             self.operator_relations.add(node)
 
+    def _fixed_bit_width(self, value):
+        """Follow component operations only as far as a fixed-width value.
+
+        An integer vector from imageLoad can still take its width from
+        context, including inside a call such as abs(imageLoad(...)).
+        """
+        if isinstance(value, A.FunctionCallNode):
+            name = call_name(value)
+            if (
+                name not in _BIT_COMPONENT_CALLS
+                or name in self.scope.functions
+                or name in self.scope.structs
+                or self.scope.is_declared(name)
+                or value.generic_args
+                or not value.arguments
+            ):
+                return False
+            operands = value.arguments
+        elif isinstance(value, A.BinaryOpNode) and value.op in _COMPONENT_OPS:
+            operands = value.left, value.right
+        elif isinstance(value, A.UnaryOpNode):
+            operands = (value.operand,)
+        elif isinstance(value, A.TernaryOpNode):
+            operands = value.condition, value.true_expr, value.false_expr
+        elif isinstance(value, (A.MemberAccessNode, A.SwizzleNode)):
+            base, _ = _swizzle_parts(value)
+            operands = (base,)
+        else:
+            return False
+        return all(
+            self._known_shape(operand) or self._fixed_bit_width(operand)
+            for operand in operands
+        )
+
     def _check_bit_arguments(self, call, name):
         # Only the bit field operations have a shared offset and count.
         operands = 2 if name == "bitfieldInsert" else 1
@@ -767,6 +807,15 @@ class _CheckedValues(ShapeWalker):
             # Calls such as sin(v) may have no context-independent width
             # here. A floating-point or boolean result still cannot supply bits.
             value = shape[-1] if shape else self.scope.infer_certain(argument)
+            if (
+                not shape
+                and value is not None
+                and value.kind in {"i", "u"}
+                and value.lanes > 1
+                and (name == "bitfieldInsert" or position > operands)
+                and self._fixed_bit_width(argument)
+            ):
+                shape = _component_shape(value)
             if shape and position > operands and shape[0] != "scalar":
                 raise InvalidArgumentError(
                     call,
