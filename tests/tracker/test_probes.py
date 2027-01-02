@@ -741,6 +741,36 @@ def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, 
             "compute",
             "StorageClass.Workgroup OpTypeArray OpControlBarrier",
         ),
+        (
+            "read-only-buffer",
+            "resource",
+            "StorageClass.StorageBuffer Decoration.NonWritable",
+        ),
+        (
+            "vector-buffer",
+            "resource",
+            "StorageClass.StorageBuffer OpTypeVector Decoration.ArrayStride",
+        ),
+        (
+            "struct-buffer",
+            "resource",
+            "StorageClass.StorageBuffer OpTypeStruct Decoration.Offset",
+        ),
+        (
+            "struct-buffer-copy",
+            "resource",
+            "StorageClass.StorageBuffer OpTypeStruct OpCompositeExtract",
+        ),
+        (
+            "nested-struct-buffer",
+            "resource",
+            "StorageClass.StorageBuffer OpTypeStruct Decoration.Offset",
+        ),
+        (
+            "struct-array-buffer",
+            "resource",
+            "StorageClass.StorageBuffer OpTypeArray Decoration.ArrayStride",
+        ),
     ],
 )
 def test_pocl_helper_mismatch_requires_the_direct_profile_and_device(
@@ -750,6 +780,8 @@ def test_pocl_helper_mismatch_requires_the_direct_profile_and_device(
     label = "workgroup" if group.startswith("BuiltIn.") else "helper"
     if group.endswith("OpControlBarrier"):
         label = "shared-memory"
+    elif group.startswith("StorageClass.StorageBuffer "):
+        label = "storage-buffer"
     reason = f"on {device}, native OpenCL {label} result differs from the expected output\nNative word 1 is 0x00000000, expected 0x41400000."
     failed = _supported(name, category=category, group=group, unrun=[reason])
 
@@ -767,7 +799,7 @@ def test_pocl_helper_mismatch_requires_the_direct_profile_and_device(
     issue = _issue(finding)
     assert not _plan(scan(), issue)
     assert not _matrix(_runtime_cell("opencl", failed)).findings
-    for other in {"helper", "workgroup", "shared-memory"} - {label}:
+    for other in {"helper", "workgroup", "shared-memory", "storage-buffer"} - {label}:
         assert not scan(
             unrun=[reason.replace(f" {label} result", f" {other} result")]
         ).findings

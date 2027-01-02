@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import (
     compute_words,
+    gles_opencl_buffers,
     gles_opencl_calls,
     gles_opencl_ids,
     gles_opencl_shared,
@@ -185,7 +186,11 @@ def output_difference(
 def retain_source(feature):
     """Use the exact program already checked by Clang."""
     return gles_opencl_calls.direct(feature) or (
-        feature.language == "opencl" and feature.name in gles_opencl_shared.GROUPS
+        feature.language == "opencl"
+        and (
+            feature.name in gles_opencl_shared.GROUPS
+            or feature.name in gles_opencl_buffers.DIRECT
+        )
     )
 
 
@@ -204,6 +209,7 @@ def exact_words(name, group):
         opencl_fp64,
         gles_opencl_calls,
         gles_opencl_shared,
+        gles_opencl_buffers,
         *_IMAGES,
     ):
         if check.checked(name, group):
@@ -221,8 +227,8 @@ def accepts(result: Result) -> bool:
     f = result.feature
     if check := exact_words(f.name, f.group):
         return check.accepts(result, _KERNEL)
-    if companion_label(f.name):
-        # A mislabeled workgroup probe cannot fall back to a single generic launch.
+    if companion_label(f.name) or f.name in gles_opencl_buffers.DIRECT:
+        # A mislabeled workgroup or storage probe cannot use a generic launch.
         return False
     if opencl_groups.checked(f.name, f.group):
         from . import execution
@@ -545,6 +551,8 @@ def _compare(queue, name, group, sources, started, *, storage_format="", compani
             return f" {shape}, lane {index % count}."
         if exact is opencl_image_texels:
             return exact.location(index, count, buffer_words)
+        if exact is gles_opencl_buffers:
+            return exact.location(name, index)
         return ""
 
     try:
