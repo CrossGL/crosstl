@@ -299,6 +299,14 @@ class WGSLRefusal(TranslationRefusal):
     default_target = "wgsl"
 
     @classmethod
+    def bit_argument_count(cls, name, arity, count):
+        """Keep bit function diagnostics consistent before and during emission."""
+        noun = "argument" if arity == 1 else "arguments"
+        return cls(
+            f"WGSL target supports {name}() with exactly {arity} {noun}; got {count}"
+        )
+
+    @classmethod
     def matrix_operands(cls, operator):
         """The same diagnostic for a known mismatch before lowering and one found during emission."""
         return cls(

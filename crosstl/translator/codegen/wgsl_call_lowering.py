@@ -88,10 +88,8 @@ class WGSLCallLoweringMixin:
         """GLSL bit built-ins as WGSL ones, with GLSL's argument and result types."""
         arity = {"extractBits": 3, "insertBits": 4}.get(mapped_name, 1)
         if len(node.arguments) != arity:
-            noun = "argument" if arity == 1 else "arguments"
-            raise WGSLRefusal(
-                f"WGSL target supports {function_name}() with exactly {arity} "
-                f"{noun}; got {len(node.arguments)}"
+            raise WGSLRefusal.bit_argument_count(
+                function_name, arity, len(node.arguments)
             )
         args = [self.generate_expression(argument) for argument in node.arguments]
         if arity > 1:
