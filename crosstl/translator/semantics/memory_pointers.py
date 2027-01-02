@@ -37,7 +37,7 @@ generators to refuse.
 from __future__ import annotations
 
 import copy
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import replace
 from functools import cached_property
 from typing import NamedTuple
@@ -61,7 +61,7 @@ from .argument_conditions import keep_argument_condition
 from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
-from .declaration_scopes import separate_pointer_names
+from .declaration_scopes import FreeReads, FreshNames, separate_pointer_names
 from .descriptor_array_views import untraced_view
 from .float_atomics import floats_need_words
 from .host_threadgroup_memory import EXTENT_MACROS, declare_macro_sized_memory
@@ -2039,6 +2039,71 @@ def _index_addressed_loads(functions):
                 set_child(holder, field, None, A.ArrayAccessNode(*load.arguments[:2]))
 
 
+def _pass_moved_captures(program, entry, moved, entries, *, check=False):
+    """Give helpers the entry's current pointers to buffers they access by name.
+
+    A moved buffer in the entry becomes a local offset. A helper that still names the
+    global would otherwise use offset zero. Pass the pointer before lowering so that
+    the ordinary call bindings carry its current offset, including through other helpers.
+    """
+    buffers = {b.name: element for b, element in moved if isinstance(b, A.VariableNode)}
+    if not buffers or not _is_compute_entry(program, entry):
+        return False
+    functions = list(dict.fromkeys(program_function_nodes(program)))
+    if any(f is not entry and _is_entry(f, entries) for f in functions):
+        # A shared helper could see different buffer declarations in another entry.
+        return False
+
+    reads = {f: FreeReads(f, buffers).reads for f in functions if f is not entry}
+    if not any(reads.values()):
+        return False
+    # Keep the signatures of overloads consistent, even when only one reads a buffer.
+    needs = defaultdict(set)
+    for f, uses in reads.items():
+        needs[f.name].update(uses)
+    calls = {}
+    callers = defaultdict(set)
+    for f in functions:
+        calls[f] = [
+            node
+            for node in function_body_nodes(f)
+            if isinstance(node, A.FunctionCallNode)
+        ]
+        for call in calls[f]:
+            callers[call_name(call)].add(f.name)
+    pending = [name for name, names in needs.items() if names]
+    while pending:
+        callee = pending.pop()
+        for caller in callers[callee]:
+            added = needs[callee] - needs[caller]
+            if added:
+                needs[caller].update(added)
+                pending.append(caller)
+    if check or not needs[entry.name]:
+        return bool(needs[entry.name])
+
+    fresh = FreshNames(program)
+    for f in functions:
+        names = {}
+        for buffer in sorted(needs[f.name]):
+            if f is entry:
+                names[buffer] = buffer
+                continue
+            name = names[buffer] = fresh.fresh(f"{buffer}_passed")
+            pointer = A.PointerType(buffers[buffer], address_space="device")
+            # The helper can also move the pointer itself. Ordinary pointer
+            # lowering retains an inout index only when the callee changes it.
+            f.parameters.append(A.ParameterNode(name, pointer, qualifiers=["inout"]))
+            for read in reads[f].get(buffer, ()):
+                read.name = name
+        if names and f is not entry and f.body is not None:
+            _index_buffer_calls(f.body, set(names.values()))
+        for call in calls[f]:
+            for buffer in sorted(needs.get(call_name(call), ())):
+                call.arguments.append(A.IdentifierNode(names[buffer]))
+    return True
+
+
 def _point_moved_buffers(program):
     """Give every buffer parameter that an entry point moves a pointer local, which is moved instead."""
     helpers = _by_reference(program)
@@ -2046,12 +2111,14 @@ def _point_moved_buffers(program):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
+        buffers = _moved_buffers(program, function, helpers, entries)
+        if not buffers:
+            continue
+        _pass_moved_captures(program, function, buffers, entries)
         moved = [
             (buffer.name, A.PointerType(element, address_space="device"))
-            for buffer, element in _moved_buffers(program, function, helpers, entries)
+            for buffer, element in buffers
         ]
-        if not moved:
-            continue
         # When entries share a spelling, keep the original sequence of
         # rewrites. Only distinct names can be substituted simultaneously.
         distinct = len({name for name, _ in moved}) == len(moved)
@@ -2454,14 +2521,19 @@ def lower_memory_pointers(program, target, source="") -> None:
     if not asked and not any(_is_view(node) for node in program.walk()):
         helpers = _by_reference(program)
         entries = _entry_ids(program)
-        moved = any(
-            _moved_buffers(program, f, helpers, entries)
-            for f in program_function_nodes(program)
-        )
+        moved = False
+        for entry in program_function_nodes(program):
+            buffers = _moved_buffers(program, entry, helpers, entries)
+            if buffers:
+                moved = True
+                break
         pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
-            needed = _copies_shared_references(program, target) or _uses_a_choice(
-                program, target
+            needed = (
+                _copies_shared_references(program, target)
+                or _uses_a_choice(program, target)
+                or moved
+                and _pass_moved_captures(program, entry, buffers, entries, check=True)
             )
         else:
             needed = (
